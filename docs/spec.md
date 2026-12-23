@@ -17,6 +17,8 @@ A zero-config, single-binary TUI that turns mixed-format logs from stdin or file
 - The UI stays open after stdin reaches EOF.
 - Handle lines over 64 KB. Truncate lines over 1 MiB and mark them.
 - Ring buffer keeps 100000 entries by default (--buffer N) and has a byte cap so large lines cannot exhaust memory.
+- Files are read to EOF; v1 does not follow them. The UI stays open after EOF, same as stdin.
+- --help prints usage with every flag and exits 0. --version prints "tracepipe <version>" and exits 0. Unknown flags print usage and exit 2.
 
 ## Parsing
 - Strip ANSI and other control sequences, including ones hidden in JSON escapes.
@@ -69,11 +71,15 @@ A zero-config, single-binary TUI that turns mixed-format logs from stdin or file
 | esc | back, restoring filters and scroll position |
 | q, ctrl+c | quit |
 
+Search: plain search is case-insensitive and matches anywhere in the line. Regex is case-sensitive unless the pattern uses (?i).
+
 ## Screens
 - Table columns: TIME, SVC, LVL, TRACE, delta, MESSAGE.
+- Times show in local time; the inspector shows the original value and zone. Entries without a time show no time and keep stream order.
 - Top bar: LIVE or PAUSED, filter chips, count, 60 s volume and error sparkline.
 - Footer: hints for the current context.
 - Inspector: floating layer, highlighted JSON, stack trace, raw line.
+- Inspector content wraps to the terminal width; the raw line view scrolls horizontally.
 - Waterfall: parent-child nesting, start offsets, durations, errors, critical path. If span fields are missing, explain why.
 - Trace view: chronological, right-aligned deltas.
 
@@ -92,6 +98,11 @@ A zero-config, single-binary TUI that turns mixed-format logs from stdin or file
 - Stable per-service colors. Short trace IDs like #a94f…c2.
 - Work at 80x24 and 180x50. Safe wide-character truncation. ASCII icon fallback.
 - Never rely on color alone.
+
+## Performance targets
+- Ingest at least 10k lines/s while the UI stays responsive.
+- Search over 100k entries in under 100 ms.
+- Startup with --demo in under 100 ms.
 
 ## Success
 A new user installs with one command, runs --demo, spots an error within 3 seconds, presses t for the full request and w to find the slow span.
