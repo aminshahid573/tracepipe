@@ -6,6 +6,7 @@ type screenLayout struct {
 	showSources bool
 	showError   bool
 	showFooter  bool
+	tableY      int
 	tableHeight int
 }
 
@@ -37,6 +38,7 @@ func computeLayout(width, height int, hasSources, hasError bool) screenLayout {
 		l.showSources = true
 		used++
 	}
+	l.tableY = used
 	if height-used >= 2 {
 		l.showFooter = true
 		used++

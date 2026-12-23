@@ -385,3 +385,242 @@ func TestTableZebraStripeStableAcrossEviction(t *testing.T) {
 		t.Fatalf("Seq 4 styling/zebra changed after eviction:\nbefore: %q\nafter:  %q", seq4OddIdx, seq4EvenIdx)
 	}
 }
+
+func makeSequentialRows(startSeq uint64, count int) []store.StoredEntry {
+	base := time.Date(2026, 12, 23, 16, 0, 0, 0, time.UTC)
+	rows := make([]store.StoredEntry, count)
+	for i := range rows {
+		seq := startSeq + uint64(i)
+		rows[i] = store.StoredEntry{
+			Seq: seq,
+			Entry: parser.Entry{
+				Time:    base.Add(time.Duration(seq) * 10 * time.Millisecond),
+				HasTime: true,
+				Level:   parser.LevelInfo,
+				Service: "api",
+				Message: fmt.Sprintf("msg-%d", seq),
+			},
+		}
+	}
+	return rows
+}
+
+func applyVirtualWindow(m *Model, all []store.StoredEntry) {
+	if len(all) == 0 {
+		m.ApplySnapshot(0, 0, 0, 0, nil)
+		return
+	}
+	oldestSeq := all[0].Seq
+	fetchStart, winStart, end := m.FetchBounds(len(all), oldestSeq)
+	m.ApplySnapshot(len(all), oldestSeq, fetchStart, winStart, all[fetchStart:end])
+}
+
+func TestTableNavigationFollowTransitions(t *testing.T) {
+	all := makeSequentialRows(1, 50)
+	m := New(true)
+	m.SetSize(80, 11) // 1 header + 10 body rows
+	applyVirtualWindow(&m, all)
+
+	if !m.Follow() || m.Cursor() != 49 || m.Offset() != 40 || m.SelectedSeq() != 50 {
+		t.Fatalf("initial state: follow=%v cursor=%d offset=%d seq=%d", m.Follow(), m.Cursor(), m.Offset(), m.SelectedSeq())
+	}
+
+	// MoveUp disables follow.
+	if !m.MoveUp(1) {
+		t.Fatal("MoveUp(1) should report change")
+	}
+	if m.Follow() || m.Cursor() != 48 || m.SelectedSeq() != 49 {
+		t.Fatalf("after MoveUp(1): follow=%v cursor=%d seq=%d", m.Follow(), m.Cursor(), m.SelectedSeq())
+	}
+
+	// MoveDown to non-final row keeps follow disabled; reaching last row re-enables follow.
+	if !m.MoveUp(1) {
+		t.Fatal("second MoveUp(1) should report change")
+	}
+	if !m.MoveDown(1) || m.Follow() || m.Cursor() != 48 {
+		t.Fatalf("MoveDown to 48: follow=%v cursor=%d, want false/48", m.Follow(), m.Cursor())
+	}
+	if !m.MoveDown(1) || !m.Follow() || m.Cursor() != 49 {
+		t.Fatalf("MoveDown to last row: follow=%v cursor=%d, want true/49", m.Follow(), m.Cursor())
+	}
+
+	// HalfPageUp disables follow (step = 5); HalfPageDown onto last row re-enables follow.
+	if !m.HalfPageUp() || m.Follow() || m.Cursor() != 44 || m.Offset() != 35 {
+		t.Fatalf("HalfPageUp: follow=%v cursor=%d offset=%d, want false/44/35", m.Follow(), m.Cursor(), m.Offset())
+	}
+	applyVirtualWindow(&m, all)
+	if !m.HalfPageDown() || !m.Follow() || m.Cursor() != 49 || m.Offset() != 40 {
+		t.Fatalf("HalfPageDown to bottom: follow=%v cursor=%d offset=%d, want true/49/40", m.Follow(), m.Cursor(), m.Offset())
+	}
+	applyVirtualWindow(&m, all)
+
+	// PageUp disables follow (step = 10); PageDown to non-bottom stays unfollowed; next PageDown re-enables follow.
+	if !m.PageUp() || m.Follow() || m.Cursor() != 39 || m.Offset() != 30 {
+		t.Fatalf("PageUp #1: follow=%v cursor=%d offset=%d, want false/39/30", m.Follow(), m.Cursor(), m.Offset())
+	}
+	applyVirtualWindow(&m, all)
+	if !m.PageUp() || m.Follow() || m.Cursor() != 29 || m.Offset() != 20 {
+		t.Fatalf("PageUp #2: follow=%v cursor=%d offset=%d, want false/29/20", m.Follow(), m.Cursor(), m.Offset())
+	}
+	applyVirtualWindow(&m, all)
+	if !m.PageDown() || m.Follow() || m.Cursor() != 39 || m.Offset() != 30 {
+		t.Fatalf("PageDown #1: follow=%v cursor=%d offset=%d, want false/39/30", m.Follow(), m.Cursor(), m.Offset())
+	}
+	applyVirtualWindow(&m, all)
+	if !m.PageDown() || !m.Follow() || m.Cursor() != 49 || m.Offset() != 40 {
+		t.Fatalf("PageDown #2 to bottom: follow=%v cursor=%d offset=%d, want true/49/40", m.Follow(), m.Cursor(), m.Offset())
+	}
+	applyVirtualWindow(&m, all)
+
+	// ScrollUp disables follow; ScrollDown mid-list stays unfollowed; ScrollDown onto bottom re-enables follow.
+	if !m.ScrollUp(DefaultWheelLines) || m.Follow() || m.Cursor() != 46 || m.Offset() != 37 {
+		t.Fatalf("ScrollUp(3): follow=%v cursor=%d offset=%d, want false/46/37", m.Follow(), m.Cursor(), m.Offset())
+	}
+	applyVirtualWindow(&m, all)
+	if !m.ScrollDown(1) || m.Follow() || m.Cursor() != 47 {
+		t.Fatalf("ScrollDown(1): follow=%v cursor=%d, want false/47", m.Follow(), m.Cursor())
+	}
+	applyVirtualWindow(&m, all)
+	if !m.ScrollDown(DefaultWheelLines) || !m.Follow() || m.Cursor() != 49 || m.Offset() != 40 {
+		t.Fatalf("ScrollDown(3) to bottom: follow=%v cursor=%d offset=%d, want true/49/40", m.Follow(), m.Cursor(), m.Offset())
+	}
+	applyVirtualWindow(&m, all)
+
+	// GotoTop disables follow; GotoBottom jumps to bottom and re-enables follow.
+	if !m.GotoTop() || m.Follow() || m.Cursor() != 0 || m.Offset() != 0 {
+		t.Fatalf("GotoTop: follow=%v cursor=%d offset=%d, want false/0/0", m.Follow(), m.Cursor(), m.Offset())
+	}
+	applyVirtualWindow(&m, all)
+	if m.SelectedSeq() != 1 {
+		t.Fatalf("SelectedSeq at top = %d, want 1", m.SelectedSeq())
+	}
+	if !m.GotoBottom() || !m.Follow() || m.Cursor() != 49 || m.Offset() != 40 {
+		t.Fatalf("GotoBottom: follow=%v cursor=%d offset=%d, want true/49/40", m.Follow(), m.Cursor(), m.Offset())
+	}
+	applyVirtualWindow(&m, all)
+	if m.SelectedSeq() != 50 {
+		t.Fatalf("SelectedSeq at bottom = %d, want 50", m.SelectedSeq())
+	}
+
+	// ClickRow disables follow even when clicking the bottom row.
+	if !m.ClickRow(10) || m.Follow() || m.Cursor() != 49 || m.SelectedSeq() != 50 {
+		t.Fatalf("ClickRow(last): follow=%v cursor=%d seq=%d, want false/49/50", m.Follow(), m.Cursor(), m.SelectedSeq())
+	}
+}
+
+func TestTableNavigationBoundsAndEmptySafe(t *testing.T) {
+	// Empty table: all moves are safe no-ops.
+	empty := New(true)
+	empty.SetSize(80, 10)
+	if empty.MoveUp(1) || empty.MoveDown(1) || empty.HalfPageUp() || empty.HalfPageDown() ||
+		empty.PageUp() || empty.PageDown() || empty.ScrollUp(3) || empty.ScrollDown(3) ||
+		empty.GotoTop() || empty.ClickRow(1) {
+		t.Fatal("expected all navigation calls on empty table to return false")
+	}
+	if empty.Cursor() != 0 || empty.Offset() != 0 {
+		t.Fatalf("empty table mutated cursor=%d offset=%d", empty.Cursor(), empty.Offset())
+	}
+
+	// Single-row table: MoveUp disables follow while clamping cursor at 0.
+	one := New(true)
+	one.SetSize(80, 10)
+	applyVirtualWindow(&one, makeSequentialRows(10, 1))
+	if !one.Follow() || one.Cursor() != 0 {
+		t.Fatalf("single-row initial: follow=%v cursor=%d", one.Follow(), one.Cursor())
+	}
+	if !one.MoveUp(1) || one.Follow() || one.Cursor() != 0 || one.SelectedSeq() != 10 {
+		t.Fatalf("single-row MoveUp: follow=%v cursor=%d seq=%d", one.Follow(), one.Cursor(), one.SelectedSeq())
+	}
+	if one.MoveUp(1) {
+		t.Fatal("second MoveUp on single-row table should return false")
+	}
+	if !one.MoveDown(1) || !one.Follow() || one.Cursor() != 0 {
+		t.Fatalf("single-row MoveDown: follow=%v cursor=%d", one.Follow(), one.Cursor())
+	}
+
+	// Non-positive steps are no-ops.
+	if one.MoveUp(0) || one.MoveUp(-2) || one.MoveDown(0) || one.MoveDown(-1) ||
+		one.ScrollUp(0) || one.ScrollUp(-3) || one.ScrollDown(0) || one.ScrollDown(-3) {
+		t.Fatal("non-positive step counts must be no-ops")
+	}
+
+	// Tiny viewport (BodyHeight == 0) remains safe and clamped.
+	tiny := New(true)
+	tiny.SetSize(80, 1) // header only, BodyHeight == 0
+	applyVirtualWindow(&tiny, makeSequentialRows(1, 5))
+	if !tiny.MoveUp(1) || tiny.Cursor() != 3 || tiny.Follow() {
+		t.Fatalf("tiny MoveUp: cursor=%d follow=%v", tiny.Cursor(), tiny.Follow())
+	}
+	if !tiny.HalfPageUp() || tiny.Cursor() != 2 {
+		t.Fatalf("tiny HalfPageUp: cursor=%d, want 2", tiny.Cursor())
+	}
+	if !tiny.GotoTop() || tiny.Cursor() != 0 {
+		t.Fatalf("tiny GotoTop: cursor=%d, want 0", tiny.Cursor())
+	}
+	if !tiny.GotoBottom() || tiny.Cursor() != 4 || !tiny.Follow() {
+		t.Fatalf("tiny GotoBottom: cursor=%d follow=%v", tiny.Cursor(), tiny.Follow())
+	}
+}
+
+func TestTableClickRowMapping(t *testing.T) {
+	// Table has height 8 (1 header + 7 body rows) but only 3 live entries -> 4 blank padding lines.
+	short := New(true)
+	short.SetSize(80, 8)
+	applyVirtualWindow(&short, makeSequentialRows(101, 3))
+
+	// Header (relY == 0), negative, padding (relY == 4..7), and out-of-bounds (relY >= 8) must be ignored.
+	for _, badY := range []int{-5, -1, 0, 4, 5, 7, 8, 50} {
+		if short.ClickRow(badY) {
+			t.Errorf("ClickRow(%d) returned true, want false", badY)
+		}
+		if !short.Follow() || short.Cursor() != 2 || short.SelectedSeq() != 103 {
+			t.Fatalf("ClickRow(%d) mutated state: follow=%v cursor=%d seq=%d",
+				badY, short.Follow(), short.Cursor(), short.SelectedSeq())
+		}
+	}
+
+	// Valid body rows: relY=1 -> idx 0 (Seq 101), relY=2 -> idx 1 (Seq 102), relY=3 -> idx 2 (Seq 103).
+	if !short.ClickRow(1) || short.Cursor() != 0 || short.SelectedSeq() != 101 || short.Follow() {
+		t.Fatalf("ClickRow(1): cursor=%d seq=%d follow=%v, want 0/101/false",
+			short.Cursor(), short.SelectedSeq(), short.Follow())
+	}
+	// Clicking the already-selected row with follow=false returns false (no state change).
+	if short.ClickRow(1) {
+		t.Error("clicking already-selected unfollowed row should return false")
+	}
+	if !short.ClickRow(2) || short.Cursor() != 1 || short.SelectedSeq() != 102 || short.Follow() {
+		t.Fatalf("ClickRow(2): cursor=%d seq=%d follow=%v, want 1/102/false",
+			short.Cursor(), short.SelectedSeq(), short.Follow())
+	}
+	if !short.ClickRow(3) || short.Cursor() != 2 || short.SelectedSeq() != 103 || short.Follow() {
+		t.Fatalf("ClickRow(3): cursor=%d seq=%d follow=%v, want 2/103/false",
+			short.Cursor(), short.SelectedSeq(), short.Follow())
+	}
+}
+
+func TestTableNavigationSelectedSeqAcrossWindowJumpAndEviction(t *testing.T) {
+	all := makeSequentialRows(1, 100)
+	m := New(true)
+	m.SetSize(80, 11) // 1 header + 10 body rows
+	applyVirtualWindow(&m, all)
+
+	// Starting at cursor=99 (Seq 100), PageUp jumps 10 rows outside cached [90..100) to cursor=89 (Seq 90).
+	if !m.PageUp() {
+		t.Fatal("PageUp should move cursor")
+	}
+	if m.Cursor() != 89 || m.SelectedSeq() != 90 || m.Follow() {
+		t.Fatalf("after PageUp: cursor=%d seq=%d follow=%v, want 89/90/false", m.Cursor(), m.SelectedSeq(), m.Follow())
+	}
+
+	// Simulate 15 evictions (Seq 1..15 evicted, Seq 101..115 appended) BEFORE ApplySnapshot runs.
+	// FetchBounds must anchor onto Seq 90 -> new logical index 90 - 16 = 74.
+	evicted := makeSequentialRows(16, 100)
+	applyVirtualWindow(&m, evicted)
+	if m.Cursor() != 74 || m.SelectedSeq() != 90 {
+		t.Fatalf("after eviction sync: cursor=%d seq=%d, want 74/90", m.Cursor(), m.SelectedSeq())
+	}
+	sel, ok := m.SelectedEntry()
+	if !ok || sel.Seq != 90 || sel.Entry.Message != "msg-90" {
+		t.Fatalf("SelectedEntry = %+v (ok=%v), want Seq 90 / msg-90", sel, ok)
+	}
+}

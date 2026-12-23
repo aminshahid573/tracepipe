@@ -4,12 +4,52 @@ import "charm.land/bubbles/v2/key"
 
 // KeyMap holds root-level key bindings for the TracePipe TUI.
 type KeyMap struct {
-	Quit key.Binding
+	Up           key.Binding
+	Down         key.Binding
+	HalfPageUp   key.Binding
+	HalfPageDown key.Binding
+	PageUp       key.Binding
+	PageDown     key.Binding
+	GotoTop      key.Binding
+	GotoBottom   key.Binding
+	Quit         key.Binding
 }
 
 // DefaultKeyMap returns the default root key bindings.
 func DefaultKeyMap() KeyMap {
 	return KeyMap{
+		Up: key.NewBinding(
+			key.WithKeys("k", "up"),
+			key.WithHelp("k/↑", "up"),
+		),
+		Down: key.NewBinding(
+			key.WithKeys("j", "down"),
+			key.WithHelp("j/↓", "down"),
+		),
+		HalfPageUp: key.NewBinding(
+			key.WithKeys("ctrl+u"),
+			key.WithHelp("ctrl+u", "½ page up"),
+		),
+		HalfPageDown: key.NewBinding(
+			key.WithKeys("ctrl+d"),
+			key.WithHelp("ctrl+d", "½ page down"),
+		),
+		PageUp: key.NewBinding(
+			key.WithKeys("pgup"),
+			key.WithHelp("pgup", "page up"),
+		),
+		PageDown: key.NewBinding(
+			key.WithKeys("pgdown"),
+			key.WithHelp("pgdn", "page down"),
+		),
+		GotoTop: key.NewBinding(
+			key.WithKeys("g", "home"),
+			key.WithHelp("g/home", "top"),
+		),
+		GotoBottom: key.NewBinding(
+			key.WithKeys("G", "end"),
+			key.WithHelp("G/end", "bottom"),
+		),
 		Quit: key.NewBinding(
 			key.WithKeys("q", "ctrl+c"),
 			key.WithHelp("q/ctrl+c", "quit"),

@@ -435,3 +435,311 @@ func TestModelVirtualizedHighVolumeTableAndResize(t *testing.T) {
 			m.Table().VisibleCount(), m.Table().BodyHeight(), tbl.VisibleCount())
 	}
 }
+
+func appendSequentialEntries(st *store.Store, start, count int) {
+	base := time.Date(2026, 12, 23, 17, 0, 0, 0, time.UTC)
+	batch := make([]parser.Entry, count)
+	for i := range batch {
+		n := start + i
+		batch[i] = parser.Entry{
+			Time:    base.Add(time.Duration(n) * 10 * time.Millisecond),
+			HasTime: true,
+			Level:   parser.LevelInfo,
+			Service: "api",
+			Message: fmt.Sprintf("msg-%d", n),
+		}
+	}
+	st.AppendBatch(batch)
+}
+
+func TestModelKeyboardNavigationAndFollowTransitions(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 200})
+	appendSequentialEntries(st, 1, 60)
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	// Height 13: 1 status + 1 footer = 2 -> tableHeight = 11 -> 1 header + 10 body rows.
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 13})
+	m = next.(Model)
+
+	if v := m.View(); v.MouseMode != tea.MouseModeCellMotion {
+		t.Fatalf("View().MouseMode = %v, want MouseModeCellMotion", v.MouseMode)
+	}
+	if !m.Table().Follow() || m.Table().Cursor() != 59 || m.Table().SelectedSeq() != 60 {
+		t.Fatalf("initial table: follow=%v cursor=%d seq=%d", m.Table().Follow(), m.Table().Cursor(), m.Table().SelectedSeq())
+	}
+
+	sendKey := func(msg tea.KeyPressMsg) {
+		t.Helper()
+		updated, cmd := m.Update(msg)
+		if cmd != nil {
+			t.Fatalf("navigation key %q returned unexpected cmd %v", msg.String(), cmd)
+		}
+		m = updated.(Model)
+	}
+
+	// k / up disables follow and moves up.
+	sendKey(tea.KeyPressMsg{Code: 'k', Text: "k"})
+	if m.Table().Follow() || m.Table().Cursor() != 58 || m.Table().SelectedSeq() != 59 {
+		t.Fatalf("after k: follow=%v cursor=%d seq=%d", m.Table().Follow(), m.Table().Cursor(), m.Table().SelectedSeq())
+	}
+	sendKey(tea.KeyPressMsg{Code: tea.KeyUp})
+	if m.Table().Follow() || m.Table().Cursor() != 57 || m.Table().SelectedSeq() != 58 {
+		t.Fatalf("after up: follow=%v cursor=%d seq=%d", m.Table().Follow(), m.Table().Cursor(), m.Table().SelectedSeq())
+	}
+
+	// j / down moves down; reaching bottom re-enables follow.
+	sendKey(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	if m.Table().Follow() || m.Table().Cursor() != 58 {
+		t.Fatalf("after j: follow=%v cursor=%d, want false/58", m.Table().Follow(), m.Table().Cursor())
+	}
+	sendKey(tea.KeyPressMsg{Code: tea.KeyDown})
+	if !m.Table().Follow() || m.Table().Cursor() != 59 {
+		t.Fatalf("after down to bottom: follow=%v cursor=%d, want true/59", m.Table().Follow(), m.Table().Cursor())
+	}
+
+	// ctrl+u / ctrl+d (half page = 5).
+	sendKey(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	if m.Table().Follow() || m.Table().Cursor() != 54 || m.Table().Offset() != 45 || m.Table().SelectedSeq() != 55 {
+		t.Fatalf("after ctrl+u: follow=%v cursor=%d offset=%d seq=%d",
+			m.Table().Follow(), m.Table().Cursor(), m.Table().Offset(), m.Table().SelectedSeq())
+	}
+	sendKey(tea.KeyPressMsg{Code: 'd', Mod: tea.ModCtrl})
+	if !m.Table().Follow() || m.Table().Cursor() != 59 || m.Table().Offset() != 50 {
+		t.Fatalf("after ctrl+d to bottom: follow=%v cursor=%d offset=%d",
+			m.Table().Follow(), m.Table().Cursor(), m.Table().Offset())
+	}
+
+	// pgup / pgdown (full page = 10).
+	sendKey(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	if m.Table().Follow() || m.Table().Cursor() != 49 || m.Table().Offset() != 40 || m.Table().SelectedSeq() != 50 {
+		t.Fatalf("after pgup: follow=%v cursor=%d offset=%d seq=%d",
+			m.Table().Follow(), m.Table().Cursor(), m.Table().Offset(), m.Table().SelectedSeq())
+	}
+	sendKey(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	if !m.Table().Follow() || m.Table().Cursor() != 59 || m.Table().Offset() != 50 {
+		t.Fatalf("after pgdown to bottom: follow=%v cursor=%d offset=%d",
+			m.Table().Follow(), m.Table().Cursor(), m.Table().Offset())
+	}
+
+	// g / home jump to top and fetch virtualized head window.
+	sendKey(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	if m.Table().Follow() || m.Table().Cursor() != 0 || m.Table().Offset() != 0 || m.Table().SelectedSeq() != 1 {
+		t.Fatalf("after g: follow=%v cursor=%d offset=%d seq=%d",
+			m.Table().Follow(), m.Table().Cursor(), m.Table().Offset(), m.Table().SelectedSeq())
+	}
+	topPlain := ingest.StripControl(m.View().Content)
+	if !strings.Contains(topPlain, "msg-1") || strings.Contains(topPlain, "msg-60") {
+		t.Errorf("top view should contain msg-1 and not msg-60:\n%s", topPlain)
+	}
+
+	// G jumps to bottom and re-enables follow.
+	sendKey(tea.KeyPressMsg{Code: 'G', Text: "G"})
+	if !m.Table().Follow() || m.Table().Cursor() != 59 || m.Table().Offset() != 50 || m.Table().SelectedSeq() != 60 {
+		t.Fatalf("after G: follow=%v cursor=%d offset=%d seq=%d",
+			m.Table().Follow(), m.Table().Cursor(), m.Table().Offset(), m.Table().SelectedSeq())
+	}
+	botPlain := ingest.StripControl(m.View().Content)
+	if !strings.Contains(botPlain, "msg-60") || strings.Contains(botPlain, "msg-1 ") {
+		t.Errorf("bottom view should contain msg-60 and not msg-1:\n%s", botPlain)
+	}
+
+	// home and end work equivalently.
+	sendKey(tea.KeyPressMsg{Code: tea.KeyHome})
+	if m.Table().Follow() || m.Table().Cursor() != 0 {
+		t.Fatalf("after home: follow=%v cursor=%d", m.Table().Follow(), m.Table().Cursor())
+	}
+	sendKey(tea.KeyPressMsg{Code: tea.KeyEnd})
+	if !m.Table().Follow() || m.Table().Cursor() != 59 {
+		t.Fatalf("after end: follow=%v cursor=%d", m.Table().Follow(), m.Table().Cursor())
+	}
+
+	// Quitting disables MouseMode and ignores subsequent navigation/mouse events.
+	updated, quitCmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	if quitCmd == nil {
+		t.Fatal("expected tea.Quit cmd")
+	}
+	m = updated.(Model)
+	if v := m.View(); v.MouseMode != tea.MouseModeNone {
+		t.Fatalf("quitting View().MouseMode = %v, want MouseModeNone", v.MouseMode)
+	}
+	updated, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	m = updated.(Model)
+	updated, _ = m.Update(tea.MouseClickMsg{X: 5, Y: 2, Button: tea.MouseLeft})
+	m = updated.(Model)
+	if m.Table().Cursor() != 59 {
+		t.Fatalf("navigation after quit mutated cursor to %d, want 59", m.Table().Cursor())
+	}
+}
+
+func TestModelMouseWheelAndClickRowMapping(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 100})
+	appendSequentialEntries(st, 1, 30)
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	// Height 12: status (Y=0), table (Y=1..10: header at Y=1, 9 body rows at Y=2..10), footer (Y=11).
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
+	m = next.(Model)
+
+	// Wheel up scrolls 3 rows up and disables follow.
+	next, _ = m.Update(tea.MouseWheelMsg{X: 10, Y: 5, Button: tea.MouseWheelUp})
+	m = next.(Model)
+	if m.Table().Follow() || m.Table().Cursor() != 26 || m.Table().Offset() != 18 || m.Table().SelectedSeq() != 27 {
+		t.Fatalf("after wheel up: follow=%v cursor=%d offset=%d seq=%d",
+			m.Table().Follow(), m.Table().Cursor(), m.Table().Offset(), m.Table().SelectedSeq())
+	}
+
+	// Wheel down scrolls back to bottom and re-enables follow.
+	next, _ = m.Update(tea.MouseWheelMsg{X: 10, Y: 5, Button: tea.MouseWheelDown})
+	m = next.(Model)
+	if !m.Table().Follow() || m.Table().Cursor() != 29 || m.Table().Offset() != 21 || m.Table().SelectedSeq() != 30 {
+		t.Fatalf("after wheel down: follow=%v cursor=%d offset=%d seq=%d",
+			m.Table().Follow(), m.Table().Cursor(), m.Table().Offset(), m.Table().SelectedSeq())
+	}
+
+	// Left-click mapping with status (Y=0) + sources (Y=1) + error (Y=2) -> table starts at Y=3:
+	//   Y=3: table header (ignored)
+	//   Y=4: body row 0
+	//   Y=5: body row 1
+	//   Y=6: body row 2
+	//   Y=7..10: blank padding (only 3 entries in store)
+	//   Y=11: footer (ignored)
+	shortSt := store.New(store.Config{MaxEntries: 100})
+	appendSequentialEntries(shortSt, 1, 3)
+	mf := NewModel(Config{
+		Store:   shortSt,
+		Mode:    ModeFiles,
+		Sources: []string{"app.log"},
+	})
+	next, _ = mf.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
+	mf = next.(Model)
+	next, _ = mf.Update(IngestDoneMsg{Err: errors.New("partial read")})
+	mf = next.(Model)
+
+	lay := mf.currentLayout()
+	if !lay.showSources || !lay.showError || lay.tableY != 3 || lay.tableHeight != 8 {
+		t.Fatalf("unexpected layout = %+v, want showSources=true showError=true tableY=3 tableHeight=8", lay)
+	}
+
+	// Clicks outside valid body rows must leave selection/follow untouched.
+	ignoredClicks := []tea.MouseClickMsg{
+		{X: 5, Y: 0, Button: tea.MouseLeft},  // status bar
+		{X: 5, Y: 1, Button: tea.MouseLeft},  // sources line
+		{X: 5, Y: 2, Button: tea.MouseLeft},  // error line
+		{X: 5, Y: 3, Button: tea.MouseLeft},  // table header
+		{X: 5, Y: 7, Button: tea.MouseLeft},  // blank padding below 3 rows
+		{X: 5, Y: 10, Button: tea.MouseLeft}, // last blank padding line
+		{X: 5, Y: 11, Button: tea.MouseLeft}, // footer
+		{X: -1, Y: 4, Button: tea.MouseLeft}, // negative X
+		{X: 80, Y: 4, Button: tea.MouseLeft}, // X == width (out of bounds)
+		{X: 5, Y: 4, Button: tea.MouseRight}, // right click ignored
+	}
+	for _, click := range ignoredClicks {
+		next, _ = mf.Update(click)
+		mf = next.(Model)
+		if !mf.Table().Follow() || mf.Table().Cursor() != 2 || mf.Table().SelectedSeq() != 3 {
+			t.Fatalf("click %+v mutated state: follow=%v cursor=%d seq=%d",
+				click, mf.Table().Follow(), mf.Table().Cursor(), mf.Table().SelectedSeq())
+		}
+	}
+
+	// Click Y=4 -> body row 0 (Seq 1), disables follow.
+	next, _ = mf.Update(tea.MouseClickMsg{X: 10, Y: 4, Button: tea.MouseLeft})
+	mf = next.(Model)
+	if mf.Table().Follow() || mf.Table().Cursor() != 0 || mf.Table().SelectedSeq() != 1 {
+		t.Fatalf("click Y=4: follow=%v cursor=%d seq=%d, want false/0/1",
+			mf.Table().Follow(), mf.Table().Cursor(), mf.Table().SelectedSeq())
+	}
+
+	// Click Y=5 -> body row 1 (Seq 2).
+	next, _ = mf.Update(tea.MouseClickMsg{X: 10, Y: 5, Button: tea.MouseLeft})
+	mf = next.(Model)
+	if mf.Table().Follow() || mf.Table().Cursor() != 1 || mf.Table().SelectedSeq() != 2 {
+		t.Fatalf("click Y=5: follow=%v cursor=%d seq=%d, want false/1/2",
+			mf.Table().Follow(), mf.Table().Cursor(), mf.Table().SelectedSeq())
+	}
+}
+
+func TestModelScrollUpAnchoredAcrossBurstAppendsAndEvictions(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// Ring buffer holds at most 50 live entries.
+	st := store.New(store.Config{MaxEntries: 50})
+	appendSequentialEntries(st, 1, 40) // Seq 1..40
+
+	m := NewModel(Config{
+		Ctx:           ctx,
+		Store:         st,
+		Mode:          ModeStdin,
+		BatchInterval: time.Millisecond,
+	})
+	// Height 12: 1 status + 1 footer -> tableHeight = 10 -> 1 header + 9 body rows.
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 12})
+	m = next.(Model)
+
+	if !m.Table().Follow() || m.Table().SelectedSeq() != 40 {
+		t.Fatalf("initial state: follow=%v seq=%d, want true/40", m.Table().Follow(), m.Table().SelectedSeq())
+	}
+
+	// Scroll up twice via half-page (2 * 4 = 8 rows) + 2 wheel/k steps -> anchor on Seq 30 (cursor 29).
+	for _, msg := range []tea.Msg{
+		tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl}, // 39 -> 35 (Seq 36)
+		tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl}, // 35 -> 31 (Seq 32)
+		tea.KeyPressMsg{Code: 'k', Text: "k"},        // 31 -> 30 (Seq 31)
+		tea.KeyPressMsg{Code: 'k', Text: "k"},        // 30 -> 29 (Seq 30)
+	} {
+		next, _ = m.Update(msg)
+		m = next.(Model)
+	}
+	if m.Table().Follow() || m.Table().SelectedSeq() != 30 || m.Table().Cursor() != 29 {
+		t.Fatalf("anchored state: follow=%v cursor=%d seq=%d, want false/29/30",
+			m.Table().Follow(), m.Table().Cursor(), m.Table().SelectedSeq())
+	}
+	relVisualRow := m.Table().Cursor() - m.Table().Offset()
+
+	// Burst append 25 entries (Seq 41..65): ring buffer evicts Seq 1..15, OldestSeq becomes 16.
+	appendSequentialEntries(st, 41, 25)
+	next, tickCmd := m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+	if tickCmd == nil {
+		t.Fatal("expected batch tick cmd after StoreUpdatedMsg")
+	}
+
+	// Selected entry must remain Seq 30 at the exact same relative visual row.
+	if m.Stats().OldestSeq != 16 || m.Stats().LiveEntries != 50 {
+		t.Fatalf("stats after burst = %+v, want OldestSeq=16 LiveEntries=50", m.Stats())
+	}
+	if m.Table().Follow() {
+		t.Fatal("burst append must not re-enable follow")
+	}
+	if m.Table().SelectedSeq() != 30 || m.Table().Cursor() != 14 {
+		t.Fatalf("after eviction sync: cursor=%d seq=%d, want 14/30", m.Table().Cursor(), m.Table().SelectedSeq())
+	}
+	if gotRel := m.Table().Cursor() - m.Table().Offset(); gotRel != relVisualRow {
+		t.Fatalf("visual row jumped from %d to %d after eviction", relVisualRow, gotRel)
+	}
+	sel, ok := m.Table().SelectedEntry()
+	if !ok || sel.Seq != 30 || sel.Entry.Message != "msg-30" {
+		t.Fatalf("SelectedEntry = %+v (ok=%v), want Seq 30 / msg-30", sel, ok)
+	}
+
+	// Second burst of 30 entries (Seq 66..95) evicts past Seq 30 (OldestSeq = 46).
+	// Deliver via BatchTickMsg -> clamps cleanly to index 0 (Seq 46) without panicking.
+	appendSequentialEntries(st, 66, 30)
+	next, _ = m.Update(tickCmd())
+	m = next.(Model)
+	if m.Stats().OldestSeq != 46 || m.Table().Cursor() != 0 || m.Table().SelectedSeq() != 46 {
+		t.Fatalf("after evicting past selection: oldest=%d cursor=%d seq=%d, want 46/0/46",
+			m.Stats().OldestSeq, m.Table().Cursor(), m.Table().SelectedSeq())
+	}
+
+	// Pressing G jumps to the latest live entry (Seq 95) and resumes follow mode.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'G', Text: "G"})
+	m = next.(Model)
+	if !m.Table().Follow() || m.Table().Cursor() != 49 || m.Table().SelectedSeq() != 95 {
+		t.Fatalf("after G: follow=%v cursor=%d seq=%d, want true/49/95",
+			m.Table().Follow(), m.Table().Cursor(), m.Table().SelectedSeq())
+	}
+}
