@@ -1,17 +1,435 @@
 package main
 
 import (
+	"context"
+	"errors"
+	"flag"
 	"fmt"
+	"io"
+	"math"
 	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/aminshahid573/tracepipe/internal/ingest"
+	"github.com/aminshahid573/tracepipe/internal/parser"
+	"github.com/aminshahid573/tracepipe/internal/store"
+	"github.com/aminshahid573/tracepipe/internal/ui"
 )
 
-func main() {
-	if err := run(); err != nil {
-		fmt.Fprintf(os.Stderr, "tracepipe: %v\n", err)
-		os.Exit(1)
+// version is overridden at release build time via -ldflags "-X main.version=...".
+var version = "dev"
+
+type cliConfig struct {
+	Files       []string
+	Buffer      int
+	MaxBytes    int64
+	ShowHelp    bool
+	ShowVersion bool
+}
+
+type runtimeDeps struct {
+	stdin           io.Reader
+	stdinIsTerminal func() bool
+	stdout          io.Writer
+	stderr          io.Writer
+	openTTY         func() (*os.File, *os.File, error)
+	runProgram      func(model tea.Model, in io.Reader, out io.Writer) error
+}
+
+func defaultDeps() runtimeDeps {
+	return runtimeDeps{
+		stdin: os.Stdin,
+		stdinIsTerminal: func() bool {
+			return isTerminalFile(os.Stdin)
+		},
+		stdout:  os.Stdout,
+		stderr:  os.Stderr,
+		openTTY: tea.OpenTTY,
+		runProgram: func(model tea.Model, in io.Reader, out io.Writer) error {
+			p := tea.NewProgram(model, tea.WithInput(in), tea.WithOutput(out))
+			_, err := p.Run()
+			return err
+		},
 	}
 }
 
-func run() error {
+func main() {
+	os.Exit(run(os.Args[1:], defaultDeps()))
+}
+
+func run(args []string, deps runtimeDeps) int {
+	cfg, err := parseFlags(args)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			writeUsage(deps.stdout)
+			return 0
+		}
+		fmt.Fprintf(deps.stderr, "tracepipe: %v\n\n", err)
+		writeUsage(deps.stderr)
+		return 2
+	}
+
+	if cfg.ShowHelp {
+		writeUsage(deps.stdout)
+		return 0
+	}
+	if cfg.ShowVersion {
+		fmt.Fprintf(deps.stdout, "tracepipe %s\n", version)
+		return 0
+	}
+
+	fileMode := len(cfg.Files) > 0
+	if !fileMode && deps.stdinIsTerminal() {
+		fmt.Fprintln(deps.stderr, "tracepipe: no input files and stdin is a terminal")
+		fmt.Fprintln(deps.stderr)
+		writeUsage(deps.stderr)
+		return 2
+	}
+
+	var merger *ingest.FileMerger[parser.Entry]
+	mergerOwned := false
+	if fileMode {
+		merger, err = ingest.OpenFiles(cfg.Files, parser.ParseRecordWithTime)
+		if err != nil {
+			fmt.Fprintf(deps.stderr, "tracepipe: %v\n", err)
+			return 1
+		}
+		mergerOwned = true
+		defer func() {
+			if mergerOwned {
+				_ = merger.Close()
+			}
+		}()
+	}
+
+	// run() is the sole owner of the *os.File handles returned by OpenTTY.
+	// Bubble Tea v2 does not close caller-supplied WithInput/WithOutput files,
+	// so defer closeTTY guarantees both handles are closed once on every exit
+	// path (normal quit, ctrl+c, SIGTERM, SIGINT, setup errors, or panics).
+	ttyIn, ttyOut, err := deps.openTTY()
+	if err != nil {
+		fmt.Fprintf(deps.stderr, "tracepipe: no TTY available for interactive UI: %v\n", err)
+		return 1
+	}
+	defer closeTTY(ttyIn, ttyOut)
+
+	st := store.New(store.Config{
+		MaxEntries: cfg.Buffer,
+		MaxBytes:   cfg.MaxBytes,
+	})
+	q, err := store.NewIngestQueue(st, store.QueueConfig{
+		Overflow: store.OverflowBlock,
+	})
+	if err != nil {
+		fmt.Fprintf(deps.stderr, "tracepipe: %v\n", err)
+		return 1
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	doneCh := make(chan error, 1)
+	ingestExited := make(chan struct{})
+
+	mode := ui.ModeStdin
+	if fileMode {
+		mode = ui.ModeFiles
+		mergerOwned = false // ingestFiles owns merger.Close() from here on.
+		go ingestFiles(ctx, merger, q, doneCh, ingestExited)
+	} else {
+		go ingestStdin(ctx, deps.stdin, q, doneCh, ingestExited)
+	}
+
+	// Clean up ingestion and queue after the UI exits.
+	//
+	// Cancellation contract:
+	//   - File mode: cancel() + q.Close() stops submission and we always wait
+	//     for ingestExited so FileMerger.Close() finishes before run() returns
+	//     with zero leaked goroutines.
+	//   - Stdin mode: cancel() + q.Close() immediately unblocks Submit(). If
+	//     stdin supports SetReadDeadline (e.g. Go os.Pipe / pollable fds),
+	//     setting an expired deadline wakes a blocked Read so the goroutine
+	//     exits cleanly and we wait for ingestExited. If stdin is a blocking
+	//     fd that returns os.ErrNoDeadline (typical shell-inherited stdin), we
+	//     do not block shutdown waiting for an upstream producer; main() exits
+	//     immediately while IngestQueue.Close() remains safe against late calls.
+	defer func() {
+		cancel()
+		_ = q.Close()
+		if fileMode {
+			<-ingestExited
+			return
+		}
+		if tryUnblockRead(deps.stdin) {
+			<-ingestExited
+		}
+	}()
+
+	model := ui.NewModel(ui.Config{
+		Ctx:        ctx,
+		Store:      st,
+		Mode:       mode,
+		Sources:    cfg.Files,
+		IngestDone: doneCh,
+	})
+
+	if err := deps.runProgram(model, ttyIn, ttyOut); err != nil {
+		if errors.Is(err, tea.ErrInterrupted) {
+			return 0
+		}
+		fmt.Fprintf(deps.stderr, "tracepipe: %v\n", err)
+		return 1
+	}
+	return 0
+}
+
+func closeTTY(in, out *os.File) {
+	if in != nil {
+		_ = in.Close()
+	}
+	if out != nil && out != in {
+		_ = out.Close()
+	}
+}
+
+type readDeadliner interface {
+	SetReadDeadline(time.Time) error
+}
+
+func tryUnblockRead(r io.Reader) bool {
+	if d, ok := r.(readDeadliner); ok {
+		return d.SetReadDeadline(time.Now()) == nil
+	}
+	return false
+}
+
+// ingestFiles drains merger chronologically to EOF (no follow) and closes both
+// the queue and the merger before signaling doneCh so all submitted entries are
+// flushed in Store when the UI receives EOF.
+func ingestFiles(
+	ctx context.Context,
+	merger *ingest.FileMerger[parser.Entry],
+	q *store.IngestQueue,
+	doneCh chan<- error,
+	exited chan<- struct{},
+) {
+	defer close(exited)
+	defer func() {
+		_ = merger.Close()
+	}()
+
+	var errs []error
+	for {
+		if ctx.Err() != nil {
+			break
+		}
+		entry, err := merger.Next()
+		if err != nil {
+			if errors.Is(err, io.EOF) || errors.Is(err, ingest.ErrClosed) {
+				break
+			}
+			errs = append(errs, err)
+			continue
+		}
+		if _, err := q.Submit(ctx, entry); err != nil {
+			break
+		}
+	}
+
+	_ = q.Close()
+	if ctx.Err() == nil {
+		doneCh <- errors.Join(errs...)
+	}
+	close(doneCh)
+}
+
+// ingestStdin reads records from r using RecordReader (flushing pending
+// multiline groups on EOF) and flushes the queue before signaling doneCh.
+func ingestStdin(
+	ctx context.Context,
+	r io.Reader,
+	q *store.IngestQueue,
+	doneCh chan<- error,
+	exited chan<- struct{},
+) {
+	defer close(exited)
+
+	rr := ingest.NewRecordReader(r)
+	var readErr error
+	for {
+		if ctx.Err() != nil {
+			break
+		}
+		rec, err := rr.Next()
+		if err != nil {
+			if !errors.Is(err, io.EOF) && ctx.Err() == nil {
+				readErr = err
+			}
+			break
+		}
+		entry := parser.ParseRecord(rec)
+		if _, err := q.Submit(ctx, entry); err != nil {
+			break
+		}
+	}
+
+	_ = q.Close()
+	if ctx.Err() == nil {
+		doneCh <- readErr
+	}
+	close(doneCh)
+}
+
+// parseFlags parses CLI flags and positional file arguments.
+//
+// When both --file flags and positional file arguments are provided, the
+// resulting file list orders --file paths first (in CLI flag order) followed
+// by positional paths (in CLI argument order). All files are merged
+// chronologically, with ties broken by that file order.
+func parseFlags(args []string) (cliConfig, error) {
+	cfg := cliConfig{
+		Buffer:   store.DefaultMaxEntries,
+		MaxBytes: store.DefaultMaxBytes,
+	}
+
+	fs := flag.NewFlagSet("tracepipe", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+
+	var flagFiles stringSliceFlag
+	maxBytes := byteSizeFlag(store.DefaultMaxBytes)
+
+	fs.Var(&flagFiles, "file", "input log file (repeatable)")
+	fs.IntVar(&cfg.Buffer, "buffer", store.DefaultMaxEntries, "maximum buffered log entries")
+	fs.Var(&maxBytes, "max-bytes", "maximum ring buffer memory (e.g. 128MiB, 67108864)")
+	fs.BoolVar(&cfg.ShowHelp, "help", false, "show usage and exit")
+	fs.BoolVar(&cfg.ShowVersion, "version", false, "print version and exit")
+
+	if err := fs.Parse(args); err != nil {
+		return cliConfig{}, err
+	}
+
+	if cfg.ShowHelp || cfg.ShowVersion {
+		return cfg, nil
+	}
+
+	if cfg.Buffer <= 0 {
+		return cliConfig{}, fmt.Errorf("invalid value %d for --buffer: must be > 0", cfg.Buffer)
+	}
+	cfg.MaxBytes = int64(maxBytes)
+	if cfg.MaxBytes <= 0 {
+		return cliConfig{}, fmt.Errorf("invalid value %d for --max-bytes: must be > 0", cfg.MaxBytes)
+	}
+
+	posFiles := fs.Args()
+	if len(flagFiles) > 0 || len(posFiles) > 0 {
+		cfg.Files = make([]string, 0, len(flagFiles)+len(posFiles))
+		cfg.Files = append(cfg.Files, flagFiles...)
+		cfg.Files = append(cfg.Files, posFiles...)
+	}
+
+	return cfg, nil
+}
+
+func writeUsage(w io.Writer) {
+	fmt.Fprintf(w, `Usage:
+  <command> | tracepipe [flags]
+  tracepipe [flags] <file> [file...]
+  tracepipe --file <path> [--file <path>...]
+
+Flags:
+  --file <path>       Read log file to EOF (repeatable; ignores stdin).
+                      Combined with positional files, --file paths precede
+                      positional paths when breaking chronological ties.
+  --buffer <N>        Maximum log entries kept in memory (default %d).
+  --max-bytes <size>  Maximum estimated ring buffer bytes, e.g. 128MiB or
+                      134217728 (default 128MiB).
+  --help, -h          Show this help message and exit.
+  --version           Print "tracepipe <version>" and exit.
+`, store.DefaultMaxEntries)
+}
+
+type stringSliceFlag []string
+
+func (s *stringSliceFlag) String() string {
+	return strings.Join(*s, ",")
+}
+
+func (s *stringSliceFlag) Set(val string) error {
+	if strings.TrimSpace(val) == "" {
+		return errors.New("file path cannot be empty")
+	}
+	*s = append(*s, val)
 	return nil
+}
+
+type byteSizeFlag int64
+
+func (b *byteSizeFlag) String() string {
+	return strconv.FormatInt(int64(*b), 10)
+}
+
+func (b *byteSizeFlag) Set(raw string) error {
+	n, err := parseByteSize(raw)
+	if err != nil {
+		return err
+	}
+	*b = byteSizeFlag(n)
+	return nil
+}
+
+// parseByteSize parses a positive byte size expressed either as a plain integer
+// (e.g. "65536") or with an optional IEC/SI unit suffix ("B", "K"/"KiB", "KB",
+// "M"/"MiB", "MB", "G"/"GiB", "GB", "T"/"TiB", "TB", case-insensitive).
+func parseByteSize(raw string) (int64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return 0, errors.New("byte size cannot be empty")
+	}
+
+	i := 0
+	for i < len(s) && s[i] >= '0' && s[i] <= '9' {
+		i++
+	}
+	if i == 0 {
+		return 0, fmt.Errorf("invalid byte size %q", raw)
+	}
+
+	numPart := s[:i]
+	unitPart := strings.ToUpper(strings.TrimSpace(s[i:]))
+
+	val, err := strconv.ParseInt(numPart, 10, 64)
+	if err != nil || val <= 0 {
+		return 0, fmt.Errorf("invalid byte size %q: must be > 0", raw)
+	}
+
+	var mult int64
+	switch unitPart {
+	case "", "B":
+		mult = 1
+	case "K", "KIB":
+		mult = 1 << 10
+	case "KB":
+		mult = 1_000
+	case "M", "MIB":
+		mult = 1 << 20
+	case "MB":
+		mult = 1_000_000
+	case "G", "GIB":
+		mult = 1 << 30
+	case "GB":
+		mult = 1_000_000_000
+	case "T", "TIB":
+		mult = 1 << 40
+	case "TB":
+		mult = 1_000_000_000_000
+	default:
+		return 0, fmt.Errorf("unknown byte size unit %q in %q", unitPart, raw)
+	}
+
+	if val > math.MaxInt64/mult {
+		return 0, fmt.Errorf("byte size %q overflows int64", raw)
+	}
+	return val * mult, nil
 }

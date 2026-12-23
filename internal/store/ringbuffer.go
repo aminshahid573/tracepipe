@@ -14,9 +14,7 @@ const (
 	// DefaultMaxBytes is the default estimated memory cap for the ring buffer
 	// (128 MiB) so floods of large lines (up to 1 MiB each) cannot exhaust
 	// memory while still fitting ~100,000 typical JSON log entries.
-	//
-	// Currently configurable via Config.MaxBytes; CLI flag exposure is deferred
-	// (see DEFERRED.md [DEF-002]).
+	// Configurable via Config.MaxBytes and the --max-bytes CLI flag.
 	DefaultMaxBytes int64 = 128 << 20
 
 	initialRingCap = 1024
