@@ -10,6 +10,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
@@ -741,5 +742,618 @@ func TestModelScrollUpAnchoredAcrossBurstAppendsAndEvictions(t *testing.T) {
 	if !m.Table().Follow() || m.Table().Cursor() != 49 || m.Table().SelectedSeq() != 95 {
 		t.Fatalf("after G: follow=%v cursor=%d seq=%d, want true/49/95",
 			m.Table().Follow(), m.Table().Cursor(), m.Table().SelectedSeq())
+	}
+}
+
+func spaceKeyMsg() tea.KeyPressMsg {
+	return tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
+}
+
+func TestModelPauseAndResumeWithBadgeAndLosslessIngestion(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	st := store.New(store.Config{MaxEntries: 1000})
+	appendSequentialEntries(st, 1, 20) // Seq 1..20
+
+	m := NewModel(Config{
+		Ctx:           ctx,
+		Store:         st,
+		Mode:          ModeStdin,
+		BatchInterval: time.Millisecond,
+	})
+	// Height 12: status (1) + table (10: 1 header + 9 body) + footer (1).
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 12})
+	m = next.(Model)
+
+	if m.Paused() || m.PausedNew() != 0 {
+		t.Fatalf("initial pause state: paused=%v new=%d, want false/0", m.Paused(), m.PausedNew())
+	}
+
+	// Append 5 entries before pausing without delivering StoreUpdatedMsg yet:
+	// pressing space must sync first so pausedAtSeq/TotalIngested freeze on the
+	// fresh snapshot (Seq 25) and PausedNew starts at 0.
+	appendSequentialEntries(st, 21, 5) // Seq 21..25
+	next, cmd := m.Update(spaceKeyMsg())
+	if cmd != nil {
+		t.Fatalf("space pause returned unexpected cmd %v", cmd)
+	}
+	m = next.(Model)
+
+	if !m.Paused() || m.PausedNew() != 0 {
+		t.Fatalf("after pause: paused=%v new=%d, want true/0", m.Paused(), m.PausedNew())
+	}
+	if m.Table().TotalRows() != 25 || m.Table().SelectedSeq() != 25 {
+		t.Fatalf("pause did not sync fresh snapshot first: totalRows=%d seq=%d, want 25/25",
+			m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+	pausedZeroPlain := ingest.StripControl(m.View().Content)
+	if !strings.Contains(pausedZeroPlain, "[PAUSED]") || strings.Contains(pausedZeroPlain, "new") {
+		t.Errorf("paused with 0 new should show [PAUSED] without +N badge:\n%s", pausedZeroPlain)
+	}
+	if !strings.Contains(pausedZeroPlain, "space: resume") {
+		t.Errorf("paused footer missing 'space: resume':\n%s", pausedZeroPlain)
+	}
+
+	// Burst ingest 500 entries while paused (well within MaxEntries=1000).
+	// Ingestion continues in Store; table remains frozen at Seq 1..25; +N grows monotonically.
+	appendSequentialEntries(st, 26, 12) // +12
+	next, tickCmd := m.Update(StoreUpdatedMsg{})
+	if tickCmd == nil {
+		t.Fatal("StoreUpdatedMsg while paused should start batch tick")
+	}
+	m = next.(Model)
+	if m.PausedNew() != 12 {
+		t.Fatalf("PausedNew = %d, want 12", m.PausedNew())
+	}
+	if m.Table().TotalRows() != 25 || m.Table().SelectedSeq() != 25 {
+		t.Fatalf("table mutated while paused: totalRows=%d seq=%d, want 25/25",
+			m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+	plain12 := ingest.StripControl(m.View().Content)
+	if !strings.Contains(plain12, "[PAUSED] +12 new") {
+		t.Errorf("view missing '[PAUSED] +12 new':\n%s", plain12)
+	}
+	if strings.Contains(plain12, "msg-26") {
+		t.Errorf("frozen table leaked post-pause entry msg-26:\n%s", plain12)
+	}
+
+	// Deliver remaining 488 entries across batch tick.
+	appendSequentialEntries(st, 38, 488) // total +500 since pause (Seq 26..525)
+	next, tickCmd2 := m.Update(tickCmd())
+	if tickCmd2 == nil {
+		t.Fatal("expected follow-up batch tick after changes while paused")
+	}
+	m = next.(Model)
+	if m.PausedNew() != 500 {
+		t.Fatalf("PausedNew = %d, want 500", m.PausedNew())
+	}
+	if m.Table().TotalRows() != 25 || m.Table().SelectedSeq() != 25 {
+		t.Fatalf("table mutated after 500 paused entries: totalRows=%d seq=%d, want 25/25",
+			m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+	plain500 := ingest.StripControl(m.View().Content)
+	if !strings.Contains(plain500, "[PAUSED] +500 new") {
+		t.Errorf("view missing '[PAUSED] +500 new':\n%s", plain500)
+	}
+
+	// Press space to resume: badge clears, table immediately jumps to live tail (Seq 525),
+	// and all 525 entries are present in Store with zero loss.
+	next, cmd = m.Update(spaceKeyMsg())
+	if cmd != nil {
+		t.Fatalf("space resume returned unexpected cmd %v", cmd)
+	}
+	m = next.(Model)
+	if m.Paused() || m.PausedNew() != 0 {
+		t.Fatalf("after resume: paused=%v new=%d, want false/0", m.Paused(), m.PausedNew())
+	}
+	if m.Table().TotalRows() != 525 || m.Table().SelectedSeq() != 525 || !m.Table().Follow() {
+		t.Fatalf("after resume table = rows:%d seq:%d follow:%v, want 525/525/true",
+			m.Table().TotalRows(), m.Table().SelectedSeq(), m.Table().Follow())
+	}
+	resumedPlain := ingest.StripControl(m.View().Content)
+	if !strings.Contains(resumedPlain, "[LIVE]") || strings.Contains(resumedPlain, "[PAUSED]") || strings.Contains(resumedPlain, "+500 new") {
+		t.Errorf("badge did not clear on resume:\n%s", resumedPlain)
+	}
+	if !strings.Contains(resumedPlain, "msg-525") || !strings.Contains(resumedPlain, "space: pause") {
+		t.Errorf("resumed view missing msg-525 or 'space: pause':\n%s", resumedPlain)
+	}
+	// Verify every entry in 1..525 is retained in Store.
+	for seq := uint64(1); seq <= 525; seq++ {
+		if _, ok := st.Get(seq); !ok {
+			t.Fatalf("entry Seq %d lost while paused within buffer capacity", seq)
+		}
+	}
+}
+
+func TestModelPauseNavigationResizeAndResumeFollowRules(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 200})
+	appendSequentialEntries(st, 1, 40) // Seq 1..40
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin, BatchInterval: time.Millisecond})
+	// Height 12: status (1) + table (10: 1 header + 9 body) + footer (1).
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 12})
+	m = next.(Model)
+
+	var tickCmd tea.Cmd
+	flushStore := func() {
+		t.Helper()
+		var msg tea.Msg = StoreUpdatedMsg{}
+		if m.BatchPending() {
+			msg = tickCmd()
+		}
+		updated, cmd := m.Update(msg)
+		m = updated.(Model)
+		if m.BatchPending() {
+			tickCmd = cmd
+		} else {
+			tickCmd = nil
+		}
+	}
+
+	// Case 1: Paused from live tail, scroll up/down/resize while paused -> bounded to Seq 1..40.
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	appendSequentialEntries(st, 41, 20) // Seq 41..60 arrive while paused
+	flushStore()
+
+	// Navigate up, to top, down, and to bottom (G) while paused.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m = next.(Model)
+	if m.Table().Cursor() != 0 || m.Table().SelectedSeq() != 1 || m.Table().TotalRows() != 40 {
+		t.Fatalf("paused g: cursor=%d seq=%d rows=%d, want 0/1/40",
+			m.Table().Cursor(), m.Table().SelectedSeq(), m.Table().TotalRows())
+	}
+
+	// G while paused must jump to the frozen bottom (Seq 40), NOT unpause or show Seq 60.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'G', Text: "G"})
+	m = next.(Model)
+	if !m.Paused() || m.Table().Cursor() != 39 || m.Table().SelectedSeq() != 40 || m.Table().TotalRows() != 40 {
+		t.Fatalf("paused G: paused=%v cursor=%d seq=%d rows=%d, want true/39/40/40",
+			m.Paused(), m.Table().Cursor(), m.Table().SelectedSeq(), m.Table().TotalRows())
+	}
+
+	// Resize larger while paused must still stay bounded to Seq 1..40.
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 20})
+	m = next.(Model)
+	if m.Table().TotalRows() != 40 || m.Table().SelectedSeq() != 40 {
+		t.Fatalf("paused resize: rows=%d seq=%d, want 40/40", m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+	if strings.Contains(ingest.StripControl(m.View().Content), "msg-41") {
+		t.Fatal("paused resize leaked post-pause entry msg-41")
+	}
+
+	// Scroll up while paused, then press space to resume -> because we were following
+	// before pausing (pausedBeforeFollow == true), resuming jumps to live tail (Seq 60).
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	m = next.(Model)
+	if m.Table().Cursor() >= 39 {
+		t.Fatalf("expected cursor above frozen bottom after ctrl+u, got %d", m.Table().Cursor())
+	}
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	if m.Paused() || !m.Table().Follow() || m.Table().Cursor() != 59 || m.Table().SelectedSeq() != 60 {
+		t.Fatalf("resume after live-pause+scroll: paused=%v follow=%v cursor=%d seq=%d, want false/true/59/60",
+			m.Paused(), m.Table().Follow(), m.Table().Cursor(), m.Table().SelectedSeq())
+	}
+
+	// Case 2: Already scrolled up BEFORE pausing (pausedBeforeFollow == false).
+	// Stay above frozen bottom and resume -> stay anchored on selected entry, unlock new entries below.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	m = next.(Model)
+	anchorSeq := m.Table().SelectedSeq()
+	anchorCursor := m.Table().Cursor()
+	if m.Table().Follow() || anchorCursor >= 59 {
+		t.Fatalf("expected unfollowed mid-list anchor, got follow=%v cursor=%d", m.Table().Follow(), anchorCursor)
+	}
+	next, _ = m.Update(spaceKeyMsg()) // pause while unfollowed at Seq 60
+	m = next.(Model)
+	appendSequentialEntries(st, 61, 15) // Seq 61..75
+	flushStore()
+	if m.PausedNew() != 15 || m.Table().TotalRows() != 60 {
+		t.Fatalf("unfollowed pause: new=%d rows=%d, want 15/60", m.PausedNew(), m.Table().TotalRows())
+	}
+
+	next, _ = m.Update(spaceKeyMsg()) // resume while still above frozen bottom
+	m = next.(Model)
+	if m.Paused() || m.Table().Follow() || m.Table().SelectedSeq() != anchorSeq || m.Table().TotalRows() != 75 {
+		t.Fatalf("resume from unfollowed mid-list: paused=%v follow=%v seq=%d rows=%d, want false/false/%d/75",
+			m.Paused(), m.Table().Follow(), m.Table().SelectedSeq(), m.Table().TotalRows(), anchorSeq)
+	}
+
+	// Case 3: Already scrolled up BEFORE pausing, then navigate to frozen bottom via
+	// ClickRow (which sets cursor == frozenCount-1 with table.Follow() == false!).
+	// Resuming must use cursor == frozenCount-1 and jump to live tail.
+	next, _ = m.Update(spaceKeyMsg()) // pause while unfollowed at Seq 75
+	m = next.(Model)
+	appendSequentialEntries(st, 76, 10) // Seq 76..85
+	flushStore()
+	// Jump to bottom of frozen view with G, then click the bottom visible body row
+	// so table.Follow() == false while cursor == frozenCount-1 (74).
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'G', Text: "G"})
+	m = next.(Model)
+	lay := m.currentLayout()
+	lastBodyY := lay.tableY + m.Table().VisibleCount() // tableY + 1 (header) + VisibleCount - 1
+	next, _ = m.Update(tea.MouseClickMsg{X: 5, Y: lastBodyY, Button: tea.MouseLeft})
+	m = next.(Model)
+	if m.Table().Follow() || m.Table().Cursor() != 74 {
+		t.Fatalf("after clicking frozen bottom row: follow=%v cursor=%d, want false/74",
+			m.Table().Follow(), m.Table().Cursor())
+	}
+
+	next, _ = m.Update(spaceKeyMsg()) // resume at frozen bottom -> jumps to Seq 85
+	m = next.(Model)
+	if m.Paused() || !m.Table().Follow() || m.Table().Cursor() != 84 || m.Table().SelectedSeq() != 85 {
+		t.Fatalf("resume at clicked frozen bottom: paused=%v follow=%v cursor=%d seq=%d, want false/true/84/85",
+			m.Paused(), m.Table().Follow(), m.Table().Cursor(), m.Table().SelectedSeq())
+	}
+}
+
+func TestModelPauseDoubleToggleAndBadgeClearing(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 200})
+	appendSequentialEntries(st, 1, 10) // Seq 1..10
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin, BatchInterval: time.Millisecond})
+	// Test both pre-resize compact fallback and full-size rendering.
+
+	// First pause -> ingest 5 -> badge "+5 new" appears in compact fallback.
+	next, _ := m.Update(spaceKeyMsg())
+	m = next.(Model)
+	appendSequentialEntries(st, 11, 5) // Seq 11..15
+	next, tickCmd := m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+	if !m.Paused() || m.PausedNew() != 5 {
+		t.Fatalf("first pause: paused=%v new=%d, want true/5", m.Paused(), m.PausedNew())
+	}
+	if content := m.View().Content; !strings.Contains(content, "[PAUSED] +5 new") {
+		t.Errorf("compact fallback missing '[PAUSED] +5 new':\n%s", content)
+	}
+
+	// First resume -> badge clears completely.
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	if m.Paused() || m.PausedNew() != 0 {
+		t.Fatalf("first resume: paused=%v new=%d, want false/0", m.Paused(), m.PausedNew())
+	}
+	if content := m.View().Content; strings.Contains(content, "+5 new") || strings.Contains(content, "[PAUSED]") {
+		t.Errorf("compact fallback did not clear badge on resume:\n%s", content)
+	}
+
+	// Now size the terminal and perform a second pause/resume cycle (double-toggle).
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 90, Height: 12})
+	m = next.(Model)
+
+	// Second pause freezes at Seq 15 with PausedNew == 0 (old +5 must not reappear).
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	if !m.Paused() || m.PausedNew() != 0 || m.Table().TotalRows() != 15 || m.Table().SelectedSeq() != 15 {
+		t.Fatalf("second pause: paused=%v new=%d rows=%d seq=%d, want true/0/15/15",
+			m.Paused(), m.PausedNew(), m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+	if plain := ingest.StripControl(m.View().Content); strings.Contains(plain, "new") {
+		t.Errorf("second pause with 0 new should not show +N badge:\n%s", plain)
+	}
+
+	// Ingest 3 entries -> deliver in-flight batch tick -> badge shows "+3 new", frozen rows stay 15.
+	appendSequentialEntries(st, 16, 3) // Seq 16..18
+	next, _ = m.Update(tickCmd())
+	m = next.(Model)
+	if m.PausedNew() != 3 || m.Table().TotalRows() != 15 {
+		t.Fatalf("second pause +3: new=%d rows=%d, want 3/15", m.PausedNew(), m.Table().TotalRows())
+	}
+	if plain := ingest.StripControl(m.View().Content); !strings.Contains(plain, "[PAUSED] +3 new") {
+		t.Errorf("second pause view missing '[PAUSED] +3 new':\n%s", plain)
+	}
+
+	// Immediate double-toggle (resume then pause again with no new entries in between):
+	// resume clears badge & catches up to 18; pause freezes at 18 with PausedNew == 0.
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	if m.Paused() || m.PausedNew() != 0 || m.Table().TotalRows() != 18 || m.Table().SelectedSeq() != 18 {
+		t.Fatalf("second resume: paused=%v new=%d rows=%d seq=%d, want false/0/18/18",
+			m.Paused(), m.PausedNew(), m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+	if plain := ingest.StripControl(m.View().Content); strings.Contains(plain, "+3 new") || !strings.Contains(plain, "[LIVE]") {
+		t.Errorf("second resume did not clear badge:\n%s", plain)
+	}
+
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	if !m.Paused() || m.PausedNew() != 0 || m.Table().TotalRows() != 18 || m.Table().SelectedSeq() != 18 {
+		t.Fatalf("third pause: paused=%v new=%d rows=%d seq=%d, want true/0/18/18",
+			m.Paused(), m.PausedNew(), m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+	if plain := ingest.StripControl(m.View().Content); !strings.Contains(plain, "[PAUSED]") || strings.Contains(plain, "new") {
+		t.Errorf("third pause should show [PAUSED] without stale badge:\n%s", plain)
+	}
+}
+
+func TestModelPauseDuringActiveBatchTick(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	st := store.New(store.Config{MaxEntries: 200})
+	m := NewModel(Config{
+		Ctx:           ctx,
+		Store:         st,
+		Mode:          ModeStdin,
+		BatchInterval: time.Millisecond,
+	})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 12})
+	m = next.(Model)
+
+	// 1. Trigger an active single-flight batch tick via StoreUpdatedMsg.
+	appendSequentialEntries(st, 1, 5) // Seq 1..5
+	next, tickCmd1 := m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+	if !m.BatchPending() || tickCmd1 == nil || m.Table().TotalRows() != 5 {
+		t.Fatalf("after first StoreUpdatedMsg: pending=%v rows=%d", m.BatchPending(), m.Table().TotalRows())
+	}
+
+	// 2. More entries arrive in Store while BatchTickMsg #1 is in flight (not yet delivered).
+	appendSequentialEntries(st, 6, 4) // Seq 6..9
+
+	// 3. User presses space BEFORE BatchTickMsg #1 fires.
+	// Pause must sync first so Seq 6..9 are included in the frozen snapshot and PausedNew == 0.
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	if !m.Paused() || m.PausedNew() != 0 || m.Table().TotalRows() != 9 || m.Table().SelectedSeq() != 9 {
+		t.Fatalf("pause during batch tick: paused=%v new=%d rows=%d seq=%d, want true/0/9/9",
+			m.Paused(), m.PausedNew(), m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+	if !m.BatchPending() {
+		t.Fatal("pause should preserve in-flight batch tick")
+	}
+
+	// 4. Entries arriving AFTER pause must be counted by the in-flight BatchTickMsg #1
+	// while keeping the table frozen at Seq 1..9.
+	appendSequentialEntries(st, 10, 6) // Seq 10..15 (+6 after pause)
+	next, tickCmd2 := m.Update(tickCmd1())
+	m = next.(Model)
+	if !m.BatchPending() || tickCmd2 == nil {
+		t.Fatal("expected continued batch tick while stream changed during pause")
+	}
+	if m.PausedNew() != 6 || m.Table().TotalRows() != 9 || m.Table().SelectedSeq() != 9 {
+		t.Fatalf("after in-flight tick while paused: new=%d rows=%d seq=%d, want 6/9/9",
+			m.PausedNew(), m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+
+	// 5. Quiet tick while paused stops ticking and re-arms waitStoreUpdateCmd.
+	next, rearmCmd := m.Update(tickCmd2())
+	m = next.(Model)
+	if m.BatchPending() || rearmCmd == nil {
+		t.Fatalf("quiet tick while paused: pending=%v rearmCmd=%v, want false/non-nil", m.BatchPending(), rearmCmd)
+	}
+
+	// 6. Start another active batch tick while paused, append more entries, then resume
+	// BEFORE the tick fires: resume catches up immediately and the tick completes cleanly.
+	appendSequentialEntries(st, 16, 3) // Seq 16..18 (+9 after pause)
+	next, tickCmd3 := m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+	if !m.BatchPending() || tickCmd3 == nil || m.PausedNew() != 9 {
+		t.Fatalf("second paused tick: pending=%v new=%d, want true/9", m.BatchPending(), m.PausedNew())
+	}
+
+	appendSequentialEntries(st, 19, 2) // Seq 19..20 (buffered during in-flight tick)
+	next, _ = m.Update(spaceKeyMsg())  // resume while tickCmd3 is pending
+	m = next.(Model)
+	if m.Paused() || m.PausedNew() != 0 || m.Table().TotalRows() != 20 || m.Table().SelectedSeq() != 20 {
+		t.Fatalf("resume during active tick: paused=%v new=%d rows=%d seq=%d, want false/0/20/20",
+			m.Paused(), m.PausedNew(), m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+
+	// Late quiet tickCmd3 drains cleanly without re-pausing or altering rows.
+	next, rearmCmd2 := m.Update(tickCmd3())
+	m = next.(Model)
+	if m.BatchPending() || rearmCmd2 == nil || m.Paused() || m.Table().TotalRows() != 20 {
+		t.Fatalf("after post-resume quiet tick: pending=%v paused=%v rows=%d",
+			m.BatchPending(), m.Paused(), m.Table().TotalRows())
+	}
+}
+
+func TestModelPauseMonotonicNewCountAndEvictionHandling(t *testing.T) {
+	// Ring buffer capacity 30 so we test both partial and full eviction while paused.
+	st := store.New(store.Config{MaxEntries: 30})
+	appendSequentialEntries(st, 1, 30) // Seq 1..30
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin, BatchInterval: time.Millisecond})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 12})
+	m = next.(Model)
+
+	// Scroll up to Seq 25 (cursor 24), then pause at Seq 30.
+	for range 5 {
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
+		m = next.(Model)
+	}
+	if m.Table().SelectedSeq() != 25 {
+		t.Fatalf("pre-pause SelectedSeq = %d, want 25", m.Table().SelectedSeq())
+	}
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+
+	prevNew := m.PausedNew()
+	if prevNew != 0 {
+		t.Fatalf("initial PausedNew = %d, want 0", prevNew)
+	}
+
+	// Partial eviction: append 10 entries (Seq 31..40). OldestSeq becomes 11.
+	// Pre-pause live rows shrink to 20 (Seq 11..30), SelectedSeq stays 25, +N = 10.
+	appendSequentialEntries(st, 31, 10)
+	next, tickCmd := m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+	if m.PausedNew() < prevNew || m.PausedNew() != 10 {
+		t.Fatalf("PausedNew after +10 = %d (prev %d), want 10", m.PausedNew(), prevNew)
+	}
+	prevNew = m.PausedNew()
+	if m.Table().TotalRows() != 20 || m.Table().SelectedSeq() != 25 || m.Table().Cursor() != 14 {
+		t.Fatalf("partial eviction while paused: rows=%d seq=%d cursor=%d, want 20/25/14",
+			m.Table().TotalRows(), m.Table().SelectedSeq(), m.Table().Cursor())
+	}
+
+	// Append 15 more (Seq 41..55): OldestSeq becomes 26 (> SelectedSeq 25, <= pausedAtSeq 30).
+	// Pre-pause live rows shrink to 5 (Seq 26..30); selection clamps to Seq 26 (cursor 0); +N = 25.
+	appendSequentialEntries(st, 41, 15)
+	next, tickCmd = m.Update(tickCmd())
+	m = next.(Model)
+	if m.PausedNew() < prevNew || m.PausedNew() != 25 {
+		t.Fatalf("PausedNew after +25 = %d (prev %d), want 25", m.PausedNew(), prevNew)
+	}
+	prevNew = m.PausedNew()
+	if m.Table().TotalRows() != 5 || m.Table().SelectedSeq() != 26 || m.Table().Cursor() != 0 {
+		t.Fatalf("eviction past selection while paused: rows=%d seq=%d cursor=%d, want 5/26/0",
+			m.Table().TotalRows(), m.Table().SelectedSeq(), m.Table().Cursor())
+	}
+
+	// Full eviction: append 50 more entries (Seq 56..105). OldestSeq becomes 76 (> pausedAtSeq 30).
+	// All pre-pause entries evicted AND some post-pause entries (31..75) also evicted:
+	// +N still counts all 75 ingested entries monotonically (including ones later evicted).
+	appendSequentialEntries(st, 56, 50)
+	next, _ = m.Update(tickCmd())
+	m = next.(Model)
+	if m.PausedNew() < prevNew || m.PausedNew() != 75 {
+		t.Fatalf("PausedNew after full eviction = %d (prev %d), want 75", m.PausedNew(), prevNew)
+	}
+	if m.Table().TotalRows() != 0 {
+		t.Fatalf("full eviction TotalRows = %d, want 0", m.Table().TotalRows())
+	}
+	plainEvicted := ingest.StripControl(m.View().Content)
+	if !strings.Contains(plainEvicted, "[PAUSED] +75 new") || !strings.Contains(plainEvicted, "evicted:75") {
+		t.Errorf("full eviction status missing +75 new or evicted:75:\n%s", plainEvicted)
+	}
+	if !strings.Contains(plainEvicted, "Pre-pause entries evicted from buffer") {
+		t.Errorf("full eviction empty text missing guidance:\n%s", plainEvicted)
+	}
+
+	// Resume recovers cleanly to the live buffer without panicking and clears +N.
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	if m.Paused() || m.PausedNew() != 0 || m.Table().TotalRows() != 30 {
+		t.Fatalf("after resume from full eviction: paused=%v new=%d rows=%d, want false/0/30",
+			m.Paused(), m.PausedNew(), m.Table().TotalRows())
+	}
+}
+
+func TestModelPauseFromEmptyAndEOFInteractions(t *testing.T) {
+	// 1. Pause while store is empty, ingest entries, then receive EOF while still paused.
+	st := store.New(store.Config{MaxEntries: 100})
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 12})
+	m = next.(Model)
+
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	if !m.Paused() || m.PausedNew() != 0 || m.Table().TotalRows() != 0 {
+		t.Fatalf("empty pause: paused=%v new=%d rows=%d, want true/0/0", m.Paused(), m.PausedNew(), m.Table().TotalRows())
+	}
+
+	appendSequentialEntries(st, 1, 7)
+	next, _ = m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+	if m.PausedNew() != 7 || m.Table().TotalRows() != 0 {
+		t.Fatalf("empty pause +7: new=%d rows=%d, want 7/0", m.PausedNew(), m.Table().TotalRows())
+	}
+	if plain := ingest.StripControl(m.View().Content); !strings.Contains(plain, "[PAUSED] +7 new") {
+		t.Errorf("empty pause view missing '[PAUSED] +7 new':\n%s", plain)
+	}
+
+	// EOF arrives while paused: stays [PAUSED] with final +10 count and frozen table.
+	appendSequentialEntries(st, 8, 3)
+	next, cmd := m.Update(IngestDoneMsg{Err: nil})
+	if cmd != nil {
+		t.Fatalf("IngestDoneMsg returned cmd %v, want nil", cmd)
+	}
+	m = next.(Model)
+	if !m.EOF() || !m.Paused() || m.PausedNew() != 10 || m.Table().TotalRows() != 0 {
+		t.Fatalf("EOF while paused: eof=%v paused=%v new=%d rows=%d, want true/true/10/0",
+			m.EOF(), m.Paused(), m.PausedNew(), m.Table().TotalRows())
+	}
+	if plain := ingest.StripControl(m.View().Content); !strings.Contains(plain, "[PAUSED] +10 new") {
+		t.Errorf("EOF while paused view missing '[PAUSED] +10 new':\n%s", plain)
+	}
+
+	// Resume after EOF: reveals all 10 entries, clears badge, transitions to [EOF].
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	if m.Paused() || m.PausedNew() != 0 || !m.EOF() || m.Table().TotalRows() != 10 || m.Table().SelectedSeq() != 10 {
+		t.Fatalf("resume after EOF: paused=%v new=%d eof=%v rows=%d seq=%d",
+			m.Paused(), m.PausedNew(), m.EOF(), m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+	resumedPlain := ingest.StripControl(m.View().Content)
+	if !strings.Contains(resumedPlain, "[EOF]") || strings.Contains(resumedPlain, "[PAUSED]") || strings.Contains(resumedPlain, "+10 new") {
+		t.Errorf("resume after EOF view unexpected:\n%s", resumedPlain)
+	}
+
+	// Toggle pause and resume after EOF: [EOF] -> [PAUSED] -> [EOF].
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	if !m.Paused() || !strings.Contains(ingest.StripControl(m.View().Content), "[PAUSED]") {
+		t.Fatalf("pause after EOF failed: paused=%v", m.Paused())
+	}
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	if m.Paused() || !strings.Contains(ingest.StripControl(m.View().Content), "[EOF]") {
+		t.Fatalf("resume after post-EOF pause failed: paused=%v", m.Paused())
+	}
+}
+
+func TestModelPauseStatusBarWidthsThemesNilStoreAndQuit(t *testing.T) {
+	// Nil store: space toggle must not panic.
+	nilModel := NewModel(Config{})
+	next, _ := nilModel.Update(spaceKeyMsg())
+	nilModel = next.(Model)
+	if !nilModel.Paused() || nilModel.PausedNew() != 0 {
+		t.Fatalf("nil store pause: paused=%v new=%d, want true/0", nilModel.Paused(), nilModel.PausedNew())
+	}
+	_ = nilModel.View()
+	next, _ = nilModel.Update(spaceKeyMsg())
+	nilModel = next.(Model)
+	if nilModel.Paused() {
+		t.Fatal("nil store resume failed")
+	}
+
+	// Status bar stays strictly single-line with exact terminal width across narrow & wide sizes
+	// and both dark and light themes while paused with a +N badge.
+	st := store.New(store.Config{MaxEntries: 100})
+	appendSequentialEntries(st, 1, 5)
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	appendSequentialEntries(st, 6, 42)
+	next, _ = m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+
+	for _, isDark := range []bool{true, false} {
+		bg := color.Color(color.Black)
+		if !isDark {
+			bg = color.White
+		}
+		next, _ = m.Update(tea.BackgroundColorMsg{Color: bg})
+		m = next.(Model)
+
+		for _, w := range []int{10, 20, 40, 80, 120, 180} {
+			next, _ = m.Update(tea.WindowSizeMsg{Width: w, Height: 12})
+			m = next.(Model)
+			bar := m.renderStatusBar()
+			if strings.Contains(bar, "\n") {
+				t.Errorf("isDark=%v width=%d: status bar wrapped to multiple lines: %q", isDark, w, bar)
+			}
+			if gotW := lipgloss.Width(bar); gotW != w {
+				t.Errorf("isDark=%v width=%d: status bar width = %d, want %d (plain=%q)",
+					isDark, w, gotW, w, ingest.StripControl(bar))
+			}
+		}
+	}
+
+	// Space after quit is ignored.
+	next, quitCmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	if quitCmd == nil {
+		t.Fatal("expected tea.Quit")
+	}
+	m = next.(Model)
+	wasPaused := m.Paused()
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	if m.Paused() != wasPaused {
+		t.Fatalf("space after quit mutated Paused() from %v to %v", wasPaused, m.Paused())
 	}
 }

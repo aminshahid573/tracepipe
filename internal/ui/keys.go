@@ -12,6 +12,7 @@ type KeyMap struct {
 	PageDown     key.Binding
 	GotoTop      key.Binding
 	GotoBottom   key.Binding
+	Pause        key.Binding
 	Quit         key.Binding
 }
 
@@ -49,6 +50,12 @@ func DefaultKeyMap() KeyMap {
 		GotoBottom: key.NewBinding(
 			key.WithKeys("G", "end"),
 			key.WithHelp("G/end", "bottom"),
+		),
+		// Note (M2.5): when search/text-input mode is active, input widgets
+		// must capture key presses (including space) before Pause runs.
+		Pause: key.NewBinding(
+			key.WithKeys("space"),
+			key.WithHelp("space", "pause/resume"),
 		),
 		Quit: key.NewBinding(
 			key.WithKeys("q", "ctrl+c"),
