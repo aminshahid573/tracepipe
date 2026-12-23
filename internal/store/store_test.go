@@ -1,0 +1,779 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/aminshahid573/tracepipe/internal/ingest"
+	"github.com/aminshahid573/tracepipe/internal/parser"
+)
+
+func TestStoreAppendBatchEvictionSafeIndex(t *testing.T) {
+	s := New(Config{MaxEntries: 5, MaxBytes: DefaultMaxBytes})
+
+	// Empty batch is a safe no-op.
+	if first, last := s.AppendBatch(nil); first != 0 || last != 0 {
+		t.Fatalf("empty AppendBatch = (%d, %d), want (0, 0)", first, last)
+	}
+
+	// Trace A spans seqs 1, 3, 6; Trace B spans seqs 2, 4; Trace C spans seqs 5, 7, 8.
+	batch := []parser.Entry{
+		{Message: "a1", TraceID: "trace-a"},
+		{Message: "b1", TraceID: "trace-b"},
+		{Message: "a2", TraceID: "trace-a"},
+		{Message: "b2", TraceID: "trace-b"},
+		{Message: "c1", TraceID: "trace-c"},
+		{Message: "a3", TraceID: "trace-a"},
+		{Message: "c2", TraceID: "trace-c"},
+		{Message: "c3", TraceID: "trace-c"},
+	}
+	first, last := s.AppendBatch(batch)
+	if first != 1 || last != 8 {
+		t.Fatalf("AppendBatch range = (%d, %d), want (1, 8)", first, last)
+	}
+
+	// Live entries should be seqs [4, 5, 6, 7, 8] -> seqs 1, 2, 3 evicted.
+	st := s.Stats()
+	if st.TotalIngested != 8 || st.LiveEntries != 5 || st.EvictedByCount != 3 || st.EvictedByBytes != 0 {
+		t.Fatalf("unexpected stats: %+v", st)
+	}
+	if st.OldestSeq != 4 || st.NewestSeq != 8 || st.ActiveTraces != 3 {
+		t.Fatalf("unexpected seq/trace stats: %+v", st)
+	}
+
+	// trace-a had 1, 3 evicted -> only seq 6 remains live.
+	if got := s.TraceSeqs("trace-a"); !slices.Equal(got, []uint64{6}) {
+		t.Fatalf("TraceSeqs(trace-a) = %v, want [6]", got)
+	}
+	aEntries := s.TraceEntries("trace-a")
+	if len(aEntries) != 1 || aEntries[0].Seq != 6 || aEntries[0].Entry.Message != "a3" {
+		t.Fatalf("TraceEntries(trace-a) = %+v, want [seq 6 a3]", aEntries)
+	}
+
+	// Push 3 more entries without trace IDs -> evicts seqs 4 (trace-b), 5 (trace-c), 6 (trace-a).
+	s.Append(parser.Entry{Message: "n1"})
+	s.Append(parser.Entry{Message: "n2"})
+	s.Append(parser.Entry{Message: "n3"})
+
+	// trace-a and trace-b are completely evicted and removed from the index.
+	if s.TraceLen("trace-a") != 0 || s.TraceEntries("trace-a") != nil {
+		t.Fatalf("trace-a should be completely evicted, got len=%d entries=%+v",
+			s.TraceLen("trace-a"), s.TraceEntries("trace-a"))
+	}
+	if s.TraceLen("trace-b") != 0 || s.TraceEntries("trace-b") != nil {
+		t.Fatalf("trace-b should be completely evicted")
+	}
+	if got := s.TraceSeqs("trace-c"); !slices.Equal(got, []uint64{7, 8}) {
+		t.Fatalf("TraceSeqs(trace-c) = %v, want [7 8]", got)
+	}
+	if got := s.Stats().ActiveTraces; got != 1 {
+		t.Fatalf("ActiveTraces = %d, want 1", got)
+	}
+}
+
+func TestStoreOversizedSingleEntryStats(t *testing.T) {
+	small := parser.Entry{Message: "ok", TraceID: "t-small", Raw: "ok"}
+	smallBytes := EstimateEntryBytes(small)
+	maxBytes := smallBytes*2 + 20
+
+	s := New(Config{MaxEntries: 50, MaxBytes: maxBytes})
+	s.Append(small)
+	s.Append(small)
+
+	before := s.Stats()
+	if before.TotalIngested != 2 || before.LiveEntries != 2 || before.LiveBytes != smallBytes*2 ||
+		before.EvictedByCount != 0 || before.EvictedByBytes != 0 || before.ActiveTraces != 1 ||
+		before.OldestSeq != 1 || before.NewestSeq != 2 {
+		t.Fatalf("before oversized: unexpected stats %+v", before)
+	}
+
+	// Single oversized entry (> maxBytes) evicts both prior entries by bytes
+	// and remains as the sole live entry.
+	huge := parser.Entry{
+		Message: strings.Repeat("X", int(maxBytes)+500),
+		TraceID: "t-huge",
+		Raw:     "huge",
+	}
+	hugeBytes := EstimateEntryBytes(huge)
+	storedHuge := s.Append(huge)
+	if storedHuge.Seq != 3 {
+		t.Fatalf("oversized Seq = %d, want 3", storedHuge.Seq)
+	}
+
+	during := s.Stats()
+	if during.TotalIngested != 3 || during.LiveEntries != 1 || during.LiveBytes != hugeBytes ||
+		during.EvictedByCount != 0 || during.EvictedByBytes != 2 || during.Dropped != 0 ||
+		during.OldestSeq != 3 || during.NewestSeq != 3 || during.ActiveTraces != 1 {
+		t.Fatalf("during oversized: unexpected stats %+v", during)
+	}
+	if s.TraceLen("t-small") != 0 || s.TraceLen("t-huge") != 1 {
+		t.Fatalf("unexpected trace lens during oversized: small=%d huge=%d",
+			s.TraceLen("t-small"), s.TraceLen("t-huge"))
+	}
+
+	// Next normal entry evicts the oversized entry by bytes and restores LiveBytes <= maxBytes.
+	s.Append(small)
+	after := s.Stats()
+	if after.TotalIngested != 4 || after.LiveEntries != 1 || after.LiveBytes != smallBytes ||
+		after.EvictedByCount != 0 || after.EvictedByBytes != 3 || after.Dropped != 0 ||
+		after.OldestSeq != 4 || after.NewestSeq != 4 || after.ActiveTraces != 1 {
+		t.Fatalf("after oversized recovery: unexpected stats %+v", after)
+	}
+	if after.LiveBytes > maxBytes {
+		t.Fatalf("LiveBytes = %d exceeds maxBytes = %d after recovery", after.LiveBytes, maxBytes)
+	}
+	if s.TraceLen("t-huge") != 0 || s.TraceLen("t-small") != 1 {
+		t.Fatalf("unexpected trace lens after recovery: small=%d huge=%d",
+			s.TraceLen("t-small"), s.TraceLen("t-huge"))
+	}
+}
+
+func TestStoreSinceEdgeCases(t *testing.T) {
+	s := New(Config{MaxEntries: 4, MaxBytes: DefaultMaxBytes})
+
+	// Empty store: always (nil, false).
+	if got, gap := s.Since(0, 0); got != nil || gap {
+		t.Fatalf("empty Since(0, 0) = (%v, %v), want (nil, false)", got, gap)
+	}
+	if got, gap := s.Since(10, 5); got != nil || gap {
+		t.Fatalf("empty Since(10, 5) = (%v, %v), want (nil, false)", got, gap)
+	}
+
+	// Push 3 entries (no eviction yet): live [1, 2, 3].
+	for i := 1; i <= 3; i++ {
+		s.Append(parser.Entry{Message: fmt.Sprintf("m%d", i)})
+	}
+
+	got, gap := s.Since(0, 0)
+	if gap || len(got) != 3 || got[0].Seq != 1 || got[2].Seq != 3 {
+		t.Fatalf("Since(0, 0) live [1..3] = (len %d, gap %v)", len(got), gap)
+	}
+
+	// Push 5 more entries -> live [5, 6, 7, 8], seqs 1..4 evicted.
+	for i := 4; i <= 8; i++ {
+		s.Append(parser.Entry{Message: fmt.Sprintf("m%d", i)})
+	}
+
+	// afterSeq == 0 when oldest is 5 -> gap = true, returns [5, 6, 7, 8].
+	got, gap = s.Since(0, 0)
+	if !gap || len(got) != 4 || got[0].Seq != 5 || got[3].Seq != 8 {
+		t.Fatalf("Since(0, 0) live [5..8] = (%+v, gap=%v), want [5..8], gap=true", got, gap)
+	}
+
+	// afterSeq older than oldest (afterSeq = 2, oldest = 5) with limit = 2 -> gap = true, returns [5, 6].
+	got, gap = s.Since(2, 2)
+	if !gap || len(got) != 2 || got[0].Seq != 5 || got[1].Seq != 6 {
+		t.Fatalf("Since(2, 2) = (%+v, gap=%v), want [5 6], gap=true", got, gap)
+	}
+
+	// afterSeq == oldest - 1 (4) -> no gap, returns [5, 6, 7, 8].
+	got, gap = s.Since(4, 0)
+	if gap || len(got) != 4 || got[0].Seq != 5 || got[3].Seq != 8 {
+		t.Fatalf("Since(4, 0) = (%+v, gap=%v), want [5..8], gap=false", got, gap)
+	}
+
+	// afterSeq inside live window (6) -> no gap, returns [7, 8].
+	got, gap = s.Since(6, 0)
+	if gap || len(got) != 2 || got[0].Seq != 7 || got[1].Seq != 8 {
+		t.Fatalf("Since(6, 0) = (%+v, gap=%v), want [7 8], gap=false", got, gap)
+	}
+
+	// afterSeq == newest (8) -> (nil, false).
+	if got, gap = s.Since(8, 0); got != nil || gap {
+		t.Fatalf("Since(8, 0) = (%+v, gap=%v), want (nil, false)", got, gap)
+	}
+
+	// afterSeq newer than newest (999 and MaxUint64) -> (nil, false), no overflow.
+	if got, gap = s.Since(999, 0); got != nil || gap {
+		t.Fatalf("Since(999, 0) = (%+v, gap=%v), want (nil, false)", got, gap)
+	}
+	if got, gap = s.Since(math.MaxUint64, 0); got != nil || gap {
+		t.Fatalf("Since(MaxUint64, 0) = (%+v, gap=%v), want (nil, false)", got, gap)
+	}
+}
+
+func TestStoreResetClearsStatsAndKeepsSeqMonotonic(t *testing.T) {
+	s := New(Config{MaxEntries: 3, MaxBytes: DefaultMaxBytes})
+	for i := 0; i < 5; i++ {
+		s.Append(parser.Entry{Message: fmt.Sprintf("m%d", i), TraceID: "t1"})
+	}
+	s.RecordDropped(7)
+
+	before := s.Stats()
+	if before.TotalIngested != 5 || before.EvictedByCount != 2 || before.Dropped != 7 || before.NewestSeq != 5 {
+		t.Fatalf("unexpected pre-reset stats: %+v", before)
+	}
+
+	// Drain any pending notify before Reset.
+	select {
+	case <-s.Notify():
+	default:
+	}
+
+	s.Reset()
+
+	// Notify should fire on Reset.
+	select {
+	case <-s.Notify():
+	default:
+		t.Fatal("expected Notify() signal on Reset")
+	}
+
+	after := s.Stats()
+	if after != (Stats{}) {
+		t.Fatalf("Stats after Reset = %+v, want all zeroes", after)
+	}
+	if s.Len() != 0 || s.TraceLen("t1") != 0 {
+		t.Fatalf("store not empty after Reset: len=%d traceLen=%d", s.Len(), s.TraceLen("t1"))
+	}
+	// Previously issued Seq must return false.
+	if _, ok := s.Get(5); ok {
+		t.Fatal("Get(5) should return false after Reset")
+	}
+
+	// Next appended entry gets Seq 6 (monotonic, never colliding with 1..5).
+	stored := s.Append(parser.Entry{Message: "fresh", TraceID: "t1"})
+	if stored.Seq != 6 {
+		t.Fatalf("first Seq after Reset = %d, want 6", stored.Seq)
+	}
+	if st := s.Stats(); st.TotalIngested != 1 || st.LiveEntries != 1 || st.OldestSeq != 6 || st.NewestSeq != 6 {
+		t.Fatalf("unexpected stats after post-Reset append: %+v", st)
+	}
+}
+
+func TestIngestQueueValidationAndNilSafety(t *testing.T) {
+	if _, err := NewIngestQueue(nil, QueueConfig{}); !errors.Is(err, ErrNilStore) {
+		t.Fatalf("NewIngestQueue(nil) err = %v, want ErrNilStore", err)
+	}
+
+	var nilQ *IngestQueue
+	if ok, err := nilQ.Submit(context.Background(), parser.Entry{}); ok || !errors.Is(err, ErrClosed) {
+		t.Fatalf("nil Submit = (%v, %v), want (false, ErrClosed)", ok, err)
+	}
+	if err := nilQ.Close(); err != nil {
+		t.Fatalf("nil Close err = %v, want nil", err)
+	}
+}
+
+func TestIngestQueueBlockBackpressureCancelAndCloseUnblock(t *testing.T) {
+	s := New(Config{MaxEntries: 100, MaxBytes: DefaultMaxBytes})
+	q, err := NewIngestQueue(s, QueueConfig{
+		Capacity:  2,
+		BatchSize: 2,
+		Overflow:  OverflowBlock,
+	})
+	if err != nil {
+		t.Fatalf("NewIngestQueue: %v", err)
+	}
+
+	// Pause drainLoop deterministically by holding the store read lock so
+	// AppendBatch blocks after pulling the first item from q.ch.
+	s.mu.RLock()
+
+	// Item 1 enters q.ch and is picked up by drainLoop, which then blocks on s.mu.Lock().
+	if ok, err := q.Submit(context.Background(), parser.Entry{Message: "1"}); !ok || err != nil {
+		t.Fatalf("submit 1 = (%v, %v)", ok, err)
+	}
+	// Wait until drainLoop has pulled item 1 from q.ch (so len(q.ch) == 0).
+	deadline := time.Now().Add(2 * time.Second)
+	for len(q.ch) != 0 && time.Now().Before(deadline) {
+		runtime.Gosched()
+	}
+
+	// Fill q.ch to capacity (2 items).
+	if ok, err := q.Submit(context.Background(), parser.Entry{Message: "2"}); !ok || err != nil {
+		t.Fatalf("submit 2 = (%v, %v)", ok, err)
+	}
+	if ok, err := q.Submit(context.Background(), parser.Entry{Message: "3"}); !ok || err != nil {
+		t.Fatalf("submit 3 = (%v, %v)", ok, err)
+	}
+
+	// Queue is now full: Submit with a short-timeout ctx must return DeadlineExceeded.
+	ctxShort, cancelShort := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancelShort()
+	if ok, err := q.Submit(ctxShort, parser.Entry{Message: "timeout"}); ok || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("blocked Submit with timeout = (%v, %v), want (false, DeadlineExceeded)", ok, err)
+	}
+
+	// Pre-cancelled context must fail immediately even if queue weren't full.
+	ctxDone, cancelDone := context.WithCancel(context.Background())
+	cancelDone()
+	if ok, err := q.Submit(ctxDone, parser.Entry{Message: "cancelled"}); ok || !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled Submit = (%v, %v), want (false, Canceled)", ok, err)
+	}
+
+	// Launch a submitter that blocks waiting for queue space; Close() must
+	// unblock it with ErrClosed via q.closing without closing q.ch under it.
+	blockedResult := make(chan error, 1)
+	go func() {
+		_, serr := q.Submit(context.Background(), parser.Entry{Message: "blocked-until-close"})
+		blockedResult <- serr
+	}()
+
+	// Give the goroutine a moment to enter select.
+	time.Sleep(15 * time.Millisecond)
+
+	// Start Close() in a goroutine (drainLoop needs s.mu.RUnlock() to finish draining).
+	closeDone := make(chan error, 1)
+	go func() {
+		closeDone <- q.Close()
+	}()
+
+	// Blocked submitter must unblock promptly with ErrClosed even BEFORE s.mu.RUnlock().
+	select {
+	case serr := <-blockedResult:
+		if !errors.Is(serr, ErrClosed) {
+			t.Fatalf("blocked submitter err = %v, want ErrClosed", serr)
+		}
+	case <-time.After(2 * time.Second):
+		s.mu.RUnlock()
+		t.Fatal("blocked submitter was not unblocked by Close()")
+	}
+
+	// Release store lock so drainLoop flushes all 3 accepted entries.
+	s.mu.RUnlock()
+
+	select {
+	case cerr := <-closeDone:
+		if cerr != nil {
+			t.Fatalf("Close() err = %v, want nil", cerr)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close() did not complete after releasing store lock")
+	}
+
+	// Idempotent second Close() and Submit-after-Close returns ErrClosed.
+	if err := q.Close(); err != nil {
+		t.Fatalf("second Close() err = %v, want nil", err)
+	}
+	if ok, err := q.Submit(context.Background(), parser.Entry{Message: "after-close"}); ok || !errors.Is(err, ErrClosed) {
+		t.Fatalf("Submit after Close = (%v, %v), want (false, ErrClosed)", ok, err)
+	}
+
+	// All 3 accepted entries must be persisted with zero loss.
+	st := s.Stats()
+	if st.TotalIngested != 3 || st.LiveEntries != 3 || st.Dropped != 0 {
+		t.Fatalf("stats after drain = %+v, want 3 ingested / 3 live / 0 dropped", st)
+	}
+}
+
+func TestIngestQueueDropNewestPolicy(t *testing.T) {
+	s := New(Config{MaxEntries: 100, MaxBytes: DefaultMaxBytes})
+	q, err := NewIngestQueue(s, QueueConfig{
+		Capacity:  2,
+		BatchSize: 2,
+		Overflow:  OverflowDropNewest,
+	})
+	if err != nil {
+		t.Fatalf("NewIngestQueue: %v", err)
+	}
+
+	// Pause drainLoop by holding s.mu.RLock().
+	s.mu.RLock()
+
+	if ok, err := q.Submit(context.Background(), parser.Entry{Message: "in-flight"}); !ok || err != nil {
+		t.Fatalf("submit 1 = (%v, %v)", ok, err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for len(q.ch) != 0 && time.Now().Before(deadline) {
+		runtime.Gosched()
+	}
+
+	// Fill capacity (2 slots).
+	for i := 0; i < 2; i++ {
+		if ok, err := q.Submit(context.Background(), parser.Entry{Message: fmt.Sprintf("queued-%d", i)}); !ok || err != nil {
+			t.Fatalf("fill submit %d = (%v, %v)", i, ok, err)
+		}
+	}
+
+	// Next 5 submits must NOT block (even while s.mu.RLock is held!) and must
+	// drop cleanly while incrementing Dropped.
+	for i := 0; i < 5; i++ {
+		ok, err := q.Submit(context.Background(), parser.Entry{Message: fmt.Sprintf("drop-%d", i)})
+		if ok || err != nil {
+			t.Fatalf("overflow submit %d = (%v, %v), want (false, nil)", i, ok, err)
+		}
+	}
+
+	// Dropped counter is updated lock-free immediately.
+	if got := s.dropped.Load(); got != 5 {
+		t.Fatalf("dropped = %d, want 5", got)
+	}
+
+	s.mu.RUnlock()
+	if err := q.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	st := s.Stats()
+	if st.TotalIngested != 3 || st.LiveEntries != 3 || st.Dropped != 5 {
+		t.Fatalf("stats = %+v, want TotalIngested=3 LiveEntries=3 Dropped=5", st)
+	}
+}
+
+func TestIngestQueueConcurrentSubmitAndCloseNoPanicNoLoss(t *testing.T) {
+	for _, policy := range []OverflowPolicy{OverflowBlock, OverflowDropNewest} {
+		name := "block"
+		if policy == OverflowDropNewest {
+			name = "drop_newest"
+		}
+		t.Run(name, func(t *testing.T) {
+			const (
+				producers   = 8
+				perProducer = 500
+			)
+			s := New(Config{MaxEntries: producers*perProducer + 100, MaxBytes: DefaultMaxBytes})
+			q, err := NewIngestQueue(s, QueueConfig{
+				Capacity:  16,
+				BatchSize: 32,
+				Overflow:  policy,
+			})
+			if err != nil {
+				t.Fatalf("NewIngestQueue: %v", err)
+			}
+
+			var acceptedCount atomic.Uint64
+			var droppedCount atomic.Uint64
+			var acceptedMu sync.Mutex
+			acceptedMsgs := make(map[string]struct{})
+
+			var wg sync.WaitGroup
+			start := make(chan struct{})
+			for p := 0; p < producers; p++ {
+				wg.Add(1)
+				go func(pid int) {
+					defer wg.Done()
+					<-start
+					for i := 0; i < perProducer; i++ {
+						msg := fmt.Sprintf("p%d-m%d", pid, i)
+						ok, serr := q.Submit(context.Background(), parser.Entry{
+							Message: msg,
+							TraceID: fmt.Sprintf("t-%d", pid),
+						})
+						if serr != nil {
+							if !errors.Is(serr, ErrClosed) {
+								t.Errorf("unexpected Submit error: %v", serr)
+							}
+							return
+						}
+						if ok {
+							acceptedCount.Add(1)
+							acceptedMu.Lock()
+							acceptedMsgs[msg] = struct{}{}
+							acceptedMu.Unlock()
+						} else {
+							droppedCount.Add(1)
+						}
+					}
+				}(p)
+			}
+
+			close(start)
+			// Trigger Close mid-flight while producers are actively submitting.
+			time.Sleep(2 * time.Millisecond)
+			if err := q.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+			wg.Wait()
+
+			// Every Submit that returned (true, nil) must be in Store with zero loss.
+			st := s.Stats()
+			wantAccepted := acceptedCount.Load()
+			if st.TotalIngested != wantAccepted {
+				t.Fatalf("TotalIngested = %d, want acceptedCount = %d", st.TotalIngested, wantAccepted)
+			}
+			if uint64(st.LiveEntries) != wantAccepted {
+				t.Fatalf("LiveEntries = %d, want %d", st.LiveEntries, wantAccepted)
+			}
+			if st.Dropped != droppedCount.Load() {
+				t.Fatalf("Stats.Dropped = %d, want droppedCount = %d", st.Dropped, droppedCount.Load())
+			}
+
+			stored := s.Slice(0, s.Len())
+			if uint64(len(stored)) != wantAccepted {
+				t.Fatalf("Slice len = %d, want %d", len(stored), wantAccepted)
+			}
+			for _, e := range stored {
+				if _, ok := acceptedMsgs[e.Entry.Message]; !ok {
+					t.Fatalf("unexpected stored message %q not in accepted set", e.Entry.Message)
+				}
+				delete(acceptedMsgs, e.Entry.Message)
+			}
+			if len(acceptedMsgs) != 0 {
+				t.Fatalf("%d accepted entries were lost", len(acceptedMsgs))
+			}
+
+			// Post-close Submit always returns ErrClosed.
+			if ok, err := q.Submit(context.Background(), parser.Entry{Message: "late"}); ok || !errors.Is(err, ErrClosed) {
+				t.Fatalf("post-close Submit = (%v, %v), want (false, ErrClosed)", ok, err)
+			}
+		})
+	}
+}
+
+func TestAllFixturesEndToEndPipelineNoLoss(t *testing.T) {
+	fixtures := []string{
+		"slog.jsonl",
+		"zap.jsonl",
+		"zerolog.jsonl",
+		"pino.jsonl",
+		"logrus.jsonl",
+		"bunyan.jsonl",
+		"docker-compose.log",
+		"k8s-mixed.log",
+		"go-panic.log",
+		"python-traceback.log",
+		"nginx-raw.log",
+		"malformed.log",
+		"over64k.jsonl",
+		"ansi.log",
+		"spans.jsonl",
+	}
+
+	dir := filepath.Join("..", "..", "testdata")
+	for _, name := range fixtures {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(dir, name)
+			f, err := os.Open(path)
+			if err != nil {
+				t.Fatalf("open %s: %v", name, err)
+			}
+			defer func() {
+				if cerr := f.Close(); cerr != nil {
+					t.Errorf("close %s: %v", name, cerr)
+				}
+			}()
+
+			s := New(Config{})
+			q, err := NewIngestQueue(s, QueueConfig{
+				Capacity:  64,
+				BatchSize: 16,
+				Overflow:  OverflowBlock,
+			})
+			if err != nil {
+				t.Fatalf("NewIngestQueue: %v", err)
+			}
+
+			rr := ingest.NewRecordReader(f)
+			var expected []parser.Entry
+			wantByTrace := make(map[string]int)
+			for {
+				rec, rerr := rr.Next()
+				if errors.Is(rerr, io.EOF) {
+					break
+				}
+				if rerr != nil {
+					t.Fatalf("read %s: %v", name, rerr)
+				}
+				entry := parser.ParseRecord(rec)
+				expected = append(expected, entry)
+				if entry.TraceID != "" {
+					wantByTrace[entry.TraceID]++
+				}
+				ok, serr := q.Submit(context.Background(), entry)
+				if !ok || serr != nil {
+					t.Fatalf("Submit %s entry %d = (%v, %v)", name, len(expected), ok, serr)
+				}
+			}
+
+			if err := q.Close(); err != nil {
+				t.Fatalf("Close: %v", err)
+			}
+
+			if len(expected) == 0 {
+				t.Fatalf("%s produced 0 entries", name)
+			}
+
+			st := s.Stats()
+			if st.TotalIngested != uint64(len(expected)) || st.LiveEntries != len(expected) ||
+				st.EvictedByCount != 0 || st.EvictedByBytes != 0 || st.Dropped != 0 {
+				t.Fatalf("%s stats = %+v, want %d entries with 0 evicted/dropped", name, st, len(expected))
+			}
+			if st.ActiveTraces != len(wantByTrace) {
+				t.Fatalf("%s ActiveTraces = %d, want %d", name, st.ActiveTraces, len(wantByTrace))
+			}
+
+			// Verify order and content preserved verbatim.
+			got := s.Slice(0, s.Len())
+			if len(got) != len(expected) {
+				t.Fatalf("%s Slice len = %d, want %d", name, len(got), len(expected))
+			}
+			for i, e := range got {
+				if e.Seq != uint64(i+1) {
+					t.Fatalf("%s entry %d Seq = %d, want %d", name, i, e.Seq, i+1)
+				}
+				if e.Entry.Raw != expected[i].Raw || e.Entry.Message != expected[i].Message || e.Entry.TraceID != expected[i].TraceID {
+					t.Fatalf("%s entry %d mismatch", name, i)
+				}
+			}
+
+			// Verify correlation index matches every trace ID in the fixture.
+			for tid, wantCount := range wantByTrace {
+				entries := s.TraceEntries(tid)
+				if len(entries) != wantCount {
+					t.Fatalf("%s TraceEntries(%q) len = %d, want %d", name, tid, len(entries), wantCount)
+				}
+				for _, te := range entries {
+					if te.Entry.TraceID != tid {
+						t.Fatalf("%s TraceEntries(%q) returned entry with TraceID %q", name, tid, te.Entry.TraceID)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestStoreFloodRaceAndBoundedMemory(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping flood and memory-bound test in short mode")
+	}
+
+	const (
+		maxEntries = 4096
+		maxBytes   = int64(4 << 20) // 4 MiB ring cap
+		halfCount  = 50_000
+		totalCount = halfCount * 2
+	)
+
+	s := New(Config{
+		MaxEntries: maxEntries,
+		MaxBytes:   maxBytes,
+	})
+	q, err := NewIngestQueue(s, QueueConfig{
+		Capacity:  1024,
+		BatchSize: 256,
+		Overflow:  OverflowBlock,
+	})
+	if err != nil {
+		t.Fatalf("NewIngestQueue: %v", err)
+	}
+
+	// Run concurrent readers throughout the flood to stress lock safety and
+	// eviction-safe correlation lookups under -race.
+	stopReaders := make(chan struct{})
+	var readerWG sync.WaitGroup
+	for r := 0; r < 3; r++ {
+		readerWG.Add(1)
+		go func(id int) {
+			defer readerWG.Done()
+			var lastSeq uint64
+			for {
+				select {
+				case <-stopReaders:
+					return
+				default:
+				}
+				st := s.Stats()
+				if st.LiveEntries > maxEntries {
+					t.Errorf("reader %d saw LiveEntries=%d > maxEntries=%d", id, st.LiveEntries, maxEntries)
+				}
+				if st.ActiveTraces > maxEntries {
+					t.Errorf("reader %d saw ActiveTraces=%d > maxEntries=%d", id, st.ActiveTraces, maxEntries)
+				}
+				if st.LiveEntries > 0 {
+					win := s.Slice(0, 10)
+					if len(win) > 0 {
+						tid := win[0].Entry.TraceID
+						for _, te := range s.TraceEntries(tid) {
+							if te.Entry.TraceID != tid {
+								t.Errorf("TraceEntries(%q) returned mismatched TraceID %q", tid, te.Entry.TraceID)
+							}
+						}
+					}
+					if newer, _ := s.Since(lastSeq, 50); len(newer) > 0 {
+						lastSeq = newer[len(newer)-1].Seq
+					}
+				}
+			}
+		}(r)
+	}
+
+	payloadBase := strings.Repeat("p", 1500) // ~1.5 KiB distinct allocation per entry -> >150 MB pushed
+	pushRange := func(start, end int) {
+		for i := start; i < end; i++ {
+			raw := fmt.Sprintf("%07d-%s", i, payloadBase)
+			e := parser.Entry{
+				Service: "api",
+				Message: fmt.Sprintf("flood-%d", i),
+				TraceID: fmt.Sprintf("trace-%d", i), // unique trace ID every entry
+				Raw:     raw,
+				Fields:  map[string]any{"seq_hint": i, "payload": raw},
+			}
+			ok, serr := q.Submit(context.Background(), e)
+			if !ok || serr != nil {
+				t.Fatalf("flood Submit %d = (%v, %v)", i, ok, serr)
+			}
+		}
+	}
+
+	// First half: fill ring buffer and reach steady-state eviction.
+	pushRange(0, halfCount)
+	// Wait until first half has been ingested before measuring midpoint heap.
+	deadline := time.Now().Add(10 * time.Second)
+	for s.Stats().TotalIngested < halfCount && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	runtime.GC()
+	runtime.GC()
+	var midMem runtime.MemStats
+	runtime.ReadMemStats(&midMem)
+
+	// Second half: push another ~100+ MB of unique-trace entries.
+	pushRange(halfCount, totalCount)
+	if err := q.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	close(stopReaders)
+	readerWG.Wait()
+
+	st := s.Stats()
+	if st.TotalIngested != totalCount {
+		t.Fatalf("TotalIngested = %d, want %d", st.TotalIngested, totalCount)
+	}
+	if st.LiveEntries > maxEntries {
+		t.Fatalf("LiveEntries = %d > maxEntries = %d", st.LiveEntries, maxEntries)
+	}
+	if st.LiveBytes > maxBytes {
+		t.Fatalf("LiveBytes = %d > maxBytes = %d", st.LiveBytes, maxBytes)
+	}
+	if st.ActiveTraces > st.LiveEntries {
+		t.Fatalf("ActiveTraces = %d > LiveEntries = %d (index leaked evicted traces)", st.ActiveTraces, st.LiveEntries)
+	}
+	if st.EvictedByCount+st.EvictedByBytes != totalCount-uint64(st.LiveEntries) {
+		t.Fatalf("eviction sum %d != expected %d",
+			st.EvictedByCount+st.EvictedByBytes, totalCount-uint64(st.LiveEntries))
+	}
+
+	// Verify memory stayed bounded after pushing >150 MB through a 4 MiB ring.
+	runtime.GC()
+	runtime.GC()
+	var endMem runtime.MemStats
+	runtime.ReadMemStats(&endMem)
+
+	// Generous upper bound (64 MiB ceiling and <= 32 MiB growth over midpoint)
+	// to stay flake-free even with -race instrumentation overhead while still
+	// catching unbounded ring/index retention.
+	const maxAllowedHeap uint64 = 64 << 20
+	const maxAllowedGrowth uint64 = 32 << 20
+	if endMem.HeapAlloc > maxAllowedHeap {
+		t.Fatalf("HeapAlloc after flood = %d bytes (%.2f MiB), exceeds bound %d MiB",
+			endMem.HeapAlloc, float64(endMem.HeapAlloc)/(1<<20), maxAllowedHeap>>20)
+	}
+	if endMem.HeapAlloc > midMem.HeapAlloc+maxAllowedGrowth {
+		t.Fatalf("HeapAlloc grew unboundedly during second half of flood: mid=%.2f MiB end=%.2f MiB",
+			float64(midMem.HeapAlloc)/(1<<20), float64(endMem.HeapAlloc)/(1<<20))
+	}
+}

@@ -1,0 +1,493 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+
+	"github.com/aminshahid573/tracepipe/internal/parser"
+)
+
+const (
+	// DefaultQueueCapacity is the default bounded channel capacity for IngestQueue.
+	DefaultQueueCapacity = 4096
+
+	// DefaultBatchSize is the default maximum number of entries drained into a
+	// single Store.AppendBatch call.
+	DefaultBatchSize = 256
+)
+
+var (
+	// ErrNilStore is returned when NewIngestQueue is called with a nil *Store.
+	ErrNilStore = errors.New("store: nil store")
+
+	// ErrClosed is returned when Submit is called on a closed or nil IngestQueue.
+	ErrClosed = errors.New("store: queue closed")
+)
+
+// Config configures a Store.
+type Config struct {
+	// MaxEntries bounds the number of live entries retained in the ring buffer.
+	// Values <= 0 default to DefaultMaxEntries (100,000).
+	MaxEntries int
+
+	// MaxBytes bounds the estimated heap bytes retained in the ring buffer.
+	// Values <= 0 default to DefaultMaxBytes (128 MiB).
+	MaxBytes int64
+}
+
+// Stats is a point-in-time snapshot of Store state and eviction/drop counters.
+type Stats struct {
+	TotalIngested  uint64
+	LiveEntries    int
+	LiveBytes      int64
+	EvictedByCount uint64
+	EvictedByBytes uint64
+	Dropped        uint64
+	OldestSeq      uint64
+	NewestSeq      uint64
+	ActiveTraces   int
+}
+
+// Store is a thread-safe log store pairing a bounded RingBuffer with an
+// eviction-safe CorrelationIndex and a coalescing change notification channel.
+type Store struct {
+	mu             sync.RWMutex
+	ring           *RingBuffer
+	index          *CorrelationIndex
+	totalIngested  uint64
+	evictedByCount uint64
+	evictedByBytes uint64
+	dropped        atomic.Uint64
+	notifyCh       chan struct{}
+}
+
+// New creates a Store configured with cfg.
+func New(cfg Config) *Store {
+	return &Store{
+		ring:     NewRingBuffer(cfg.MaxEntries, cfg.MaxBytes),
+		index:    NewCorrelationIndex(),
+		notifyCh: make(chan struct{}, 1),
+	}
+}
+
+// Append stores a single entry, updates the correlation index atomically on
+// push and any resulting evictions, and signals Notify().
+//
+// Oversized single entry behavior follows RingBuffer.Push: if entry exceeds
+// MaxBytes on its own, all prior live entries are evicted (incrementing
+// EvictedByBytes for each) and the entry is kept as the sole live entry until
+// the next append evicts it.
+func (s *Store) Append(entry parser.Entry) StoredEntry {
+	s.mu.Lock()
+	stored := s.appendLocked(entry)
+	s.mu.Unlock()
+	s.signal()
+	return stored
+}
+
+// AppendBatch stores all entries in order under a single write lock, updating
+// the correlation index atomically on each push and eviction, and signals
+// Notify() once if entries is non-empty. Returns the first and last assigned
+// Seq (or 0, 0 if entries is empty).
+func (s *Store) AppendBatch(entries []parser.Entry) (firstSeq, lastSeq uint64) {
+	if len(entries) == 0 {
+		return 0, 0
+	}
+	s.mu.Lock()
+	for i := range entries {
+		stored := s.appendLocked(entries[i])
+		if i == 0 {
+			firstSeq = stored.Seq
+		}
+		lastSeq = stored.Seq
+	}
+	s.mu.Unlock()
+	s.signal()
+	return firstSeq, lastSeq
+}
+
+func (s *Store) appendLocked(entry parser.Entry) StoredEntry {
+	stored := s.ring.Push(entry, func(ev Eviction) {
+		switch ev.Reason {
+		case EvictByCount:
+			s.evictedByCount++
+		case EvictByBytes:
+			s.evictedByBytes++
+		}
+		s.index.Remove(ev.Entry.Entry.TraceID, ev.Entry.Seq)
+	})
+	s.totalIngested++
+	s.index.Add(stored.Entry.TraceID, stored.Seq)
+	return stored
+}
+
+// RecordDropped adds n to the store's dropped-entry counter (used by overflow
+// shedding policies) without taking the store lock, and signals Notify().
+func (s *Store) RecordDropped(n uint64) {
+	if n == 0 {
+		return
+	}
+	s.dropped.Add(n)
+	s.signal()
+}
+
+// Notify returns a 1-buffered coalescing channel that receives a signal when
+// entries are appended, dropped, or reset. Consumers can wake on this channel
+// without being flooded by per-line messages.
+func (s *Store) Notify() <-chan struct{} {
+	return s.notifyCh
+}
+
+func (s *Store) signal() {
+	select {
+	case s.notifyCh <- struct{}{}:
+	default:
+	}
+}
+
+// Len returns the number of currently live entries.
+func (s *Store) Len() int {
+	s.mu.RLock()
+	n := s.ring.Len()
+	s.mu.RUnlock()
+	return n
+}
+
+// Stats returns a consistent point-in-time snapshot of store metrics.
+func (s *Store) Stats() Stats {
+	s.mu.RLock()
+	st := Stats{
+		TotalIngested:  s.totalIngested,
+		LiveEntries:    s.ring.Len(),
+		LiveBytes:      s.ring.Bytes(),
+		EvictedByCount: s.evictedByCount,
+		EvictedByBytes: s.evictedByBytes,
+		Dropped:        s.dropped.Load(),
+		OldestSeq:      s.ring.OldestSeq(),
+		NewestSeq:      s.ring.NewestSeq(),
+		ActiveTraces:   s.index.TraceCount(),
+	}
+	s.mu.RUnlock()
+	return st
+}
+
+// Get returns the live entry with sequence ID seq, or (StoredEntry{}, false)
+// if it has been evicted or has not been issued.
+func (s *Store) Get(seq uint64) (StoredEntry, bool) {
+	s.mu.RLock()
+	e, ok := s.ring.Get(seq)
+	s.mu.RUnlock()
+	return e, ok
+}
+
+// At returns the live entry at logical index (0 = oldest, Len()-1 = newest).
+func (s *Store) At(index int) (StoredEntry, bool) {
+	s.mu.RLock()
+	e, ok := s.ring.At(index)
+	s.mu.RUnlock()
+	return e, ok
+}
+
+// Slice returns a copy of live entries in logical range [start, end).
+func (s *Store) Slice(start, end int) []StoredEntry {
+	s.mu.RLock()
+	out := s.ring.Slice(start, end)
+	s.mu.RUnlock()
+	return out
+}
+
+// Since returns live entries with Seq > afterSeq (up to limit entries, or all
+// matching live entries when limit <= 0) along with evictedGap indicating
+// whether one or more entries between afterSeq and the returned entries were
+// evicted before this call.
+//
+// Edge-case semantics:
+//   - Empty store: returns (nil, false).
+//   - afterSeq >= NewestSeq (including afterSeq newer than newest or MaxUint64):
+//     returns (nil, false).
+//   - afterSeq+1 < OldestSeq (including afterSeq == 0 when OldestSeq > 1, or
+//     any afterSeq older than the oldest live entry): sets evictedGap = true
+//     and returns entries starting from OldestSeq (capped by limit).
+//   - afterSeq+1 == OldestSeq or OldestSeq <= afterSeq < NewestSeq: sets
+//     evictedGap = false and returns entries starting from afterSeq+1 (capped
+//     by limit).
+func (s *Store) Since(afterSeq uint64, limit int) (entries []StoredEntry, evictedGap bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	count := s.ring.Len()
+	if count == 0 {
+		return nil, false
+	}
+	newest := s.ring.NewestSeq()
+	if afterSeq >= newest {
+		return nil, false
+	}
+	oldest := s.ring.OldestSeq()
+
+	var startIdx int
+	if afterSeq+1 < oldest {
+		evictedGap = true
+		startIdx = 0
+	} else {
+		startIdx = int(afterSeq + 1 - oldest)
+	}
+
+	endIdx := count
+	if limit > 0 && startIdx+limit < endIdx {
+		endIdx = startIdx + limit
+	}
+	return s.ring.Slice(startIdx, endIdx), evictedGap
+}
+
+// TraceSeqs returns a copy of live sequence IDs indexed under traceID in order.
+func (s *Store) TraceSeqs(traceID string) []uint64 {
+	s.mu.RLock()
+	seqs := s.index.Seqs(traceID)
+	s.mu.RUnlock()
+	return seqs
+}
+
+// TraceEntries returns all currently live entries matching traceID in arrival
+// order, resolved atomically under the store read lock so evicted entries are
+// never returned.
+func (s *Store) TraceEntries(traceID string) []StoredEntry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	seqs := s.index.Seqs(traceID)
+	if len(seqs) == 0 {
+		return nil
+	}
+	out := make([]StoredEntry, 0, len(seqs))
+	for _, seq := range seqs {
+		if entry, ok := s.ring.Get(seq); ok {
+			out = append(out, entry)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// TraceLen returns the number of live entries indexed under traceID.
+func (s *Store) TraceLen(traceID string) int {
+	s.mu.RLock()
+	n := s.index.Count(traceID)
+	s.mu.RUnlock()
+	return n
+}
+
+// Reset clears all live entries, resets the correlation index, and zeroes all
+// Stats counters (TotalIngested, LiveEntries, LiveBytes, EvictedByCount,
+// EvictedByBytes, Dropped, OldestSeq, NewestSeq, ActiveTraces) while keeping
+// future Seq numbers strictly monotonic so previously observed sequence IDs
+// never alias newly appended entries. Signals Notify().
+func (s *Store) Reset() {
+	s.mu.Lock()
+	s.ring.Clear()
+	s.index.Clear()
+	s.totalIngested = 0
+	s.evictedByCount = 0
+	s.evictedByBytes = 0
+	s.dropped.Store(0)
+	s.mu.Unlock()
+	s.signal()
+}
+
+// OverflowPolicy controls what IngestQueue.Submit does when its bounded queue
+// is full.
+type OverflowPolicy uint8
+
+const (
+	// OverflowBlock applies backpressure by blocking Submit until queue space
+	// opens, ctx is cancelled, or the queue is closed. No entries are dropped.
+	OverflowBlock OverflowPolicy = iota
+
+	// OverflowDropNewest sheds excess load immediately without blocking when
+	// the queue is full and increments Store.Stats().Dropped.
+	OverflowDropNewest
+)
+
+// QueueConfig configures an IngestQueue.
+type QueueConfig struct {
+	// Capacity is the bounded channel size between producers and the batch
+	// drainer. Values <= 0 default to DefaultQueueCapacity (4096).
+	Capacity int
+
+	// BatchSize is the maximum number of entries collected per AppendBatch
+	// call. Values <= 0 default to DefaultBatchSize (256).
+	BatchSize int
+
+	// Overflow controls behavior when the bounded queue is full. Defaults to
+	// OverflowBlock.
+	Overflow OverflowPolicy
+}
+
+// IngestQueue provides a bounded, backpressure-aware ingestion stage in front
+// of Store with greedy batch draining.
+//
+// Concurrency and shutdown contract:
+//   - Submit may be called concurrently from any number of producer goroutines.
+//   - Close is idempotent and may be called concurrently with Submit.
+//   - Close unblocks any blocked Submit calls via a dedicated done channel
+//     before waiting for all in-flight senders to exit, then signals the drainer
+//     to flush all already-enqueued entries into Store and waits until draining
+//     completes. The data channel is never closed while senders are active.
+//   - Every Submit call that returns (true, nil) is guaranteed to be persisted
+//     in Store by the time Close returns.
+//   - Any Submit call after Close begins returns (false, ErrClosed).
+type IngestQueue struct {
+	store     *Store
+	ch        chan parser.Entry
+	batchSize int
+	overflow  OverflowPolicy
+
+	// mu coordinates Submit (RLock) with Close (Lock) so no sender is active
+	// when shutdown finishes. closing is closed before Close acquires Lock so
+	// blocked OverflowBlock submitters unblock immediately without deadlock.
+	mu        sync.RWMutex
+	closed    bool
+	closing   chan struct{}
+	closeOnce sync.Once
+	drained   chan struct{}
+}
+
+// NewIngestQueue starts a bounded ingestion queue feeding store.
+// Returns ErrNilStore if store is nil.
+func NewIngestQueue(store *Store, cfg QueueConfig) (*IngestQueue, error) {
+	if store == nil {
+		return nil, ErrNilStore
+	}
+	capacity := cfg.Capacity
+	if capacity <= 0 {
+		capacity = DefaultQueueCapacity
+	}
+	batchSize := cfg.BatchSize
+	if batchSize <= 0 {
+		batchSize = DefaultBatchSize
+	}
+	q := &IngestQueue{
+		store:     store,
+		ch:        make(chan parser.Entry, capacity),
+		batchSize: batchSize,
+		overflow:  cfg.Overflow,
+		closing:   make(chan struct{}),
+		drained:   make(chan struct{}),
+	}
+	go q.drainLoop()
+	return q, nil
+}
+
+// Submit enqueues entry according to the queue's OverflowPolicy.
+//
+// Return values:
+//   - (true, nil): entry was accepted into the queue and will be flushed to
+//     Store before Close returns.
+//   - (false, nil): OverflowDropNewest was configured and the queue was full;
+//     the entry was dropped and Store.Stats().Dropped was incremented.
+//   - (false, ErrClosed): the queue is nil or has been closed.
+//   - (false, ctx.Err()): OverflowBlock was configured and ctx was cancelled
+//     before the entry could be enqueued.
+func (q *IngestQueue) Submit(ctx context.Context, entry parser.Entry) (bool, error) {
+	if q == nil {
+		return false, ErrClosed
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	q.mu.RLock()
+	if q.closed {
+		q.mu.RUnlock()
+		return false, ErrClosed
+	}
+	select {
+	case <-q.closing:
+		q.mu.RUnlock()
+		return false, ErrClosed
+	default:
+	}
+
+	if q.overflow == OverflowDropNewest {
+		select {
+		case q.ch <- entry:
+			q.mu.RUnlock()
+			return true, nil
+		default:
+			q.mu.RUnlock()
+			q.store.RecordDropped(1)
+			return false, nil
+		}
+	}
+
+	// OverflowBlock: honor already-cancelled ctx before attempting send.
+	if err := ctx.Err(); err != nil {
+		q.mu.RUnlock()
+		return false, err
+	}
+
+	select {
+	case q.ch <- entry:
+		q.mu.RUnlock()
+		return true, nil
+	case <-q.closing:
+		q.mu.RUnlock()
+		return false, ErrClosed
+	case <-ctx.Done():
+		q.mu.RUnlock()
+		return false, ctx.Err()
+	}
+}
+
+// Close stops accepting new submissions, unblocks any blocked Submit callers
+// with ErrClosed, waits for all already-enqueued entries to be flushed into
+// Store, and returns nil. Safe to call multiple times or on a nil receiver.
+func (q *IngestQueue) Close() error {
+	if q == nil {
+		return nil
+	}
+	q.closeOnce.Do(func() {
+		// Unblock any blocked OverflowBlock submitters first.
+		close(q.closing)
+
+		// Wait until every in-flight Submit releases RLock and mark closed.
+		q.mu.Lock()
+		q.closed = true
+		q.mu.Unlock()
+
+		// No active or future senders exist; close ch so drainLoop finishes
+		// draining all buffered entries and closes drained.
+		close(q.ch)
+	})
+	<-q.drained
+	return nil
+}
+
+func (q *IngestQueue) drainLoop() {
+	defer close(q.drained)
+
+	batch := make([]parser.Entry, 0, q.batchSize)
+	for first := range q.ch {
+		batch = append(batch[:0], first)
+		for len(batch) < q.batchSize {
+			select {
+			case next, ok := <-q.ch:
+				if !ok {
+					q.store.AppendBatch(batch)
+					clear(batch)
+					return
+				}
+				batch = append(batch, next)
+			default:
+				goto flush
+			}
+		}
+	flush:
+		q.store.AppendBatch(batch)
+		clear(batch)
+	}
+}
