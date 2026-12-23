@@ -629,20 +629,26 @@ func TestTableSelectedRowBackgroundDiffersFromZebraAndNormalInBothThemes(t *test
 	cases := []struct {
 		name           string
 		isDark         bool
-		wantSelectedBG string // 24-bit SGR background sequence parameter "48;2;R;G;B"
+		wantNormalBG   string // 24-bit SGR background sequence parameter "48;2;R;G;B"
 		wantZebraBG    string
+		wantSelectedBG string
+		wantSelectedFG string // 24-bit SGR foreground sequence parameter "38;2;R;G;B"
 	}{
 		{
-			name:           "dark",
+			name:           "dark-charmtone-panther",
 			isDark:         true,
-			wantSelectedBG: "48;2;74;28;36", // #4a1c24
-			wantZebraBG:    "48;2;36;39;58", // #24273a
+			wantNormalBG:   "48;2;32;31;38",    // #201F26 bgBase
+			wantZebraBG:    "48;2;45;44;54",    // #2D2C36 bgLeastVisible
+			wantSelectedBG: "48;2;107;80;255",  // #6B50FF primary
+			wantSelectedFG: "38;2;255;250;241", // #FFFAF1 onPrimary
 		},
 		{
-			name:           "light",
+			name:           "light-rose-pine-dawn",
 			isDark:         false,
-			wantSelectedBG: "48;2;242;213;218", // #f2d5da
-			wantZebraBG:    "48;2;239;241;245", // #eff1f5
+			wantNormalBG:   "48;2;250;244;237", // #FAF4ED bgBase
+			wantZebraBG:    "48;2;242;233;225", // #F2E9E1 bgLeastVisible
+			wantSelectedBG: "48;2;144;122;169", // #907AA9 primary
+			wantSelectedFG: "38;2;22;18;25",    // #161219 onPrimary
 		},
 	}
 
@@ -664,8 +670,9 @@ func TestTableSelectedRowBackgroundDiffersFromZebraAndNormalInBothThemes(t *test
 			// Index 2 (Seq 4) = selected.
 			m.SetWindow(len(rows), 2, 0, rows, base.Add(-10*time.Millisecond), true)
 
-			if m.styles.SelectedBG == m.styles.ZebraBG {
-				t.Fatalf("SelectedBG (%v) must differ from ZebraBG (%v)", m.styles.SelectedBG, m.styles.ZebraBG)
+			if m.styles.SelectedBG == m.styles.ZebraBG || m.styles.SelectedBG == m.styles.NormalBG || m.styles.ZebraBG == m.styles.NormalBG {
+				t.Fatalf("NormalBG (%v), ZebraBG (%v), and SelectedBG (%v) must all be distinct",
+					m.styles.NormalBG, m.styles.ZebraBG, m.styles.SelectedBG)
 			}
 
 			lines := strings.Split(m.View(), "\n")
@@ -673,6 +680,7 @@ func TestTableSelectedRowBackgroundDiffersFromZebraAndNormalInBothThemes(t *test
 				t.Fatalf("len(lines) = %d, want 4", len(lines))
 			}
 
+			headerLine := lines[0]
 			normalLine := lines[1]
 			zebraLine := lines[2]
 			selectedLine := lines[3]
@@ -688,18 +696,30 @@ func TestTableSelectedRowBackgroundDiffersFromZebraAndNormalInBothThemes(t *test
 				t.Errorf("zebra row should not have '> ' marker: %q", ingest.StripControl(zebraLine))
 			}
 
-			// Rendered background checks: selected has SelectedBG, zebra has ZebraBG, normal has neither.
+			// Header uses bgLeastVisible.
+			if !strings.Contains(headerLine, tc.wantZebraBG) {
+				t.Errorf("header missing expected bgLeastVisible %q: %q", tc.wantZebraBG, headerLine)
+			}
+
+			// Rendered background/foreground checks:
+			// selected has primary BG + onPrimary FG, zebra has bgLeastVisible, normal has bgBase.
 			if !strings.Contains(selectedLine, tc.wantSelectedBG) {
 				t.Errorf("selected row missing expected background %q: %q", tc.wantSelectedBG, selectedLine)
 			}
-			if strings.Contains(selectedLine, tc.wantZebraBG) {
-				t.Errorf("selected row unexpectedly contains zebra background %q: %q", tc.wantZebraBG, selectedLine)
+			if !strings.Contains(selectedLine, tc.wantSelectedFG) {
+				t.Errorf("selected row missing expected onPrimary foreground %q: %q", tc.wantSelectedFG, selectedLine)
+			}
+			if strings.Contains(selectedLine, tc.wantZebraBG) || strings.Contains(selectedLine, tc.wantNormalBG) {
+				t.Errorf("selected row unexpectedly contains zebra or normal background: %q", selectedLine)
 			}
 			if !strings.Contains(zebraLine, tc.wantZebraBG) {
 				t.Errorf("zebra row missing expected background %q: %q", tc.wantZebraBG, zebraLine)
 			}
-			if strings.Contains(zebraLine, tc.wantSelectedBG) {
-				t.Errorf("zebra row unexpectedly contains selected background %q: %q", tc.wantSelectedBG, zebraLine)
+			if strings.Contains(zebraLine, tc.wantSelectedBG) || strings.Contains(zebraLine, tc.wantNormalBG) {
+				t.Errorf("zebra row unexpectedly contains selected or normal background: %q", zebraLine)
+			}
+			if !strings.Contains(normalLine, tc.wantNormalBG) {
+				t.Errorf("normal row missing expected bgBase background %q: %q", tc.wantNormalBG, normalLine)
 			}
 			if strings.Contains(normalLine, tc.wantSelectedBG) || strings.Contains(normalLine, tc.wantZebraBG) {
 				t.Errorf("normal row unexpectedly contains selected or zebra background: %q", normalLine)

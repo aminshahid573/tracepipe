@@ -13,8 +13,10 @@ import (
 type Styles struct {
 	Header      lipgloss.Style
 	Row         lipgloss.Style
+	NormalBG    color.Color
 	ZebraBG     color.Color
 	SelectedBG  color.Color
+	SelectedFG  color.Color
 	Marker      lipgloss.Style
 	Time        lipgloss.Style
 	Trace       lipgloss.Style
@@ -33,34 +35,35 @@ type Styles struct {
 	Services    []lipgloss.Style
 }
 
-// DefaultStyles returns the default restrained table styles adapted to a dark
-// or light terminal background.
+// DefaultStyles returns the default table styles using the rose-pine-dawn
+// (light) and charmtone-panther (dark) palettes.
 func DefaultStyles(isDark bool) Styles {
 	ld := lipgloss.LightDark(isDark)
 
-	headerFG := ld(lipgloss.Color("#4c4f69"), lipgloss.Color("#bac2de"))
-	headerBG := ld(lipgloss.Color("#e6e9ef"), lipgloss.Color("#1e1e2e"))
-	textFG := ld(lipgloss.Color("#4c4f69"), lipgloss.Color("#cdd6f4"))
-	mutedFG := ld(lipgloss.Color("#6c6f85"), lipgloss.Color("#7f849c"))
-	timeFG := ld(lipgloss.Color("#5c5f77"), lipgloss.Color("#a6adc8"))
-	traceFG := ld(lipgloss.Color("#7287fd"), lipgloss.Color("#b4befe"))
-	markerFG := ld(lipgloss.Color("#1e66f5"), lipgloss.Color("#89b4fa"))
-
-	slate := ld(lipgloss.Color("#6c6f85"), lipgloss.Color("#9399b2"))
-	sky := ld(lipgloss.Color("#04a5e5"), lipgloss.Color("#89dceb"))
-	amber := ld(lipgloss.Color("#df8e1d"), lipgloss.Color("#f9e2af"))
-	rose := ld(lipgloss.Color("#d20f39"), lipgloss.Color("#f38ba8"))
-	teal := ld(lipgloss.Color("#179299"), lipgloss.Color("#94e2d5"))
+	primary := ld(lipgloss.Color("#907AA9"), lipgloss.Color("#6B50FF"))
+	secondary := ld(lipgloss.Color("#D7827E"), lipgloss.Color("#FF60FF"))
+	accent := ld(lipgloss.Color("#56949F"), lipgloss.Color("#68FFD6"))
+	keyword := ld(lipgloss.Color("#B4637A"), lipgloss.Color("#F947E3"))
+	fgBase := ld(lipgloss.Color("#464261"), lipgloss.Color("#ECEBF0"))
+	fgSubtle := ld(lipgloss.Color("#575279"), lipgloss.Color("#BFBCC8"))
+	fgMoreSubtle := ld(lipgloss.Color("#797593"), lipgloss.Color("#858392"))
+	fgMostSubtle := ld(lipgloss.Color("#9893A5"), lipgloss.Color("#605F6B"))
+	bgBase := ld(lipgloss.Color("#FAF4ED"), lipgloss.Color("#201F26"))
+	bgLeastVisible := ld(lipgloss.Color("#F2E9E1"), lipgloss.Color("#2D2C36"))
+	onPrimary := ld(lipgloss.Color("#161219"), lipgloss.Color("#FFFAF1"))
+	destructive := ld(lipgloss.Color("#B4637A"), lipgloss.Color("#FF577D"))
+	warning := ld(lipgloss.Color("#EA9D34"), lipgloss.Color("#F5EF34"))
+	success := ld(lipgloss.Color("#286983"), lipgloss.Color("#00FFB2"))
+	info := ld(lipgloss.Color("#286983"), lipgloss.Color("#00A4FF"))
 
 	svcPalette := []color.Color{
-		ld(lipgloss.Color("#1e66f5"), lipgloss.Color("#89b4fa")), // blue
-		ld(lipgloss.Color("#179299"), lipgloss.Color("#94e2d5")), // teal
-		ld(lipgloss.Color("#40a02b"), lipgloss.Color("#a6e3a1")), // green
-		ld(lipgloss.Color("#fe640b"), lipgloss.Color("#fab387")), // peach
-		ld(lipgloss.Color("#8839ef"), lipgloss.Color("#cba6f7")), // mauve
-		ld(lipgloss.Color("#209fb5"), lipgloss.Color("#74c7ec")), // sapphire
-		ld(lipgloss.Color("#dd7878"), lipgloss.Color("#f2cdcd")), // flamingo
-		ld(lipgloss.Color("#df8e1d"), lipgloss.Color("#f9e2af")), // yellow
+		primary,
+		accent,
+		secondary,
+		keyword,
+		info,
+		success,
+		warning,
 	}
 	services := make([]lipgloss.Style, len(svcPalette))
 	for i, c := range svcPalette {
@@ -68,25 +71,27 @@ func DefaultStyles(isDark bool) Styles {
 	}
 
 	return Styles{
-		Header:      lipgloss.NewStyle().Bold(true).Foreground(headerFG).Background(headerBG),
-		Row:         lipgloss.NewStyle().Foreground(textFG),
-		ZebraBG:     ld(lipgloss.Color("#eff1f5"), lipgloss.Color("#24273a")),
-		SelectedBG:  ld(lipgloss.Color("#f2d5da"), lipgloss.Color("#4a1c24")),
-		Marker:      lipgloss.NewStyle().Bold(true).Foreground(markerFG),
-		Time:        lipgloss.NewStyle().Foreground(timeFG),
-		Trace:       lipgloss.NewStyle().Foreground(traceFG),
-		Message:     lipgloss.NewStyle().Foreground(textFG),
-		Truncated:   lipgloss.NewStyle().Foreground(amber),
-		Empty:       lipgloss.NewStyle().Foreground(mutedFG),
-		LevelDebug:  lipgloss.NewStyle().Foreground(slate),
-		LevelInfo:   lipgloss.NewStyle().Foreground(sky),
-		LevelWarn:   lipgloss.NewStyle().Bold(true).Foreground(amber),
-		LevelError:  lipgloss.NewStyle().Bold(true).Foreground(rose),
-		LevelOther:  lipgloss.NewStyle().Foreground(mutedFG),
-		DeltaFast:   lipgloss.NewStyle().Foreground(teal),
-		DeltaMedium: lipgloss.NewStyle().Foreground(amber),
-		DeltaSlow:   lipgloss.NewStyle().Foreground(rose),
-		DeltaNeg:    lipgloss.NewStyle().Foreground(mutedFG),
+		Header:      lipgloss.NewStyle().Bold(true).Foreground(fgSubtle).Background(bgLeastVisible),
+		Row:         lipgloss.NewStyle().Foreground(fgBase).Background(bgBase),
+		NormalBG:    bgBase,
+		ZebraBG:     bgLeastVisible,
+		SelectedBG:  primary,
+		SelectedFG:  onPrimary,
+		Marker:      lipgloss.NewStyle().Bold(true).Foreground(primary),
+		Time:        lipgloss.NewStyle().Foreground(fgMoreSubtle),
+		Trace:       lipgloss.NewStyle().Foreground(accent),
+		Message:     lipgloss.NewStyle().Foreground(fgBase),
+		Truncated:   lipgloss.NewStyle().Foreground(warning),
+		Empty:       lipgloss.NewStyle().Foreground(fgMoreSubtle).Background(bgBase),
+		LevelDebug:  lipgloss.NewStyle().Foreground(fgMoreSubtle),
+		LevelInfo:   lipgloss.NewStyle().Foreground(info),
+		LevelWarn:   lipgloss.NewStyle().Bold(true).Foreground(warning),
+		LevelError:  lipgloss.NewStyle().Bold(true).Foreground(destructive),
+		LevelOther:  lipgloss.NewStyle().Foreground(fgMostSubtle),
+		DeltaFast:   lipgloss.NewStyle().Foreground(success),
+		DeltaMedium: lipgloss.NewStyle().Foreground(warning),
+		DeltaSlow:   lipgloss.NewStyle().Foreground(destructive),
+		DeltaNeg:    lipgloss.NewStyle().Foreground(fgMostSubtle),
 		Services:    services,
 	}
 }

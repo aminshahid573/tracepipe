@@ -320,37 +320,84 @@ func (m Model) View() tea.View {
 	}
 
 	ld := lipgloss.LightDark(m.isDark)
+	bgBase := ld(lipgloss.Color("#FAF4ED"), lipgloss.Color("#201F26"))
+	fgMoreSubtle := ld(lipgloss.Color("#797593"), lipgloss.Color("#858392"))
+	destructive := ld(lipgloss.Color("#B4637A"), lipgloss.Color("#FF577D"))
+
 	mutedStyle := lipgloss.NewStyle().
-		Foreground(ld(lipgloss.Color("#6c6f85"), lipgloss.Color("#7f849c"))).
-		MaxWidth(m.width).
-		Width(m.width)
+		Foreground(fgMoreSubtle).
+		Background(bgBase)
 	errStyle := lipgloss.NewStyle().
 		Bold(true).
-		Foreground(ld(lipgloss.Color("#d20f39"), lipgloss.Color("#f38ba8"))).
-		MaxWidth(m.width).
-		Width(m.width)
+		Foreground(destructive).
+		Background(bgBase)
+	blankBgLine := lipgloss.NewStyle().
+		Background(bgBase).
+		Render(strings.Repeat(" ", m.width))
 
 	sections := make([]string, 0, 5)
+	lineCount := 0
 	sections = append(sections, m.renderStatusBar())
+	lineCount++
 	if lay.showSources {
-		sections = append(sections, mutedStyle.Render("sources: "+strings.Join(m.sources, ", ")))
+		sections = append(sections, renderSingleLine("sources: "+strings.Join(m.sources, ", "), m.width, mutedStyle))
+		lineCount++
 	}
 	if lay.showError {
-		sections = append(sections, errStyle.Render("ingest error: "+m.ingestErr))
+		sections = append(sections, renderSingleLine("ingest error: "+m.ingestErr, m.width, errStyle))
+		lineCount++
 	}
 	if lay.tableHeight > 0 {
 		sections = append(sections, m.table.View())
+		lineCount += lay.tableHeight
 	}
 	if lay.showFooter {
 		footerText := "j/k: move  g/G: top/bottom  ctrl+u/d: ½ page  space: pause  q: quit"
 		if m.paused {
 			footerText = "j/k: move  g/G: top/bottom  ctrl+u/d: ½ page  space: resume  q: quit"
 		}
-		sections = append(sections, mutedStyle.Render(footerText))
+		sections = append(sections, renderSingleLine(footerText, m.width, mutedStyle))
+		lineCount++
+	}
+	for lineCount < m.height {
+		sections = append(sections, blankBgLine)
+		lineCount++
 	}
 
 	v.SetContent(strings.Join(sections, "\n"))
 	return v
+}
+
+func renderSingleLine(text string, width int, style lipgloss.Style) string {
+	if width <= 0 {
+		return ""
+	}
+	if strings.ContainsAny(text, "\r\n\t") {
+		text = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(text)
+	}
+	if lipgloss.Width(text) > width {
+		if width == 1 {
+			text = "…"
+		} else {
+			var b strings.Builder
+			w := 0
+			limit := width - 1
+			for _, r := range text {
+				rw := lipgloss.Width(string(r))
+				if w+rw > limit {
+					break
+				}
+				b.WriteRune(r)
+				w += rw
+			}
+			b.WriteRune('…')
+			text = b.String()
+		}
+	}
+	if w := lipgloss.Width(text); w < width {
+		text += strings.Repeat(" ", width-w)
+	}
+	return style.Render(text)
 }
 
 func (m Model) stateLabel() string {
@@ -388,33 +435,37 @@ func (m Model) plainStatusLine() string {
 
 func (m Model) renderStatusBar() string {
 	ld := lipgloss.LightDark(m.isDark)
-	headerBG := ld(lipgloss.Color("#dce0e8"), lipgloss.Color("#181825"))
-	headerFG := ld(lipgloss.Color("#4c4f69"), lipgloss.Color("#cdd6f4"))
-	amber := ld(lipgloss.Color("#df8e1d"), lipgloss.Color("#f9e2af"))
+	primary := ld(lipgloss.Color("#907AA9"), lipgloss.Color("#6B50FF"))
+	onPrimary := ld(lipgloss.Color("#161219"), lipgloss.Color("#FFFAF1"))
+	fgBase := ld(lipgloss.Color("#464261"), lipgloss.Color("#ECEBF0"))
+	fgMoreSubtle := ld(lipgloss.Color("#797593"), lipgloss.Color("#858392"))
+	bgLeastVisible := ld(lipgloss.Color("#F2E9E1"), lipgloss.Color("#2D2C36"))
+	warning := ld(lipgloss.Color("#EA9D34"), lipgloss.Color("#F5EF34"))
+	success := ld(lipgloss.Color("#286983"), lipgloss.Color("#00FFB2"))
 
 	baseStyle := lipgloss.NewStyle().
 		Bold(true).
-		Foreground(headerFG).
-		Background(headerBG)
+		Foreground(fgBase).
+		Background(bgLeastVisible)
 
-	var stateFG lipgloss.Style
+	var stateStyle lipgloss.Style
 	switch {
 	case m.paused:
-		stateFG = lipgloss.NewStyle().Bold(true).Foreground(amber).Background(headerBG)
+		stateStyle = lipgloss.NewStyle().Bold(true).Foreground(warning).Background(bgLeastVisible)
 	case m.eof:
-		stateFG = lipgloss.NewStyle().Bold(true).Foreground(ld(lipgloss.Color("#6c6f85"), lipgloss.Color("#9399b2"))).Background(headerBG)
+		stateStyle = lipgloss.NewStyle().Bold(true).Foreground(fgMoreSubtle).Background(bgLeastVisible)
 	default:
-		stateFG = lipgloss.NewStyle().Bold(true).Foreground(ld(lipgloss.Color("#179299"), lipgloss.Color("#a6e3a1"))).Background(headerBG)
+		stateStyle = lipgloss.NewStyle().Bold(true).Foreground(success).Background(bgLeastVisible)
 	}
 
 	var b strings.Builder
 	b.WriteString(baseStyle.Render("tracepipe "))
-	b.WriteString(stateFG.Render("[" + m.stateLabel() + "]"))
+	b.WriteString(stateStyle.Render("[" + m.stateLabel() + "]"))
 	if m.paused && m.pausedNew > 0 {
 		badgeStyle := lipgloss.NewStyle().
 			Bold(true).
-			Foreground(ld(lipgloss.Color("#eff1f5"), lipgloss.Color("#11111b"))).
-			Background(amber)
+			Foreground(onPrimary).
+			Background(primary)
 		b.WriteString(baseStyle.Render(" "))
 		b.WriteString(badgeStyle.Render(fmt.Sprintf("+%d new", m.pausedNew)))
 	}

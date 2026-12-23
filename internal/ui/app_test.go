@@ -1357,3 +1357,201 @@ func TestModelPauseStatusBarWidthsThemesNilStoreAndQuit(t *testing.T) {
 		t.Fatalf("space after quit mutated Paused() from %v to %v", wasPaused, m.Paused())
 	}
 }
+
+// assertLineHasExplicitBackgroundEveryCell parses ANSI CSI SGR sequences across
+// line and fails if line has no explicit background SGR or emits any visible
+// character (including spaces/padding) while no background color is active.
+func assertLineHasExplicitBackgroundEveryCell(t *testing.T, label, line string, wantWidth int) {
+	t.Helper()
+
+	if gotW := lipgloss.Width(line); gotW != wantWidth {
+		t.Errorf("%s: visual width = %d, want %d (plain=%q)", label, gotW, wantWidth, ingest.StripControl(line))
+	}
+	if !strings.Contains(line, "48;2;") {
+		t.Errorf("%s: missing explicit 24-bit background SGR (48;2;...): %q", label, line)
+	}
+
+	bgActive := false
+	seenCell := false
+	i := 0
+	for i < len(line) {
+		if line[i] == 0x1b && i+1 < len(line) && line[i+1] == '[' {
+			// Parse CSI sequence ending in a final byte 0x40..0x7E.
+			j := i + 2
+			for j < len(line) && (line[j] < 0x40 || line[j] > 0x7e) {
+				j++
+			}
+			if j >= len(line) {
+				break
+			}
+			if line[j] == 'm' {
+				params := line[i+2 : j]
+				bgActive = applySGRBackgroundState(bgActive, params)
+			}
+			i = j + 1
+			continue
+		}
+
+		seenCell = true
+		if !bgActive {
+			t.Errorf("%s: unstyled cell %q at byte %d outside active background SGR in %q",
+				label, line[i], i, line)
+			return
+		}
+		i++
+	}
+	if !seenCell && wantWidth > 0 {
+		t.Errorf("%s: rendered line had no printable cells", label)
+	}
+}
+
+func applySGRBackgroundState(bgActive bool, params string) bool {
+	if params == "" {
+		return false
+	}
+	parts := strings.Split(params, ";")
+	for k := 0; k < len(parts); k++ {
+		p := parts[k]
+		switch p {
+		case "", "0", "49":
+			bgActive = false
+		case "48":
+			// Extended background: 48;2;R;G;B or 48;5;N.
+			if k+1 < len(parts) && parts[k+1] == "2" && k+4 < len(parts) {
+				bgActive = true
+				k += 4
+			} else if k+1 < len(parts) && parts[k+1] == "5" && k+2 < len(parts) {
+				bgActive = true
+				k += 2
+			}
+		case "38":
+			// Skip extended foreground parameters so their RGB values cannot
+			// be misinterpreted as background or reset codes (e.g. R/G/B == 0).
+			if k+1 < len(parts) && parts[k+1] == "2" && k+4 < len(parts) {
+				k += 4
+			} else if k+1 < len(parts) && parts[k+1] == "5" && k+2 < len(parts) {
+				k += 2
+			}
+		default:
+			if len(p) == 2 && p[0] == '4' && p[1] >= '0' && p[1] <= '7' {
+				bgActive = true
+			} else if len(p) == 3 && p[0] == '1' && p[1] == '0' && p[2] >= '0' && p[2] <= '7' {
+				bgActive = true
+			}
+		}
+	}
+	return bgActive
+}
+
+func TestModelRenderExplicitBackgroundsAndNoUnstyledPadding(t *testing.T) {
+	themes := []struct {
+		name           string
+		isDark         bool
+		bgColor        color.Color
+		wantBgBase     string
+		wantBgLeast    string
+		wantPrimaryBG  string
+		wantOnPrimaryF string
+	}{
+		{
+			name:           "dark-charmtone-panther",
+			isDark:         true,
+			bgColor:        color.Black,
+			wantBgBase:     "48;2;32;31;38",    // #201F26
+			wantBgLeast:    "48;2;45;44;54",    // #2D2C36
+			wantPrimaryBG:  "48;2;107;80;255",  // #6B50FF
+			wantOnPrimaryF: "38;2;255;250;241", // #FFFAF1
+		},
+		{
+			name:           "light-rose-pine-dawn",
+			isDark:         false,
+			bgColor:        color.White,
+			wantBgBase:     "48;2;250;244;237", // #FAF4ED
+			wantBgLeast:    "48;2;242;233;225", // #F2E9E1
+			wantPrimaryBG:  "48;2;144;122;169", // #907AA9
+			wantOnPrimaryF: "38;2;22;18;25",    // #161219
+		},
+	}
+
+	dims := []struct {
+		name string
+		w, h int
+	}{
+		{"80x24", 80, 24},
+		{"narrow-32x12", 32, 12},
+		{"very-narrow-16x8", 16, 8},
+	}
+
+	for _, th := range themes {
+		t.Run(th.name, func(t *testing.T) {
+			for _, d := range dims {
+				t.Run(d.name, func(t *testing.T) {
+					// Scenario A: Populated stream with sources, ingest error, paused +N badge,
+					// and short entry list so blank body padding rows are also rendered.
+					st := store.New(store.Config{MaxEntries: 100})
+					appendSequentialEntries(st, 1, 3)
+
+					m := NewModel(Config{
+						Store:   st,
+						Mode:    ModeFiles,
+						Sources: []string{"app.log", "worker.log"},
+					})
+					next, _ := m.Update(tea.BackgroundColorMsg{Color: th.bgColor})
+					m = next.(Model)
+					next, _ = m.Update(tea.WindowSizeMsg{Width: d.w, Height: d.h})
+					m = next.(Model)
+					next, _ = m.Update(spaceKeyMsg())
+					m = next.(Model)
+					appendSequentialEntries(st, 4, 5)
+					next, _ = m.Update(IngestDoneMsg{Err: errors.New("partial read failure")})
+					m = next.(Model)
+
+					v := m.View()
+					if !v.AltScreen {
+						t.Fatal("expected AltScreen == true")
+					}
+					lines := strings.Split(v.Content, "\n")
+					if len(lines) != d.h {
+						t.Fatalf("populated view rendered %d lines, want %d", len(lines), d.h)
+					}
+					for idx, line := range lines {
+						assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("populated[%d]", idx), line, d.w)
+					}
+					// Status bar uses bgLeastVisible (and primary/+N badge when wide enough to fit it).
+					if !strings.Contains(lines[0], th.wantBgLeast) {
+						t.Errorf("status bar missing bgLeastVisible %q: %q", th.wantBgLeast, lines[0])
+					}
+					if d.w >= 40 {
+						if !strings.Contains(lines[0], th.wantPrimaryBG) || !strings.Contains(lines[0], th.wantOnPrimaryF) {
+							t.Errorf("paused +N badge missing primary/onPrimary (%q/%q): %q",
+								th.wantPrimaryBG, th.wantOnPrimaryF, lines[0])
+						}
+					}
+					// Footer uses bgBase.
+					if !strings.Contains(lines[len(lines)-1], th.wantBgBase) {
+						t.Errorf("footer missing bgBase %q: %q", th.wantBgBase, lines[len(lines)-1])
+					}
+
+					// Scenario B: Empty store (renders empty-state message + blank body rows).
+					emptyM := NewModel(Config{Store: store.New(store.Config{}), Mode: ModeStdin})
+					next, _ = emptyM.Update(tea.BackgroundColorMsg{Color: th.bgColor})
+					emptyM = next.(Model)
+					next, _ = emptyM.Update(tea.WindowSizeMsg{Width: d.w, Height: d.h})
+					emptyM = next.(Model)
+
+					ev := emptyM.View()
+					if !ev.AltScreen {
+						t.Fatal("expected AltScreen == true on empty view")
+					}
+					emptyLines := strings.Split(ev.Content, "\n")
+					if len(emptyLines) != d.h {
+						t.Fatalf("empty view rendered %d lines, want %d", len(emptyLines), d.h)
+					}
+					for idx, line := range emptyLines {
+						assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("empty[%d]", idx), line, d.w)
+					}
+				})
+			}
+		})
+	}
+}
