@@ -3057,8 +3057,8 @@ func TestModelHelpOverlayOverActiveSearchAndCursorState(t *testing.T) {
 			}
 			if sz[0] >= 80 {
 				plain := ingest.StripControl(v.Content)
-				if !strings.Contains(plain, "TracePipe Help") || !strings.Contains(plain, "Navigation") || !strings.Contains(plain, "Stream & Filters") {
-					t.Errorf("%dx%d: help overlay missing expected headings:\n%s", sz[0], sz[1], plain)
+				if !strings.Contains(plain, "Help ╱") || !strings.Contains(plain, "Navigation ─") || !strings.Contains(plain, "Stream & Filters ─") {
+					t.Errorf("%dx%d: help overlay missing expected Crush headings:\n%s", sz[0], sz[1], plain)
 				}
 				// Underlying status bar with active search chip remains visible above the floating card.
 				if !strings.Contains(ingest.StripControl(lines[0]), "/charge failed") {
@@ -3175,7 +3175,7 @@ func TestModelHelpOverlayOverActiveSearchAndCursorState(t *testing.T) {
 	zeroM := NewModel(Config{Store: st, Mode: ModeStdin})
 	next, _ = zeroM.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
 	zeroM = next.(Model)
-	if !strings.Contains(zeroM.View().Content, "TracePipe Help") {
+	if !strings.Contains(zeroM.View().Content, "Help\n") {
 		t.Errorf("zero-size help view missing title:\n%s", zeroM.View().Content)
 	}
 	next, quitCmd2 := zeroM.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
