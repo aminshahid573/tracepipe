@@ -624,3 +624,86 @@ func TestTableNavigationSelectedSeqAcrossWindowJumpAndEviction(t *testing.T) {
 		t.Fatalf("SelectedEntry = %+v (ok=%v), want Seq 90 / msg-90", sel, ok)
 	}
 }
+
+func TestTableSelectedRowBackgroundDiffersFromZebraAndNormalInBothThemes(t *testing.T) {
+	cases := []struct {
+		name           string
+		isDark         bool
+		wantSelectedBG string // 24-bit SGR background sequence parameter "48;2;R;G;B"
+		wantZebraBG    string
+	}{
+		{
+			name:           "dark",
+			isDark:         true,
+			wantSelectedBG: "48;2;74;28;36", // #4a1c24
+			wantZebraBG:    "48;2;36;39;58", // #24273a
+		},
+		{
+			name:           "light",
+			isDark:         false,
+			wantSelectedBG: "48;2;242;213;218", // #f2d5da
+			wantZebraBG:    "48;2;239;241;245", // #eff1f5
+		},
+	}
+
+	base := time.Date(2026, 12, 23, 18, 0, 0, 0, time.UTC)
+	rows := []store.StoredEntry{
+		{Seq: 2, Entry: parser.Entry{Time: base, HasTime: true, Level: parser.LevelInfo, Service: "api", Message: "row"}},
+		{Seq: 3, Entry: parser.Entry{Time: base.Add(10 * time.Millisecond), HasTime: true, Level: parser.LevelInfo, Service: "api", Message: "row"}},
+		{Seq: 4, Entry: parser.Entry{Time: base.Add(20 * time.Millisecond), HasTime: true, Level: parser.LevelInfo, Service: "api", Message: "row"}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m := New(tc.isDark)
+			m.SetLocation(time.UTC)
+			m.SetSize(80, 4) // 1 header + 3 body rows
+			// Follow mode selects the last row (index 2, Seq 4).
+			// Index 0 (Seq 2) = normal (even, unselected).
+			// Index 1 (Seq 3) = zebra (odd, unselected).
+			// Index 2 (Seq 4) = selected.
+			m.SetWindow(len(rows), 2, 0, rows, base.Add(-10*time.Millisecond), true)
+
+			if m.styles.SelectedBG == m.styles.ZebraBG {
+				t.Fatalf("SelectedBG (%v) must differ from ZebraBG (%v)", m.styles.SelectedBG, m.styles.ZebraBG)
+			}
+
+			lines := strings.Split(m.View(), "\n")
+			if len(lines) != 4 {
+				t.Fatalf("len(lines) = %d, want 4", len(lines))
+			}
+
+			normalLine := lines[1]
+			zebraLine := lines[2]
+			selectedLine := lines[3]
+
+			// Marker check (never rely on color alone).
+			if !strings.HasPrefix(ingest.StripControl(selectedLine), "> ") {
+				t.Errorf("selected row missing '> ' marker: %q", ingest.StripControl(selectedLine))
+			}
+			if !strings.HasPrefix(ingest.StripControl(normalLine), "  ") {
+				t.Errorf("normal row should not have '> ' marker: %q", ingest.StripControl(normalLine))
+			}
+			if !strings.HasPrefix(ingest.StripControl(zebraLine), "  ") {
+				t.Errorf("zebra row should not have '> ' marker: %q", ingest.StripControl(zebraLine))
+			}
+
+			// Rendered background checks: selected has SelectedBG, zebra has ZebraBG, normal has neither.
+			if !strings.Contains(selectedLine, tc.wantSelectedBG) {
+				t.Errorf("selected row missing expected background %q: %q", tc.wantSelectedBG, selectedLine)
+			}
+			if strings.Contains(selectedLine, tc.wantZebraBG) {
+				t.Errorf("selected row unexpectedly contains zebra background %q: %q", tc.wantZebraBG, selectedLine)
+			}
+			if !strings.Contains(zebraLine, tc.wantZebraBG) {
+				t.Errorf("zebra row missing expected background %q: %q", tc.wantZebraBG, zebraLine)
+			}
+			if strings.Contains(zebraLine, tc.wantSelectedBG) {
+				t.Errorf("zebra row unexpectedly contains selected background %q: %q", tc.wantSelectedBG, zebraLine)
+			}
+			if strings.Contains(normalLine, tc.wantSelectedBG) || strings.Contains(normalLine, tc.wantZebraBG) {
+				t.Errorf("normal row unexpectedly contains selected or zebra background: %q", normalLine)
+			}
+		})
+	}
+}
