@@ -1,0 +1,97 @@
+# TracePipe specification
+
+## Objective
+A zero-config, single-binary TUI that turns mixed-format logs from stdin or files into a cross-service request debugger with a span waterfall. No ports, collectors, config files or browser.
+
+    docker compose logs -f | tracepipe
+    kubectl logs -f api | tracepipe
+    tracepipe app.log server.json
+    tracepipe --demo
+
+## Input
+- Piped stdin, positional files, and --file (repeatable).
+- Multiple files merge chronologically. Entries without a timestamp stay after the previous entry of the same file.
+- If files are given, stdin is ignored.
+- No files and stdin is a terminal: print usage, exit non-zero.
+- No TTY for the UI: print a clear error, exit non-zero.
+- The UI stays open after stdin reaches EOF.
+- Handle lines over 64 KB. Truncate lines over 1 MiB and mark them.
+- Ring buffer keeps 100000 entries by default (--buffer N) and has a byte cap so large lines cannot exhaust memory.
+
+## Parsing
+- Strip ANSI and other control sequences, including ones hidden in JSON escapes.
+- Strip Docker Compose prefixes (api-1 | ) and Kubernetes timestamps; keep them as service and time fallbacks.
+- Never drop or crash on non-JSON lines. Group Go panics and Python tracebacks with their parent entry.
+- Keep the raw line.
+- Support slog, zap, zerolog, pino, logrus and Bunyan.
+
+## Field aliases (first match wins, left to right)
+| Field | Keys |
+|---|---|
+| time | time, ts, timestamp, @timestamp, datetime (RFC 3339, ISO 8601, Unix s or ms) |
+| level | level, lvl, severity, log.level |
+| message | msg, message, event, log.msg |
+| service | service, service.name, app, logger, Compose prefix |
+| correlation | trace_id, traceId, request_id, req_id, reqId, correlation_id, x-request-id |
+| span | span_id, spanId |
+| parent span | parent_span_id, parentSpanId |
+| duration | duration_ms, latency_ms, elapsed_ms (ms); duration, elapsed, latency (Go duration string) |
+| span start | start_time, start |
+
+- Numeric levels (pino, Bunyan): 10 and 20 = DEBUG, 30 = INFO, 40 = WARN, 50 and 60 = ERROR.
+- TRACE maps to DEBUG. FATAL and PANIC map to ERROR.
+- A number in duration, elapsed or latency has an unknown unit: detect it per logger where known, otherwise ignore it.
+
+## Timing rules
+- If span start exists, use it. Otherwise start = time - duration (the log is assumed written when the span ends).
+- Events without a duration are point markers.
+- Missing parents become roots. Cycles and duplicate span IDs must not hang or crash.
+
+## Keys
+| Key | Action |
+|---|---|
+| j k, g G, ctrl+d ctrl+u, mouse wheel | move |
+| enter | JSON inspector |
+| space | pause or resume (ingestion continues, show +N new) |
+| / | search and filter; ctrl+r toggles regex |
+| 1 2 3 4 | toggle DEBUG, INFO, WARN, ERROR |
+| e | errors only |
+| t | isolate trace |
+| w | waterfall |
+| s | service picker |
+| n N | next or previous error |
+| c | context: 5 lines each side, same trace or service |
+| y | copy JSON (OSC 52) |
+| x | export filtered view as .jsonl; never overwrite silently |
+| p | pin field as column |
+| m, d | mark two traces, diff them |
+| ? | help |
+| esc | back, restoring filters and scroll position |
+| q, ctrl+c | quit |
+
+## Screens
+- Table columns: TIME, SVC, LVL, TRACE, delta, MESSAGE.
+- Top bar: LIVE or PAUSED, filter chips, count, 60 s volume and error sparkline.
+- Footer: hints for the current context.
+- Inspector: floating layer, highlighted JSON, stack trace, raw line.
+- Waterfall: parent-child nesting, start offsets, durations, errors, critical path. If span fields are missing, explain why.
+- Trace view: chronological, right-aligned deltas.
+
+## Power features
+- Filter expressions: level:error service:auth status>=500 duration>500ms "payment failed". Terms are ANDed. Invalid input shows an error, keeps the last valid filter.
+- Flag a trace SLOW when it exceeds the rolling p95, after at least 20 completed traces.
+- Demo generator: API Gateway, Auth, Orders, Postgres, Payment, with errors and slow spans.
+- Optional SSH demo server using Wish v2.
+
+## Visual design
+- Restraint: rounded borders, subtle selection and zebra rows.
+- Themes: Catppuccin Mocha and Latte, Tokyo Night, Gruvbox, NO_COLOR.
+- Query terminal background once; pass an explicit theme struct.
+- Levels: DEBUG slate, INFO sky, WARN amber, ERROR rose.
+- Deltas: under 50ms teal, 50 to 500ms amber, over 500ms rose.
+- Stable per-service colors. Short trace IDs like #a94f…c2.
+- Work at 80x24 and 180x50. Safe wide-character truncation. ASCII icon fallback.
+- Never rely on color alone.
+
+## Success
+A new user installs with one command, runs --demo, spots an error within 3 seconds, presses t for the full request and w to find the slow span.
