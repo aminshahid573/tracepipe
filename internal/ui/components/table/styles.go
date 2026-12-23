@@ -71,7 +71,7 @@ func DefaultStyles(isDark bool) Styles {
 		Header:      lipgloss.NewStyle().Bold(true).Foreground(headerFG).Background(headerBG),
 		Row:         lipgloss.NewStyle().Foreground(textFG),
 		ZebraBG:     ld(lipgloss.Color("#eff1f5"), lipgloss.Color("#24273a")),
-		SelectedBG:  ld(lipgloss.Color("#ccd0da"), lipgloss.Color("#313244")),
+		SelectedBG:  ld(lipgloss.Color("#f2d5da"), lipgloss.Color("#4a1c24")),
 		Marker:      lipgloss.NewStyle().Bold(true).Foreground(markerFG),
 		Time:        lipgloss.NewStyle().Foreground(timeFG),
 		Trace:       lipgloss.NewStyle().Foreground(traceFG),
