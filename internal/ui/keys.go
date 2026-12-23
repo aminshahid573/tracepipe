@@ -15,6 +15,11 @@ type KeyMap struct {
 	Pause        key.Binding
 	Search       key.Binding
 	ToggleRegex  key.Binding
+	ToggleDebug  key.Binding
+	ToggleInfo   key.Binding
+	ToggleWarn   key.Binding
+	ToggleError  key.Binding
+	ErrorsOnly   key.Binding
 	Confirm      key.Binding
 	Back         key.Binding
 	ForceQuit    key.Binding
@@ -67,6 +72,26 @@ func DefaultKeyMap() KeyMap {
 		ToggleRegex: key.NewBinding(
 			key.WithKeys("ctrl+r"),
 			key.WithHelp("ctrl+r", "toggle regex"),
+		),
+		ToggleDebug: key.NewBinding(
+			key.WithKeys("1"),
+			key.WithHelp("1", "toggle debug"),
+		),
+		ToggleInfo: key.NewBinding(
+			key.WithKeys("2"),
+			key.WithHelp("2", "toggle info"),
+		),
+		ToggleWarn: key.NewBinding(
+			key.WithKeys("3"),
+			key.WithHelp("3", "toggle warn"),
+		),
+		ToggleError: key.NewBinding(
+			key.WithKeys("4"),
+			key.WithHelp("4", "toggle error"),
+		),
+		ErrorsOnly: key.NewBinding(
+			key.WithKeys("e"),
+			key.WithHelp("e", "errors only"),
 		),
 		Confirm: key.NewBinding(
 			key.WithKeys("enter"),

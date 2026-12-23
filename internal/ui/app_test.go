@@ -2177,3 +2177,551 @@ func TestModelSearchBarExplicitBackgroundsAndNarrowWidths(t *testing.T) {
 	nilM, _ = typeString(t, nilM, "abc", true)
 	_ = nilM.View()
 }
+
+func appendLevelFixtureEntries(st *store.Store) {
+	base := time.Date(2026, 12, 23, 21, 0, 0, 0, time.UTC)
+	entries := []parser.Entry{
+		{
+			Time: base, HasTime: true, Level: parser.LevelDebug, Service: "gateway",
+			Message: "debug-1 trace detail", Raw: `{"level":"debug","service":"gateway","msg":"debug-1 trace detail"}`,
+		},
+		{
+			Time: base.Add(10 * time.Millisecond), HasTime: true, Level: parser.LevelInfo, Service: "orders",
+			Message: "info-2 order created", Raw: `{"level":"info","service":"orders","msg":"info-2 order created"}`,
+		},
+		{
+			Time: base.Add(20 * time.Millisecond), HasTime: true, Level: parser.LevelWarn, Service: "auth",
+			Message: "warn-3 token retry", Raw: `{"level":"warn","service":"auth","msg":"warn-3 token retry"}`,
+		},
+		{
+			Time: base.Add(30 * time.Millisecond), HasTime: true, Level: parser.LevelError, Service: "payments",
+			Message: "error-4 charge retry failed", Raw: `{"level":"error","service":"payments","msg":"error-4 charge retry failed"}`,
+		},
+		{
+			Time: base.Add(40 * time.Millisecond), HasTime: true, Level: parser.LevelUnknown, Service: "",
+			Message: "raw-5 unleveled stdout retry", Raw: `raw-5 unleveled stdout retry`,
+		},
+		{
+			Time: base.Add(50 * time.Millisecond), HasTime: true, Level: parser.LevelError, Service: "payments",
+			Message: "error-6 gateway timeout", Raw: `{"level":"error","service":"payments","msg":"error-6 gateway timeout"}`,
+		},
+	}
+	st.AppendBatch(entries)
+}
+
+func pressChar(t *testing.T, m Model, r rune, apply bool) (Model, tea.Cmd) {
+	t.Helper()
+	next, cmd := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+	m = next.(Model)
+	if apply {
+		m = runFilterCmd(t, m, cmd)
+	}
+	return m, cmd
+}
+
+func TestModelLevelTogglesAllOffAndUnknownExclusion(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 100})
+	appendLevelFixtureEntries(st)
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 14})
+	m = next.(Model)
+
+	// Default: all 4 levels enabled, inactive, all 6 entries (including LevelUnknown) visible.
+	if m.ActiveLevels().Active() || m.ErrorsOnly() || m.Table().TotalRows() != 6 {
+		t.Fatalf("default state: active=%v errorsOnly=%v rows=%d, want false/false/6",
+			m.ActiveLevels().Active(), m.ErrorsOnly(), m.Table().TotalRows())
+	}
+
+	// Press '1' (toggle DEBUG off): DEBUG (Seq 1) and LevelUnknown (Seq 5) are excluded -> 4 rows (Seq 2,3,4,6).
+	m, _ = pressChar(t, m, '1', true)
+	if !m.ActiveLevels().Active() || m.ActiveLevels().Enabled(parser.LevelDebug) || m.Table().TotalRows() != 4 {
+		t.Fatalf("after '1': active=%v dbg=%v rows=%d, want true/false/4",
+			m.ActiveLevels().Active(), m.ActiveLevels().Enabled(parser.LevelDebug), m.Table().TotalRows())
+	}
+	plain := ingest.StripControl(m.View().Content)
+	if !strings.Contains(plain, "lvl:INF,WRN,ERR") {
+		t.Errorf("status bar missing lvl:INF,WRN,ERR chip:\n%s", plain)
+	}
+	if strings.Contains(plain, "debug-1") || strings.Contains(plain, "raw-5") {
+		t.Errorf("view should exclude DEBUG and LevelUnknown entries:\n%s", plain)
+	}
+	if !strings.Contains(plain, "info-2") || !strings.Contains(plain, "warn-3") || !strings.Contains(plain, "error-4") {
+		t.Errorf("view missing expected INF/WRN/ERR entries:\n%s", plain)
+	}
+
+	// Press '2' (INFO off) and '3' (WARN off) -> ERROR-only (Seq 4, 6).
+	m, _ = pressChar(t, m, '2', true)
+	if m.Table().TotalRows() != 3 {
+		t.Fatalf("after '2': rows=%d, want 3", m.Table().TotalRows())
+	}
+	m, _ = pressChar(t, m, '3', true)
+	if !m.ErrorsOnly() || m.Table().TotalRows() != 2 {
+		t.Fatalf("after '3': errorsOnly=%v rows=%d, want true/2", m.ErrorsOnly(), m.Table().TotalRows())
+	}
+	if !strings.Contains(ingest.StripControl(m.View().Content), "ERR ONLY") {
+		t.Errorf("expected ERR ONLY chip when only ERROR enabled:\n%s", ingest.StripControl(m.View().Content))
+	}
+
+	// Press '4' (ERROR off too) -> all 4 disabled -> 0 matches and explicit empty-state message noting unleveled lines hidden.
+	m, _ = pressChar(t, m, '4', true)
+	if !m.ActiveLevels().NoneEnabled() || m.Table().TotalRows() != 0 {
+		t.Fatalf("after '4' (all off): none=%v rows=%d, want true/0", m.ActiveLevels().NoneEnabled(), m.Table().TotalRows())
+	}
+	noneView := ingest.StripControl(m.View().Content)
+	if !strings.Contains(noneView, "lvl:NONE") || !strings.Contains(noneView, "unleveled lines hidden") {
+		t.Errorf("all-off view missing lvl:NONE or unleveled notice:\n%s", noneView)
+	}
+
+	// Re-enable all 4 levels via 1,2,3,4 -> returns to unfiltered (all 6 entries including LevelUnknown).
+	m, _ = pressChar(t, m, '1', true)
+	m, _ = pressChar(t, m, '2', true)
+	m, _ = pressChar(t, m, '3', true)
+	m, _ = pressChar(t, m, '4', true)
+	if m.ActiveLevels().Active() || m.Table().TotalRows() != 6 {
+		t.Fatalf("after re-enabling all 4: active=%v rows=%d, want false/6", m.ActiveLevels().Active(), m.Table().TotalRows())
+	}
+	if !strings.Contains(ingest.StripControl(m.View().Content), "raw-5") {
+		t.Errorf("re-enabling all levels must restore LevelUnknown entries:\n%s", ingest.StripControl(m.View().Content))
+	}
+
+	// Empty-state text when a store has ONLY LevelUnknown entries and a level filter is active.
+	rawOnly := store.New(store.Config{MaxEntries: 10})
+	rawOnly.Append(parser.Entry{Level: parser.LevelUnknown, Message: "plain stdout line", Raw: "plain stdout line"})
+	rm := NewModel(Config{Store: rawOnly, Mode: ModeStdin})
+	next, _ = rm.Update(tea.WindowSizeMsg{Width: 100, Height: 12})
+	rm = next.(Model)
+	rm, _ = pressChar(t, rm, 'e', true)
+	if rm.Table().TotalRows() != 0 {
+		t.Fatalf("raw-only store with errors-only: rows=%d, want 0", rm.Table().TotalRows())
+	}
+	emptyView := ingest.StripControl(rm.View().Content)
+	if !strings.Contains(emptyView, "ERR ONLY") || !strings.Contains(emptyView, "unleveled lines hidden") {
+		t.Errorf("raw-only errors-only empty state missing notice:\n%s", emptyView)
+	}
+}
+
+func TestModelErrorsOnlyRestoreAndManualErrorOnlyVia4(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 100})
+	appendLevelFixtureEntries(st)
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 14})
+	m = next.(Model)
+
+	// Flow 1: All levels -> 'e' -> ERR ONLY (2 rows) -> 'e' -> restores All levels (6 rows).
+	m, _ = pressChar(t, m, 'e', true)
+	if !m.ErrorsOnly() || m.Table().TotalRows() != 2 {
+		t.Fatalf("all -> e: errorsOnly=%v rows=%d, want true/2", m.ErrorsOnly(), m.Table().TotalRows())
+	}
+	m, _ = pressChar(t, m, 'e', true)
+	if m.ActiveLevels().Active() || m.Table().TotalRows() != 6 {
+		t.Fatalf("e -> e: active=%v rows=%d, want false/6", m.ActiveLevels().Active(), m.Table().TotalRows())
+	}
+
+	// Flow 2: Subset (INF,WRN,ERR via '1') -> 'e' -> ERR ONLY -> 'e' -> restores INF,WRN,ERR (4 rows).
+	m, _ = pressChar(t, m, '1', true)
+	if m.ActiveLevels().String() != "lvl:INF,WRN,ERR" {
+		t.Fatalf("setup subset = %q, want lvl:INF,WRN,ERR", m.ActiveLevels().String())
+	}
+	m, _ = pressChar(t, m, 'e', true)
+	if !m.ErrorsOnly() || m.Table().TotalRows() != 2 {
+		t.Fatalf("subset -> e: errorsOnly=%v rows=%d, want true/2", m.ErrorsOnly(), m.Table().TotalRows())
+	}
+	m, _ = pressChar(t, m, 'e', true)
+	if m.ActiveLevels().String() != "lvl:INF,WRN,ERR" || m.Table().TotalRows() != 4 {
+		t.Fatalf("subset -> e -> e: levels=%q rows=%d, want lvl:INF,WRN,ERR / 4", m.ActiveLevels().String(), m.Table().TotalRows())
+	}
+
+	// Flow 3: Reach ERROR-only manually via '4' from all-disabled (1,2,3,4 -> 4) -> pressing 'e' exits to All levels!
+	m, _ = pressChar(t, m, '2', true)
+	m, _ = pressChar(t, m, '3', true)
+	m, _ = pressChar(t, m, '4', true) // all 4 disabled
+	if !m.ActiveLevels().NoneEnabled() {
+		t.Fatalf("expected NoneEnabled, got %q", m.ActiveLevels().String())
+	}
+	m, _ = pressChar(t, m, '4', true) // enable ONLY ERROR via '4'
+	if !m.ErrorsOnly() || m.Table().TotalRows() != 2 {
+		t.Fatalf("all-off -> 4: errorsOnly=%v rows=%d, want true/2", m.ErrorsOnly(), m.Table().TotalRows())
+	}
+	m, _ = pressChar(t, m, 'e', true)
+	if m.ActiveLevels().Active() || m.Table().TotalRows() != 6 {
+		t.Fatalf("ERROR-only via '4' -> e: active=%v rows=%d, want false/6 (AllLevels)",
+			m.ActiveLevels().Active(), m.Table().TotalRows())
+	}
+
+	// Flow 4: Subset (INF,WRN,ERR) -> 'e' (saves subset) -> '4' (all off, clears saved snapshot) -> '4' (ERROR-only via 4) -> 'e' -> restores AllLevels.
+	m, _ = pressChar(t, m, '1', true)
+	m, _ = pressChar(t, m, 'e', true)
+	m, _ = pressChar(t, m, '4', true)
+	m, _ = pressChar(t, m, '4', true)
+	if !m.ErrorsOnly() {
+		t.Fatalf("expected ErrorsOnly after 4->4, got %q", m.ActiveLevels().String())
+	}
+	m, _ = pressChar(t, m, 'e', true)
+	if m.ActiveLevels().Active() || m.Table().TotalRows() != 6 {
+		t.Fatalf("e -> 4 -> 4 -> e: active=%v rows=%d, want false/6 (AllLevels)",
+			m.ActiveLevels().Active(), m.Table().TotalRows())
+	}
+
+	// Flow 5: Manual ERROR-only via 1,2,3 -> 'e' restores AllLevels.
+	m, _ = pressChar(t, m, '1', true)
+	m, _ = pressChar(t, m, '2', true)
+	m, _ = pressChar(t, m, '3', true)
+	if !m.ErrorsOnly() {
+		t.Fatalf("expected ErrorsOnly after 1,2,3, got %q", m.ActiveLevels().String())
+	}
+	m, _ = pressChar(t, m, 'e', true)
+	if m.ActiveLevels().Active() || m.Table().TotalRows() != 6 {
+		t.Fatalf("1,2,3 -> e: active=%v rows=%d, want false/6 (AllLevels)",
+			m.ActiveLevels().Active(), m.Table().TotalRows())
+	}
+
+	// Flow 6: All-off -> 'e' enters ERR ONLY -> 'e' restores AllLevels (not blank all-off).
+	m, _ = pressChar(t, m, '1', true)
+	m, _ = pressChar(t, m, '2', true)
+	m, _ = pressChar(t, m, '3', true)
+	m, _ = pressChar(t, m, '4', true)
+	m, _ = pressChar(t, m, 'e', true)
+	if !m.ErrorsOnly() || m.Table().TotalRows() != 2 {
+		t.Fatalf("all-off -> e: errorsOnly=%v rows=%d, want true/2", m.ErrorsOnly(), m.Table().TotalRows())
+	}
+	m, _ = pressChar(t, m, 'e', true)
+	if m.ActiveLevels().Active() || m.Table().TotalRows() != 6 {
+		t.Fatalf("all-off -> e -> e: active=%v rows=%d, want false/6", m.ActiveLevels().Active(), m.Table().TotalRows())
+	}
+}
+
+func TestModelLevelAndSearchCompositionAndPreFilterScrollPreservation(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 100})
+	base := time.Date(2026, 12, 23, 21, 30, 0, 0, time.UTC)
+	for i := 1; i <= 40; i++ {
+		lvl := parser.LevelInfo
+		msg := fmt.Sprintf("info-%d", i)
+		switch {
+		case i%10 == 0:
+			lvl = parser.LevelError
+			msg = fmt.Sprintf("error-timeout-%d", i)
+		case i%5 == 0:
+			lvl = parser.LevelError
+			msg = fmt.Sprintf("error-other-%d", i)
+		case i%4 == 0:
+			lvl = parser.LevelWarn
+			msg = fmt.Sprintf("warn-timeout-%d", i)
+		case i%3 == 0:
+			lvl = parser.LevelDebug
+			msg = fmt.Sprintf("debug-%d", i)
+		}
+		st.Append(parser.Entry{
+			Time: base.Add(time.Duration(i) * time.Millisecond), HasTime: true,
+			Level: lvl, Service: "api", Message: msg,
+			Raw: fmt.Sprintf(`{"level":%q,"msg":%q}`, lvl.String(), msg),
+		})
+	}
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 12})
+	m = next.(Model)
+
+	// Anchor unfiltered view at Seq 22 (follow=false).
+	for m.Table().SelectedSeq() > 22 {
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
+		m = next.(Model)
+	}
+	origSeq := m.Table().SelectedSeq()
+	origOffset := m.Table().Offset()
+	if m.Table().Follow() || origSeq != 22 {
+		t.Fatalf("setup anchor: follow=%v seq=%d, want false/22", m.Table().Follow(), origSeq)
+	}
+
+	// 1. Toggle DEBUG off ('1'): unfiltered -> filtered captures preFilterScroll (Seq 22).
+	m, _ = pressChar(t, m, '1', true)
+	if !m.ActiveLevels().Active() {
+		t.Fatal("expected level filter active after '1'")
+	}
+
+	// Move cursor to top in filtered view (must NOT overwrite preFilterScroll on subsequent toggles/search).
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m = next.(Model)
+	if m.Table().SelectedSeq() == origSeq {
+		t.Fatal("expected cursor to move away from origSeq")
+	}
+
+	// 2. Press 'e' (already filtered!) -> must NOT overwrite preFilterScroll!
+	// Errors are Seq 5,10,15,20,25,30,35,40 (8 rows).
+	m, _ = pressChar(t, m, 'e', true)
+	if !m.ErrorsOnly() || m.Table().TotalRows() != 8 {
+		t.Fatalf("after 'e': errorsOnly=%v rows=%d, want true/8", m.ErrorsOnly(), m.Table().TotalRows())
+	}
+
+	// 3. Open search while level filter is active -> typing '1','2','3','4','e' types into input, NOT toggling levels!
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	m, _ = typeString(t, m, "e1234", true)
+	if !m.ErrorsOnly() || m.SearchQuery() != "e1234" {
+		t.Fatalf("typing 1-4/e while search open mutated levels: errorsOnly=%v query=%q",
+			m.ErrorsOnly(), m.SearchQuery())
+	}
+
+	// Cancel search edit with esc -> restores empty search while keeping ERR ONLY active!
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = runFilterCmd(t, next.(Model), cmd)
+	if m.SearchOpen() || m.ActiveSearch().Active() || !m.ErrorsOnly() || m.Table().TotalRows() != 8 {
+		t.Fatalf("esc during search edit should keep ERR ONLY: open=%v search=%v errOnly=%v rows=%d",
+			m.SearchOpen(), m.ActiveSearch().Active(), m.ErrorsOnly(), m.Table().TotalRows())
+	}
+
+	// 4. Open search again, filter "timeout" + enter -> composes ERR ONLY AND "timeout" (Seq 10,20,30,40 = 4 rows).
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	m, _ = typeString(t, m, "timeout", true)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	if !m.ErrorsOnly() || m.ActiveSearch().Query() != "timeout" || m.Table().TotalRows() != 4 {
+		t.Fatalf("ERR ONLY + timeout: errOnly=%v query=%q rows=%d, want true/timeout/4",
+			m.ErrorsOnly(), m.ActiveSearch().Query(), m.Table().TotalRows())
+	}
+	plain := ingest.StripControl(m.View().Content)
+	if !strings.Contains(plain, "ERR ONLY") || !strings.Contains(plain, "/timeout") || !strings.Contains(plain, "matches:4/40") {
+		t.Errorf("combined status bar missing chips/matches:\n%s", plain)
+	}
+
+	// 5. Press esc with search bar closed -> clears BOTH search and level filter, and restores ORIGINAL preFilterScroll (Seq 22, origOffset)!
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = next.(Model)
+	if m.ActiveLevels().Active() || m.ActiveSearch().Active() || m.Table().TotalRows() != 40 ||
+		m.Table().Follow() || m.Table().SelectedSeq() != origSeq || m.Table().Offset() != origOffset {
+		t.Fatalf("esc restore failed: levels=%v search=%v rows=%d follow=%v seq=%d offset=%d (want false/false/40/false/%d/%d)",
+			m.ActiveLevels().Active(), m.ActiveSearch().Active(), m.Table().TotalRows(),
+			m.Table().Follow(), m.Table().SelectedSeq(), m.Table().Offset(), origSeq, origOffset)
+	}
+}
+
+func TestModelLevelToggleGenerationBumpsAndStaleFilterResultIgnored(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 100})
+	appendLevelFixtureEntries(st)
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin, BatchInterval: time.Millisecond})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 12})
+	m = next.(Model)
+
+	gen0 := m.FilterGen()
+
+	// 1. Toggle '1' (DEBUG off) -> bumps FilterGen and starts async scan without applying yet.
+	m, cmd1 := pressChar(t, m, '1', false)
+	gen1 := m.FilterGen()
+	if cmd1 == nil || !m.FilterPending() || gen1 <= gen0 {
+		t.Fatalf("after '1': cmd=%v pending=%v gen=%d (prev %d)", cmd1, m.FilterPending(), gen1, gen0)
+	}
+	res1 := cmd1()
+
+	// 2. Before res1 is delivered, press 'e' (ERR ONLY) -> bumps FilterGen again and starts new scan.
+	m, cmd2 := pressChar(t, m, 'e', false)
+	gen2 := m.FilterGen()
+	if cmd2 == nil || !m.FilterPending() || gen2 <= gen1 {
+		t.Fatalf("after 'e': cmd=%v pending=%v gen=%d (prev %d)", cmd2, m.FilterPending(), gen2, gen1)
+	}
+	res2 := cmd2()
+
+	// Append a new ERROR entry while scan 2 is in flight (Seq 7).
+	st.Append(parser.Entry{Level: parser.LevelError, Service: "payments", Message: "error-7 live", Raw: `{"level":"error","msg":"error-7 live"}`})
+
+	// 3. Deliver stale res1 (gen1) -> MUST be ignored; FilterPending stays true!
+	next, _ = m.Update(res1)
+	m = next.(Model)
+	if !m.FilterPending() {
+		t.Fatal("stale FilterResultMsg from earlier level toggle cleared FilterPending")
+	}
+
+	// 4. Deliver matching res2 (gen2) -> applies ERR ONLY (Seq 4, 6) AND catches up Seq 7 -> 3 rows!
+	next, _ = m.Update(res2)
+	m = next.(Model)
+	if m.FilterPending() || m.Table().TotalRows() != 3 {
+		t.Fatalf("after gen2 result + catchup: pending=%v rows=%d, want false/3", m.FilterPending(), m.Table().TotalRows())
+	}
+
+	// 5. Toggle '4' (all levels off -> NoneEnabled) ALSO bumps gen and starts a scan; stale gen2 ignored.
+	m, cmd3 := pressChar(t, m, '4', false)
+	gen3 := m.FilterGen()
+	if cmd3 == nil || !m.FilterPending() || gen3 <= gen2 {
+		t.Fatalf("after '4' (all off): cmd=%v pending=%v gen=%d (prev %d)", cmd3, m.FilterPending(), gen3, gen2)
+	}
+	next, _ = m.Update(res2) // stale gen2
+	m = next.(Model)
+	if !m.FilterPending() {
+		t.Fatal("stale gen2 result cleared FilterPending after toggling to all-off")
+	}
+	m = runFilterCmd(t, m, cmd3)
+	if m.FilterPending() || m.Table().TotalRows() != 0 {
+		t.Fatalf("after gen3 all-off result: pending=%v rows=%d, want false/0", m.FilterPending(), m.Table().TotalRows())
+	}
+
+	// 6. Clearing back to unfiltered via 'e' -> 'e' bumps gen so any late res3 is ignored.
+	m, _ = pressChar(t, m, 'e', true)
+	m, _ = pressChar(t, m, 'e', true)
+	if m.ActiveLevels().Active() || m.Table().TotalRows() != 7 {
+		t.Fatalf("after clearing back to unfiltered: active=%v rows=%d, want false/7", m.ActiveLevels().Active(), m.Table().TotalRows())
+	}
+	next, _ = m.Update(res2)
+	m = next.(Model)
+	if m.ActiveLevels().Active() || m.Table().TotalRows() != 7 {
+		t.Fatalf("late FilterResultMsg mutated unfiltered view: active=%v rows=%d", m.ActiveLevels().Active(), m.Table().TotalRows())
+	}
+}
+
+func TestModelLevelFilterLivePauseEvictionInterop(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 20})
+	base := time.Date(2026, 12, 23, 22, 0, 0, 0, time.UTC)
+	push := func(start, count int) {
+		for i := start; i < start+count; i++ {
+			lvl := parser.LevelInfo
+			msg := fmt.Sprintf("info-%d", i)
+			if i%2 == 0 {
+				lvl = parser.LevelError
+				msg = fmt.Sprintf("err-%d", i)
+			}
+			st.Append(parser.Entry{
+				Time: base.Add(time.Duration(i) * time.Millisecond), HasTime: true,
+				Level: lvl, Service: "api", Message: msg,
+				Raw: fmt.Sprintf(`{"level":%q,"msg":%q}`, lvl.String(), msg),
+			})
+		}
+	}
+	push(1, 16) // Seq 1..16 -> 8 errors: 2,4,6,8,10,12,14,16.
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin, BatchInterval: time.Millisecond})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 12})
+	m = next.(Model)
+
+	// Enable errors-only, then pause at Seq 16.
+	m, _ = pressChar(t, m, 'e', true)
+	if m.Table().TotalRows() != 8 {
+		t.Fatalf("initial errors = %d, want 8", m.Table().TotalRows())
+	}
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+
+	// Push Seq 17..24 (8 new entries, 4 new errors): ring cap 20 evicts Seq 1..4 (OldestSeq=5).
+	// Pre-pause errors remaining in ring: 6,8,10,12,14,16 (6 rows). Post-pause errors (18,20,22,24) stay hidden!
+	push(17, 8)
+	next, _ = m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+	if !m.Paused() || m.PausedNew() != 8 || m.Table().TotalRows() != 6 {
+		t.Fatalf("paused+errors-only: paused=%v new=%d rows=%d, want true/8/6",
+			m.Paused(), m.PausedNew(), m.Table().TotalRows())
+	}
+	if strings.Contains(ingest.StripControl(m.View().Content), "err-18") {
+		t.Fatal("paused+errors-only leaked post-pause error err-18")
+	}
+
+	// Resume -> catches up post-pause errors (6..24 even = 10 rows).
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	if m.Paused() || m.Table().TotalRows() != 10 {
+		t.Fatalf("resumed+errors-only: paused=%v rows=%d, want false/10", m.Paused(), m.Table().TotalRows())
+	}
+}
+
+func TestModelLevelChipNarrowWidthsExplicitBackgroundsAndNilStore(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 100})
+	appendLevelFixtureEntries(st)
+
+	themes := []struct {
+		name    string
+		bgColor color.Color
+	}{
+		{"dark", color.Black},
+		{"light", color.White},
+	}
+
+	// Verify readability of level chips at wide and narrow widths, plus explicit backgrounds on every cell.
+	cases := []struct {
+		name      string
+		keys      []rune
+		wantByWid map[int]string
+	}{
+		{
+			name: "errors-only",
+			keys: []rune{'e'},
+			wantByWid: map[int]string{
+				80: "ERR ONLY",
+				32: "ERR ONLY",
+				16: "ERR",
+				10: "ERR",
+			},
+		},
+		{
+			name: "subset-inf-wrn-err",
+			keys: []rune{'1'},
+			wantByWid: map[int]string{
+				80: "lvl:INF,WRN,ERR",
+				32: "lvl:I,W,E",
+				16: "I,W,E",
+				10: "IWE",
+			},
+		},
+		{
+			name: "all-disabled",
+			keys: []rune{'1', '2', '3', '4'},
+			wantByWid: map[int]string{
+				80: "lvl:NONE",
+				32: "lvl:NONE",
+				16: "NONE",
+			},
+		},
+	}
+
+	for _, th := range themes {
+		t.Run(th.name, func(t *testing.T) {
+			for _, tc := range cases {
+				t.Run(tc.name, func(t *testing.T) {
+					m := NewModel(Config{Store: st, Mode: ModeStdin})
+					next, _ := m.Update(tea.BackgroundColorMsg{Color: th.bgColor})
+					m = next.(Model)
+					next, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
+					m = next.(Model)
+					for _, r := range tc.keys {
+						m, _ = pressChar(t, m, r, true)
+					}
+
+					for _, d := range []struct{ w, h int }{{80, 24}, {32, 12}, {16, 8}, {10, 6}} {
+						next, _ = m.Update(tea.WindowSizeMsg{Width: d.w, Height: d.h})
+						m = next.(Model)
+						v := m.View()
+						lines := strings.Split(v.Content, "\n")
+						if len(lines) != d.h {
+							t.Fatalf("%dx%d: rendered %d lines, want %d", d.w, d.h, len(lines), d.h)
+						}
+						for idx, line := range lines {
+							assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("%s-%dx%d[%d]", tc.name, d.w, d.h, idx), line, d.w)
+						}
+						if want, ok := tc.wantByWid[d.w]; ok {
+							statusPlain := ingest.StripControl(lines[0])
+							if !strings.Contains(statusPlain, want) {
+								t.Errorf("%dx%d: status bar %q missing readable level chip %q", d.w, d.h, statusPlain, want)
+							}
+						}
+					}
+				})
+			}
+		})
+	}
+
+	// Nil store + zero-size fallback safety (must not panic and plainStatusLine reflects level chip).
+	nilM := NewModel(Config{})
+	nilM, _ = pressChar(t, nilM, 'e', true)
+	if !nilM.ErrorsOnly() {
+		t.Fatal("nil store errors-only toggle failed")
+	}
+	if !strings.Contains(nilM.View().Content, "ERR ONLY") {
+		t.Errorf("zero-size fallback view missing ERR ONLY:\n%s", nilM.View().Content)
+	}
+
+	// Level keys after quit are ignored.
+	next, _ := nilM.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	nilM = next.(Model)
+	nilM, _ = pressChar(t, nilM, 'e', false)
+	if !nilM.ErrorsOnly() {
+		t.Fatal("level key after quit mutated ErrorsOnly()")
+	}
+}

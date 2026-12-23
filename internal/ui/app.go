@@ -14,6 +14,7 @@ import (
 
 	"github.com/aminshahid573/tracepipe/internal/filter"
 	"github.com/aminshahid573/tracepipe/internal/ingest"
+	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/table"
 )
@@ -107,10 +108,11 @@ type FilterResultMsg struct {
 }
 
 // filterState is the single filtered-sequence seam feeding the table when any
-// filter is active (currently search; level toggles in M2.6 and structured
-// filter expressions in M5.2 compose into this same seam).
+// filter is active (search, level toggles, and future structured filter
+// expressions in M5.2 compose into this same seam).
 type filterState struct {
 	search        filter.Search
+	levels        filter.LevelFilter
 	seqs          []uint64
 	upToSeq       uint64
 	gen           uint64
@@ -163,6 +165,8 @@ type Model struct {
 	searchErr          string
 	searchInput        textinput.Model
 	filter             filterState
+	preErrorsLevels    filter.LevelFilter
+	hasPreErrorsLevels bool
 	preFilterScroll    *scrollSnapshot
 	editCancel         *searchEditSnapshot
 	quitting           bool
@@ -247,10 +251,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		if key.Matches(msg, m.keys.Back) {
-			if m.filter.search.Active() {
-				m.clearSearchAndRestore()
+			if m.filterActive() {
+				m.clearFiltersAndRestore()
 			}
 			return m, nil
+		}
+		if cmd, handled := m.handleLevelKey(msg); handled {
+			return m, cmd
 		}
 		if key.Matches(msg, m.keys.Pause) {
 			m.togglePause()
@@ -431,9 +438,9 @@ func (m Model) View() tea.View {
 		if m.searchOpen {
 			b.WriteString("\nenter: apply  ctrl+r: toggle regex  esc: cancel  ctrl+c: quit")
 		} else if m.paused {
-			b.WriteString("\n/: search  space: resume  q / ctrl+c: quit")
+			b.WriteString("\n/: search  1-4/e: levels  space: resume  q / ctrl+c: quit")
 		} else {
-			b.WriteString("\n/: search  space: pause  q / ctrl+c: quit")
+			b.WriteString("\n/: search  1-4/e: levels  space: pause  q / ctrl+c: quit")
 		}
 		v.SetContent(b.String())
 		return v
@@ -545,10 +552,20 @@ func (m Model) footerText() string {
 	if m.paused {
 		pauseHint = "space: resume"
 	}
-	if m.filter.search.Active() {
-		return "j/k: move  /: search  esc: clear search  " + pauseHint + "  q: quit"
+	if m.filterActive() {
+		clearHint := "esc: clear filters"
+		if !m.filter.levels.Active() {
+			clearHint = "esc: clear search"
+		} else if !m.filter.search.Active() {
+			clearHint = "esc: clear levels"
+		}
+		return "j/k: move  /: search  1-4/e: levels  " + clearHint + "  " + pauseHint + "  q: quit"
 	}
-	return "j/k: move  g/G: top/bottom  ctrl+u/d: ½ page  /: search  " + pauseHint + "  q: quit"
+	return "j/k: move  g/G: top/bottom  ctrl+u/d: ½ page  /: search  1-4/e: levels  " + pauseHint + "  q: quit"
+}
+
+func (m Model) levelChipLabel() string {
+	return m.filter.levels.String()
 }
 
 func (m Model) searchChipLabel() string {
@@ -560,6 +577,19 @@ func (m Model) searchChipLabel() string {
 		return "r/" + truncateInline(q, maxSearchChipWidth) + "/"
 	}
 	return "/" + truncateInline(q, maxSearchChipWidth)
+}
+
+func (m Model) activeFilterSummary() string {
+	lvl := m.levelChipLabel()
+	srch := m.searchChipLabel()
+	switch {
+	case lvl != "" && srch != "":
+		return lvl + " + " + srch
+	case lvl != "":
+		return lvl
+	default:
+		return srch
+	}
 }
 
 func (m Model) visibleSourceCount() int {
@@ -601,10 +631,99 @@ func (m Model) plainStatusLine() string {
 	if m.paused && m.pausedNew > 0 {
 		fmt.Fprintf(&b, " +%d new", m.pausedNew)
 	}
+	if chip := m.levelChipLabel(); chip != "" {
+		fmt.Fprintf(&b, " %s", chip)
+	}
 	if chip := m.searchChipLabel(); chip != "" {
 		fmt.Fprintf(&b, " %s", chip)
 	}
 	b.WriteString(m.statusMetrics())
+	return b.String()
+}
+
+func (m Model) renderLevelChip() string {
+	if !m.filter.levels.Active() {
+		return ""
+	}
+	ld := lipgloss.LightDark(m.isDark)
+	bgBase := ld(lipgloss.Color("#FAF4ED"), lipgloss.Color("#201F26"))
+	fgMoreSubtle := ld(lipgloss.Color("#797593"), lipgloss.Color("#858392"))
+	info := ld(lipgloss.Color("#286983"), lipgloss.Color("#00A4FF"))
+	warning := ld(lipgloss.Color("#EA9D34"), lipgloss.Color("#F5EF34"))
+	destructive := ld(lipgloss.Color("#B4637A"), lipgloss.Color("#FF577D"))
+
+	padStyle := lipgloss.NewStyle().Foreground(fgMoreSubtle).Background(bgBase)
+	errStyle := lipgloss.NewStyle().Bold(true).Foreground(destructive).Background(bgBase)
+
+	pad := " "
+	if m.width < 16 {
+		pad = ""
+	}
+
+	if m.filter.levels.IsErrorsOnly() {
+		label := "ERR ONLY"
+		if m.width < 24 {
+			label = "ERR"
+		}
+		return errStyle.Render(pad + label + pad)
+	}
+	if m.filter.levels.NoneEnabled() {
+		label := "lvl:NONE"
+		if m.width < 24 {
+			label = "NONE"
+		}
+		return errStyle.Render(pad + label + pad)
+	}
+
+	useSingleLetter := m.width < 44
+	showPrefix := m.width >= 24
+	showCommas := m.width >= 16
+
+	var b strings.Builder
+	if pad != "" {
+		b.WriteString(padStyle.Render(pad))
+	}
+	if showPrefix {
+		b.WriteString(padStyle.Render("lvl:"))
+	}
+	enabled := m.filter.levels.EnabledLevels()
+	for i, lvl := range enabled {
+		if i > 0 && showCommas {
+			b.WriteString(padStyle.Render(","))
+		}
+		var st lipgloss.Style
+		var tok string
+		switch lvl {
+		case parser.LevelDebug:
+			st = lipgloss.NewStyle().Foreground(fgMoreSubtle).Background(bgBase)
+			tok = "DBG"
+			if useSingleLetter {
+				tok = "D"
+			}
+		case parser.LevelInfo:
+			st = lipgloss.NewStyle().Foreground(info).Background(bgBase)
+			tok = "INF"
+			if useSingleLetter {
+				tok = "I"
+			}
+		case parser.LevelWarn:
+			st = lipgloss.NewStyle().Bold(true).Foreground(warning).Background(bgBase)
+			tok = "WRN"
+			if useSingleLetter {
+				tok = "W"
+			}
+		case parser.LevelError:
+			st = errStyle
+			tok = "ERR"
+			if useSingleLetter {
+				tok = "E"
+			}
+		}
+		b.WriteString(st.Render(tok))
+	}
+	if pad != "" {
+		b.WriteString(padStyle.Render(pad))
+	}
 	return b.String()
 }
 
@@ -636,7 +755,10 @@ func (m Model) renderStatusBar() string {
 	}
 
 	var b strings.Builder
-	b.WriteString(baseStyle.Render("tracepipe "))
+	compactPrefix := m.width < 24 && (m.filter.levels.Active() || m.filter.search.Active() || (m.paused && m.pausedNew > 0))
+	if !compactPrefix {
+		b.WriteString(baseStyle.Render("tracepipe "))
+	}
 	b.WriteString(stateStyle.Render("[" + m.stateLabel() + "]"))
 	if m.paused && m.pausedNew > 0 {
 		badgeStyle := lipgloss.NewStyle().
@@ -645,6 +767,10 @@ func (m Model) renderStatusBar() string {
 			Background(primary)
 		b.WriteString(baseStyle.Render(" "))
 		b.WriteString(badgeStyle.Render(fmt.Sprintf("+%d new", m.pausedNew)))
+	}
+	if lvlChip := m.renderLevelChip(); lvlChip != "" {
+		b.WriteString(baseStyle.Render(" "))
+		b.WriteString(lvlChip)
 	}
 	if chip := m.searchChipLabel(); chip != "" {
 		chipStyle := lipgloss.NewStyle().
@@ -772,7 +898,7 @@ func (m Model) renderSearchBar(searchY int) (string, *tea.Cursor) {
 				errTxt := truncateInline(" err: "+sanitizeInline(m.searchErr), avail)
 				detailRendered = errBarStyle.Render(errTxt)
 			}
-		} else if m.filter.search.Active() {
+		} else if m.filterActive() {
 			avail := maxRight - badgeW
 			if avail >= 4 {
 				var countTxt string
@@ -853,7 +979,7 @@ func (m *Model) captureScroll() scrollSnapshot {
 
 func (m *Model) openSearch() tea.Cmd {
 	snap := m.captureScroll()
-	if !m.filter.search.Active() {
+	if !m.filterActive() {
 		saved := snap
 		m.preFilterScroll = &saved
 	}
@@ -895,7 +1021,7 @@ func (m Model) updateSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.searchOpen = false
 		m.searchInput.Blur()
 		m.editCancel = nil
-		if !m.filter.search.Active() {
+		if !m.filterActive() {
 			m.preFilterScroll = nil
 		}
 		m.resizeTable()
@@ -975,7 +1101,7 @@ func (m *Model) cancelSearchEdit() tea.Cmd {
 
 	if saved.search.Equal(m.filter.search) {
 		m.table.RestorePosition(saved.scroll.follow, saved.scroll.selectedSeq, saved.scroll.cursor, saved.scroll.offset)
-		if !m.filter.search.Active() {
+		if !m.filterActive() {
 			m.preFilterScroll = nil
 		}
 		m.syncFromStore()
@@ -995,16 +1121,92 @@ func (m *Model) cancelSearchEdit() tea.Cmd {
 	return m.startFilterScan()
 }
 
-func (m *Model) clearSearchAndRestore() {
+func (m *Model) handleLevelKey(msg tea.KeyPressMsg) (tea.Cmd, bool) {
+	switch {
+	case key.Matches(msg, m.keys.ToggleDebug):
+		return m.toggleLevel(parser.LevelDebug), true
+	case key.Matches(msg, m.keys.ToggleInfo):
+		return m.toggleLevel(parser.LevelInfo), true
+	case key.Matches(msg, m.keys.ToggleWarn):
+		return m.toggleLevel(parser.LevelWarn), true
+	case key.Matches(msg, m.keys.ToggleError):
+		return m.toggleLevel(parser.LevelError), true
+	case key.Matches(msg, m.keys.ErrorsOnly):
+		return m.toggleErrorsOnly(), true
+	default:
+		return nil, false
+	}
+}
+
+func (m *Model) toggleLevel(lvl parser.Level) tea.Cmd {
+	// Any manual 1-4 toggle supersedes a saved pre-errors-only snapshot.
+	m.hasPreErrorsLevels = false
+	m.preErrorsLevels = filter.AllLevels()
+	return m.applyLevelFilter(m.filter.levels.Toggle(lvl))
+}
+
+// toggleErrorsOnly switches between ERROR-only and the previous level set.
+//
+// State transitions:
+//   - If not currently ERROR-only: saves the current non-empty level set and
+//     activates filter.ErrorsOnly().
+//   - If already ERROR-only with a saved pre-'e' level set: restores that set.
+//   - If already ERROR-only without a saved pre-'e' set (for example, reached
+//     manually via 1/2/3 or via 4 from all-disabled, or entered from
+//     all-disabled): restores filter.AllLevels() so pressing 'e' always exits
+//     ERROR-only cleanly.
+func (m *Model) toggleErrorsOnly() tea.Cmd {
+	if m.filter.levels.IsErrorsOnly() {
+		target := filter.AllLevels()
+		if m.hasPreErrorsLevels && !m.preErrorsLevels.IsErrorsOnly() && !m.preErrorsLevels.NoneEnabled() {
+			target = m.preErrorsLevels
+		}
+		m.hasPreErrorsLevels = false
+		m.preErrorsLevels = filter.AllLevels()
+		return m.applyLevelFilter(target)
+	}
+
+	if !m.filter.levels.NoneEnabled() {
+		m.preErrorsLevels = m.filter.levels
+		m.hasPreErrorsLevels = true
+	} else {
+		m.preErrorsLevels = filter.AllLevels()
+		m.hasPreErrorsLevels = false
+	}
+	return m.applyLevelFilter(filter.ErrorsOnly())
+}
+
+func (m *Model) applyLevelFilter(next filter.LevelFilter) tea.Cmd {
+	if next.Equal(m.filter.levels) {
+		return nil
+	}
+	// Capture preFilterScroll only on the unfiltered -> filtered transition.
+	if !m.filterActive() {
+		snap := m.captureScroll()
+		m.preFilterScroll = &snap
+	}
+	m.filter.levels = next
+	if !m.filterActive() {
+		m.resetFilterCache()
+		m.preFilterScroll = nil
+		m.syncFromStore()
+		m.updateEmptyText()
+		return nil
+	}
+	return m.startFilterScan()
+}
+
+func (m *Model) clearFiltersAndRestore() {
 	m.searchErr = ""
 	m.searchRegex = false
 	m.searchInput.SetValue("")
 	m.filter.search = filter.Search{}
+	m.filter.levels = filter.AllLevels()
+	m.preErrorsLevels = filter.AllLevels()
+	m.hasPreErrorsLevels = false
 	m.applySearchInputStyles()
 
-	if !m.filterActive() {
-		m.resetFilterCache()
-	}
+	m.resetFilterCache()
 	if m.preFilterScroll != nil {
 		s := *m.preFilterScroll
 		m.table.RestorePosition(s.follow, s.selectedSeq, s.cursor, s.offset)
@@ -1015,15 +1217,22 @@ func (m *Model) clearSearchAndRestore() {
 }
 
 // filterActive reports whether any filter in the single filtered-sequence seam
-// is active. Future level toggles (M2.6) and expressions (M5.2) compose here.
+// is active (search, level toggles, and future structured expressions).
 func (m Model) filterActive() bool {
-	return m.filter.search.Active()
+	return m.filter.levels.Active() || m.filter.search.Active()
 }
 
 // activeFilterMatcher returns the composed predicate for the single
 // filtered-sequence seam.
 func (m Model) activeFilterMatcher() filter.Matcher {
-	return m.filter.search
+	switch {
+	case m.filter.levels.Active() && m.filter.search.Active():
+		return filter.And(m.filter.levels, m.filter.search)
+	case m.filter.levels.Active():
+		return m.filter.levels
+	default:
+		return m.filter.search
+	}
 }
 
 func (m *Model) resetFilterCache() {
@@ -1132,7 +1341,23 @@ func (m *Model) updateEmptyText() {
 			return
 		}
 		if m.filterActive() {
-			m.table.SetEmptyText(fmt.Sprintf("No paused entries match %s.", m.searchChipLabel()))
+			if m.filter.pending && !m.filter.hasCachedSeqs {
+				if m.filter.search.Active() {
+					m.table.SetEmptyText("Searching...")
+				} else {
+					m.table.SetEmptyText("Filtering...")
+				}
+				return
+			}
+			if m.filter.levels.NoneEnabled() {
+				m.table.SetEmptyText("No levels enabled (lvl:NONE; unleveled lines hidden). Press 1-4, e, or esc.")
+				return
+			}
+			if m.filter.levels.Active() {
+				m.table.SetEmptyText(fmt.Sprintf("No paused entries match %s (unleveled lines hidden).", m.activeFilterSummary()))
+				return
+			}
+			m.table.SetEmptyText(fmt.Sprintf("No paused entries match %s.", m.activeFilterSummary()))
 			return
 		}
 		if m.pausedNew > 0 {
@@ -1144,10 +1369,22 @@ func (m *Model) updateEmptyText() {
 	}
 	if m.filterActive() {
 		if m.filter.pending && !m.filter.hasCachedSeqs {
-			m.table.SetEmptyText("Searching...")
+			if m.filter.search.Active() {
+				m.table.SetEmptyText("Searching...")
+			} else {
+				m.table.SetEmptyText("Filtering...")
+			}
 			return
 		}
-		m.table.SetEmptyText(fmt.Sprintf("No entries match %s.", m.searchChipLabel()))
+		if m.filter.levels.NoneEnabled() {
+			m.table.SetEmptyText("No levels enabled (lvl:NONE; unleveled lines hidden). Press 1-4, e, or esc.")
+			return
+		}
+		if m.filter.levels.Active() {
+			m.table.SetEmptyText(fmt.Sprintf("No entries match %s (unleveled lines hidden).", m.activeFilterSummary()))
+			return
+		}
+		m.table.SetEmptyText(fmt.Sprintf("No entries match %s.", m.activeFilterSummary()))
 		return
 	}
 	if m.eof {
@@ -1424,6 +1661,12 @@ func (m Model) SearchErr() string { return m.searchErr }
 
 // ActiveSearch returns the currently active compiled search matcher.
 func (m Model) ActiveSearch() filter.Search { return m.filter.search }
+
+// ActiveLevels returns the currently active level filter.
+func (m Model) ActiveLevels() filter.LevelFilter { return m.filter.levels }
+
+// ErrorsOnly reports whether ERROR is currently the sole enabled level.
+func (m Model) ErrorsOnly() bool { return m.filter.levels.IsErrorsOnly() }
 
 // FilterPending reports whether an async full-buffer filter scan is in flight.
 func (m Model) FilterPending() bool { return m.filter.pending }
