@@ -155,6 +155,40 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.batchGen++
 			return m, tea.Quit
 		}
+		if m.quitting {
+			return m, nil
+		}
+		if m.handleNavKey(msg) {
+			m.syncFromStore()
+		}
+
+	case tea.MouseWheelMsg:
+		if m.quitting {
+			return m, nil
+		}
+		switch msg.Button {
+		case tea.MouseWheelUp:
+			if m.table.ScrollUp(table.DefaultWheelLines) {
+				m.syncFromStore()
+			}
+		case tea.MouseWheelDown:
+			if m.table.ScrollDown(table.DefaultWheelLines) {
+				m.syncFromStore()
+			}
+		}
+
+	case tea.MouseClickMsg:
+		if m.quitting || msg.Button != tea.MouseLeft {
+			return m, nil
+		}
+		lay := m.currentLayout()
+		if lay.tableHeight > 0 &&
+			msg.X >= 0 && msg.X < lay.width &&
+			msg.Y >= lay.tableY && msg.Y < lay.tableY+lay.tableHeight {
+			if m.table.ClickRow(msg.Y - lay.tableY) {
+				m.syncFromStore()
+			}
+		}
 
 	case tea.WindowSizeMsg:
 		if m.quitting {
@@ -224,10 +258,11 @@ func (m Model) View() tea.View {
 	if m.quitting {
 		return v
 	}
+	v.MouseMode = tea.MouseModeCellMotion
 
 	hasSources := m.mode == ModeFiles && len(m.sources) > 0
 	hasErr := m.ingestErr != ""
-	lay := computeLayout(m.width, m.height, hasSources, hasErr)
+	lay := m.currentLayout()
 
 	state := "LIVE"
 	if m.eof {
@@ -301,17 +336,44 @@ func (m Model) View() tea.View {
 		sections = append(sections, m.table.View())
 	}
 	if lay.showFooter {
-		sections = append(sections, mutedStyle.Render("q / ctrl+c: quit"))
+		sections = append(sections, mutedStyle.Render("j/k ↑/↓: move  g/G: top/bottom  ctrl+u/d: ½ page  wheel/click  q: quit"))
 	}
 
 	v.SetContent(strings.Join(sections, "\n"))
 	return v
 }
 
-func (m *Model) resizeTable() {
+func (m *Model) handleNavKey(msg tea.KeyPressMsg) bool {
+	switch {
+	case key.Matches(msg, m.keys.Down):
+		return m.table.MoveDown(1)
+	case key.Matches(msg, m.keys.Up):
+		return m.table.MoveUp(1)
+	case key.Matches(msg, m.keys.HalfPageDown):
+		return m.table.HalfPageDown()
+	case key.Matches(msg, m.keys.HalfPageUp):
+		return m.table.HalfPageUp()
+	case key.Matches(msg, m.keys.PageDown):
+		return m.table.PageDown()
+	case key.Matches(msg, m.keys.PageUp):
+		return m.table.PageUp()
+	case key.Matches(msg, m.keys.GotoTop):
+		return m.table.GotoTop()
+	case key.Matches(msg, m.keys.GotoBottom):
+		return m.table.GotoBottom()
+	default:
+		return false
+	}
+}
+
+func (m Model) currentLayout() screenLayout {
 	hasSources := m.mode == ModeFiles && len(m.sources) > 0
 	hasErr := m.ingestErr != ""
-	lay := computeLayout(m.width, m.height, hasSources, hasErr)
+	return computeLayout(m.width, m.height, hasSources, hasErr)
+}
+
+func (m *Model) resizeTable() {
+	lay := m.currentLayout()
 	m.table.SetSize(lay.width, lay.tableHeight)
 }
 
