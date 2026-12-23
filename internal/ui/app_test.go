@@ -1555,3 +1555,625 @@ func TestModelRenderExplicitBackgroundsAndNoUnstyledPadding(t *testing.T) {
 		})
 	}
 }
+
+func runFilterCmd(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	if cmd == nil {
+		return m
+	}
+	msg := cmd()
+	switch v := msg.(type) {
+	case nil:
+		return m
+	case tea.BatchMsg:
+		for _, sub := range v {
+			m = runFilterCmd(t, m, sub)
+		}
+		return m
+	default:
+		next, nextCmd := m.Update(v)
+		return runFilterCmd(t, next.(Model), nextCmd)
+	}
+}
+
+func typeString(t *testing.T, m Model, s string, applyAsync bool) (Model, tea.Cmd) {
+	t.Helper()
+	var lastCmd tea.Cmd
+	for _, r := range s {
+		var msg tea.KeyPressMsg
+		if r == ' ' {
+			msg = tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
+		} else {
+			msg = tea.KeyPressMsg{Code: r, Text: string(r)}
+		}
+		next, cmd := m.Update(msg)
+		m = next.(Model)
+		lastCmd = cmd
+		if applyAsync && cmd != nil {
+			m = runFilterCmd(t, m, cmd)
+			lastCmd = nil
+		}
+	}
+	return m, lastCmd
+}
+
+func appendSearchFixtureEntries(st *store.Store) {
+	base := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	entries := []parser.Entry{
+		{
+			Time: base, HasTime: true, Level: parser.LevelInfo, Service: "gateway",
+			Message: "request accepted", TraceID: "tr-1",
+			Raw: `{"level":"info","service":"gateway","msg":"request accepted","trace_id":"tr-1","http_status":200}`,
+		},
+		{
+			Time: base.Add(10 * time.Millisecond), HasTime: true, Level: parser.LevelError, Service: "payments",
+			Message: "charge failed", TraceID: "tr-1",
+			Raw: `{"level":"error","service":"payments","msg":"charge failed","trace_id":"tr-1","http_status":502,"provider":"stripe"}`,
+		},
+		{
+			Time: base.Add(20 * time.Millisecond), HasTime: true, Level: parser.LevelWarn, Service: "auth",
+			Message: "token expiring soon", TraceID: "tr-2",
+			Raw: `{"level":"warn","service":"auth","msg":"token expiring soon","trace_id":"tr-2","user_id":"usr_42"}`,
+		},
+		{
+			Time: base.Add(30 * time.Millisecond), HasTime: true, Level: parser.LevelError, Service: "payments",
+			Message: "CHARGE FAILED retry", TraceID: "tr-3",
+			Raw: "\x1b[31m" + `{"level":"error","service":"payments","msg":"CHARGE FAILED retry","trace_id":"tr-3","http_status":503}` + "\x1b[0m",
+		},
+		{
+			Time: base.Add(40 * time.Millisecond), HasTime: true, Level: parser.LevelInfo, Service: "orders",
+			Message: "order queued", TraceID: "tr-4",
+			Raw: `{"level":"info","service":"orders","msg":"order queued","trace_id":"tr-4","queue_name":"q-main"}`,
+		},
+	}
+	st.AppendBatch(entries)
+}
+
+func TestModelSearchInputKeyRoutingAndCursor(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 100})
+	appendSearchFixtureEntries(st)
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 12})
+	m = next.(Model)
+
+	// Cursor is hidden when search is closed.
+	if v := m.View(); v.Cursor != nil {
+		t.Fatalf("expected nil Cursor when search is closed, got %+v", v.Cursor)
+	}
+
+	// '/' opens search bar and exposes Bubble Tea v2 real cursor on searchY.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	if !m.SearchOpen() {
+		t.Fatal("expected SearchOpen() == true after '/'")
+	}
+	v := m.View()
+	lay := m.currentLayout()
+	if !lay.showSearch || lay.searchY != 1 {
+		t.Fatalf("unexpected search layout: %+v", lay)
+	}
+	if v.Cursor == nil || v.Cursor.Y != lay.searchY || v.Cursor.X != 2 {
+		t.Fatalf("unexpected search cursor = %+v, want X=2 Y=%d", v.Cursor, lay.searchY)
+	}
+
+	// While search is open, 'q', 'space', 'j', 'k' type into input instead of quitting/pausing/scrolling.
+	m, _ = typeString(t, m, "q j k", true)
+	if m.Quitting() {
+		t.Fatal("'q' while search open must not quit")
+	}
+	if m.Paused() {
+		t.Fatal("'space' while search open must not pause")
+	}
+	if m.SearchQuery() != "q j k" {
+		t.Fatalf("SearchQuery = %q, want %q", m.SearchQuery(), "q j k")
+	}
+
+	// Bracketed paste inserts text and triggers incremental search.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl}) // clear line in textinput
+	m = next.(Model)
+	next, pasteCmd := m.Update(tea.PasteMsg{Content: "stripe"})
+	m = runFilterCmd(t, next.(Model), pasteCmd)
+	if m.SearchQuery() != "stripe" || m.Table().TotalRows() != 1 || m.Table().SelectedSeq() != 2 {
+		t.Fatalf("after paste 'stripe': query=%q rows=%d seq=%d, want stripe/1/2",
+			m.SearchQuery(), m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+
+	// ctrl+c always quits even when search bar is open, and clears cursor.
+	next, quitCmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = next.(Model)
+	if !m.Quitting() || quitCmd == nil {
+		t.Fatal("ctrl+c must quit while search bar is open")
+	}
+	if v := m.View(); v.Cursor != nil {
+		t.Fatalf("expected nil Cursor when quitting, got %+v", v.Cursor)
+	}
+}
+
+func TestModelSearchPlainRegexToggleAndInvalidRegexKeepsLastValid(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 100})
+	appendSearchFixtureEntries(st)
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 14})
+	m = next.(Model)
+
+	// Open search and type plain case-insensitive query matching both Seq 2 and Seq 4 (ANSI-stripped Raw).
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	m, _ = typeString(t, m, "charge failed", true)
+	if m.Table().TotalRows() != 2 {
+		t.Fatalf("plain 'charge failed' rows = %d, want 2", m.Table().TotalRows())
+	}
+	plainView := ingest.StripControl(m.View().Content)
+	if !strings.Contains(plainView, "[TEXT]") || !strings.Contains(plainView, "/charge failed") || !strings.Contains(plainView, "matches:2/5") {
+		t.Errorf("plain search view missing expected indicators:\n%s", plainView)
+	}
+
+	// Search also matches unrendered JSON fields present in sanitized Raw (not shown in table columns).
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	m = next.(Model)
+	m, _ = typeString(t, m, "usr_42", true)
+	if m.Table().TotalRows() != 1 || m.Table().SelectedSeq() != 3 {
+		t.Fatalf("unrendered field 'usr_42': rows=%d seq=%d, want 1/3", m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+
+	// Toggle regex via ctrl+r -> case-sensitive default: "charge failed" matches only Seq 2 (lowercase).
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	m = next.(Model)
+	m, _ = typeString(t, m, "charge failed", true)
+	next, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	m = runFilterCmd(t, next.(Model), cmd)
+	if !m.SearchRegex() || m.Table().TotalRows() != 1 || m.Table().SelectedSeq() != 2 {
+		t.Fatalf("regex 'charge failed': regex=%v rows=%d seq=%d, want true/1/2",
+			m.SearchRegex(), m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+	regexView := ingest.StripControl(m.View().Content)
+	if !strings.Contains(regexView, "[REGEX]") || !strings.Contains(regexView, "r/charge failed/") {
+		t.Errorf("regex view missing [REGEX] or chip:\n%s", regexView)
+	}
+
+	// Regex with (?i) matches both lowercase and uppercase.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	m = next.(Model)
+	m, _ = typeString(t, m, `(?i)charge failed`, true)
+	if m.Table().TotalRows() != 2 {
+		t.Fatalf("regex '(?i)charge failed' rows = %d, want 2", m.Table().TotalRows())
+	}
+
+	// Typing an invalid regex shows an error AND keeps the last valid filter active (still 2 rows!).
+	m, _ = typeString(t, m, "(", true)
+	if m.SearchErr() == "" {
+		t.Fatal("expected non-empty SearchErr for unclosed regex group")
+	}
+	if m.ActiveSearch().Query() != `(?i)charge failed` || m.Table().TotalRows() != 2 {
+		t.Fatalf("invalid regex must keep last valid filter: active=%q rows=%d, want '(?i)charge failed'/2",
+			m.ActiveSearch().Query(), m.Table().TotalRows())
+	}
+	errView := ingest.StripControl(m.View().Content)
+	if !strings.Contains(errView, "err:") {
+		t.Errorf("invalid regex view missing 'err:' indicator:\n%s", errView)
+	}
+
+	// Pressing enter while regex is invalid keeps search bar open.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	if !m.SearchOpen() || m.SearchErr() == "" {
+		t.Fatal("enter on invalid regex must keep search bar open")
+	}
+
+	// Closing the group fixes the regex, clears error, and updates matches.
+	m, _ = typeString(t, m, " retry)", true)
+	if m.SearchErr() != "" || m.Table().TotalRows() != 1 || m.Table().SelectedSeq() != 4 {
+		t.Fatalf("after fixing regex: err=%q rows=%d seq=%d, want ''/1/4",
+			m.SearchErr(), m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+
+	// Confirming with enter closes search bar, hides cursor, keeps filter active, and restores normal keys.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	if m.SearchOpen() || !m.ActiveSearch().Active() || m.Table().TotalRows() != 1 {
+		t.Fatalf("after enter confirm: open=%v active=%v rows=%d", m.SearchOpen(), m.ActiveSearch().Active(), m.Table().TotalRows())
+	}
+	if v := m.View(); v.Cursor != nil {
+		t.Fatalf("expected nil Cursor after closing search bar, got %+v", v.Cursor)
+	}
+}
+
+func TestModelSearchAsyncGenerationRuleAndStaleTickAfterQueryChange(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	st := store.New(store.Config{MaxEntries: 100})
+	st.AppendBatch([]parser.Entry{
+		{Message: "alpha-1", Raw: `{"msg":"alpha-1"}`},
+		{Message: "beta-1", Raw: `{"msg":"beta-1"}`},
+		{Message: "alpha-2", Raw: `{"msg":"alpha-2"}`},
+	})
+
+	m := NewModel(Config{
+		Ctx:           ctx,
+		Store:         st,
+		Mode:          ModeStdin,
+		BatchInterval: time.Millisecond,
+	})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 12})
+	m = next.(Model)
+
+	// 1. Start a live batch tick while searching "alpha" (Gen 1).
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	m, _ = typeString(t, m, "alpha", true)
+	genAlpha := m.FilterGen()
+	if m.Table().TotalRows() != 2 {
+		t.Fatalf("alpha rows = %d, want 2", m.Table().TotalRows())
+	}
+
+	// Trigger an in-flight batch tick (batchGen = 1).
+	st.Append(parser.Entry{Message: "alpha-3", Raw: `{"msg":"alpha-3"}`})
+	next, tickCmd := m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+	if !m.BatchPending() || tickCmd == nil || m.Table().TotalRows() != 3 {
+		t.Fatalf("after live append during alpha: pending=%v rows=%d, want true/3", m.BatchPending(), m.Table().TotalRows())
+	}
+	inFlightTick := tickCmd()
+
+	// 2. Before inFlightTick is delivered, change query from "alpha" to "beta" WITHOUT applying beta's async result yet.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	m = next.(Model)
+	m, betaCmd := typeString(t, m, "beta", false)
+	if betaCmd == nil || !m.FilterPending() {
+		t.Fatalf("expected pending async scan for 'beta': pending=%v cmd=%v", m.FilterPending(), betaCmd)
+	}
+	genBeta := m.FilterGen()
+	if genBeta <= genAlpha {
+		t.Fatalf("FilterGen did not advance: alpha=%d beta=%d", genAlpha, genBeta)
+	}
+	// Capture the async beta scan result now (before more entries arrive).
+	betaResult := betaCmd()
+
+	// 3. New entries arrive while beta scan is still pending (both alpha-4 and beta-2).
+	st.AppendBatch([]parser.Entry{
+		{Message: "alpha-4", Raw: `{"msg":"alpha-4"}`},
+		{Message: "beta-2", Raw: `{"msg":"beta-2"}`},
+	})
+
+	// 4. Stale FilterResultMsg (old genAlpha) arrives -> MUST be ignored.
+	next, _ = m.Update(FilterResultMsg{Gen: genAlpha, Seqs: []uint64{1}, UpToSeq: 1})
+	m = next.(Model)
+	if !m.FilterPending() {
+		t.Fatal("stale FilterResultMsg cleared FilterPending")
+	}
+
+	// 5. The in-flight BatchTickMsg (started before the query change) arrives while beta is still pending:
+	//    - It must refresh Stats (6 live entries) and continue the batch loop cleanly,
+	//    - It must NOT mix incremental beta matches into alpha's cached seqs or clear FilterPending!
+	next, nextTickCmd := m.Update(inFlightTick)
+	m = next.(Model)
+	if !m.FilterPending() {
+		t.Fatal("BatchTickMsg during pending filter scan cleared FilterPending")
+	}
+	if m.Stats().LiveEntries != 6 {
+		t.Fatalf("Stats.LiveEntries = %d, want 6", m.Stats().LiveEntries)
+	}
+	if nextTickCmd == nil {
+		t.Fatal("expected continued batch tick cmd")
+	}
+	// Also verify a stale-batchGen tick is ignored.
+	next, staleTickCmd := m.Update(inFlightTick)
+	m = next.(Model)
+	if staleTickCmd != nil {
+		t.Fatalf("stale BatchTickMsg returned cmd %v, want nil", staleTickCmd)
+	}
+
+	// 6. Now deliver beta's matching FilterResultMsg (genBeta):
+	//    - FilterPending clears,
+	//    - Old alpha matches are replaced with beta's scan result (Seq 2),
+	//    - syncFromStore immediately catches up entries ingested after betaResult.UpToSeq (picking up beta-2 = Seq 6, ignoring alpha-4 = Seq 5)!
+	next, _ = m.Update(betaResult)
+	m = next.(Model)
+	if m.FilterPending() {
+		t.Fatal("matching FilterResultMsg did not clear FilterPending")
+	}
+	if m.Table().TotalRows() != 2 {
+		t.Fatalf("after beta result + catch-up: rows = %d, want 2 (beta-1 & beta-2)", m.Table().TotalRows())
+	}
+	plain := ingest.StripControl(m.View().Content)
+	if !strings.Contains(plain, "beta-1") || !strings.Contains(plain, "beta-2") || strings.Contains(plain, "alpha-4") {
+		t.Errorf("unexpected beta view after catch-up:\n%s", plain)
+	}
+
+	// 7. Clearing search invalidates any late FilterResultMsg from earlier generation.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	m = next.(Model)
+	if m.ActiveSearch().Active() || m.Table().TotalRows() != 6 {
+		t.Fatalf("after clearing input: active=%v rows=%d, want false/6", m.ActiveSearch().Active(), m.Table().TotalRows())
+	}
+	next, _ = m.Update(betaResult)
+	m = next.(Model)
+	if m.ActiveSearch().Active() || m.Table().TotalRows() != 6 {
+		t.Fatalf("late FilterResultMsg mutated cleared search: active=%v rows=%d", m.ActiveSearch().Active(), m.Table().TotalRows())
+	}
+}
+
+func TestModelSearchEscRestoresFiltersAndScrollPosition(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 100})
+	base := time.Date(2026, 12, 23, 21, 0, 0, 0, time.UTC)
+	for i := 1; i <= 40; i++ {
+		msg := fmt.Sprintf("info-%d", i)
+		if i%5 == 0 {
+			msg = fmt.Sprintf("error-hit-%d", i)
+		}
+		st.Append(parser.Entry{
+			Time: base.Add(time.Duration(i) * time.Millisecond), HasTime: true,
+			Level: parser.LevelInfo, Service: "api", Message: msg,
+			Raw: fmt.Sprintf(`{"msg":%q}`, msg),
+		})
+	}
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 12})
+	m = next.(Model)
+
+	// Scroll up to anchor on Seq 20 (cursor 19, follow=false).
+	for m.Table().SelectedSeq() > 20 {
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
+		m = next.(Model)
+	}
+	origSeq := m.Table().SelectedSeq()
+	origOffset := m.Table().Offset()
+	if m.Table().Follow() || origSeq != 20 {
+		t.Fatalf("setup anchor: follow=%v seq=%d, want false/20", m.Table().Follow(), origSeq)
+	}
+
+	// Flow A: '/' -> type "error-hit" -> esc cancels and restores unfiltered view + Seq 20!
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	m, _ = typeString(t, m, "error-hit", true)
+	if m.Table().TotalRows() != 8 {
+		t.Fatalf("error-hit rows = %d, want 8", m.Table().TotalRows())
+	}
+	next, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = runFilterCmd(t, next.(Model), cmd)
+	if m.SearchOpen() || m.ActiveSearch().Active() || m.Table().TotalRows() != 40 ||
+		m.Table().Follow() || m.Table().SelectedSeq() != origSeq || m.Table().Offset() != origOffset {
+		t.Fatalf("Flow A esc restore failed: open=%v active=%v rows=%d follow=%v seq=%d offset=%d (want false/false/40/false/%d/%d)",
+			m.SearchOpen(), m.ActiveSearch().Active(), m.Table().TotalRows(), m.Table().Follow(), m.Table().SelectedSeq(), m.Table().Offset(), origSeq, origOffset)
+	}
+
+	// Flow B + C: '/' -> "error-hit" -> enter -> navigate to top (Seq 5) -> '/' -> refine to "error-hit-35" -> esc restores "error-hit" & Seq 5 -> second esc restores unfiltered & Seq 20!
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	m, _ = typeString(t, m, "error-hit", true)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m = next.(Model)
+	if m.Table().SelectedSeq() != 5 || m.Table().Cursor() != 0 {
+		t.Fatalf("after g in filtered view: seq=%d cursor=%d, want 5/0", m.Table().SelectedSeq(), m.Table().Cursor())
+	}
+
+	// Refine search then cancel edit with esc -> restores "error-hit" at Seq 5.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	m, _ = typeString(t, m, "-35", true)
+	if m.Table().TotalRows() != 1 || m.Table().SelectedSeq() != 35 {
+		t.Fatalf("refined 'error-hit-35': rows=%d seq=%d, want 1/35", m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+	next, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = runFilterCmd(t, next.(Model), cmd)
+	if m.SearchOpen() || m.ActiveSearch().Query() != "error-hit" || m.Table().TotalRows() != 8 || m.Table().SelectedSeq() != 5 {
+		t.Fatalf("Flow C cancel refine failed: open=%v query=%q rows=%d seq=%d, want false/'error-hit'/8/5",
+			m.SearchOpen(), m.ActiveSearch().Query(), m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+
+	// Second esc while search bar is closed -> clears active search and restores original Seq 20!
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m = next.(Model)
+	if m.ActiveSearch().Active() || m.Table().TotalRows() != 40 || m.Table().Follow() || m.Table().SelectedSeq() != origSeq {
+		t.Fatalf("Flow B clear search esc failed: active=%v rows=%d follow=%v seq=%d, want false/40/false/%d",
+			m.ActiveSearch().Active(), m.Table().TotalRows(), m.Table().Follow(), m.Table().SelectedSeq(), origSeq)
+	}
+}
+
+func TestModelSearchLiveEvictionsClickAndPauseInterop(t *testing.T) {
+	// Ring capacity 30 so we test filtered anchoring across live evictions + clicks + pause.
+	st := store.New(store.Config{MaxEntries: 30})
+	base := time.Date(2026, 12, 23, 22, 0, 0, 0, time.UTC)
+	pushEntries := func(start, count int) {
+		for i := start; i < start+count; i++ {
+			msg := fmt.Sprintf("ok-%d", i)
+			if i%2 == 0 {
+				msg = fmt.Sprintf("needle-%d", i)
+			}
+			st.Append(parser.Entry{
+				Time: base.Add(time.Duration(i) * time.Millisecond), HasTime: true,
+				Level: parser.LevelInfo, Service: "api", Message: msg,
+				Raw: fmt.Sprintf(`{"msg":%q}`, msg),
+			})
+		}
+	}
+	pushEntries(1, 20) // Seq 1..20 -> 10 even "needle" matches: 2,4,6,8,10,12,14,16,18,20.
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin, BatchInterval: time.Millisecond})
+	// Height 12: status(Y=0) + search(Y=1 when open) + table(Y=2..10: header Y=2, 8 body rows Y=3..10) + footer(Y=11).
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 12})
+	m = next.(Model)
+
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	m, _ = typeString(t, m, "needle", true)
+	if m.Table().TotalRows() != 10 {
+		t.Fatalf("initial needle rows = %d, want 10", m.Table().TotalRows())
+	}
+
+	// Click body row 2 while search bar is open (Y = tableY + 1 + 2 = 2 + 1 + 2 = 5).
+	// Offset is 2 (showing indices 2..9 = Seqs 6,8,10,12,14,16,18,20), so body row 2 = Seq 10!
+	lay := m.currentLayout()
+	if !lay.showSearch || lay.tableY != 2 {
+		t.Fatalf("layout with search open = %+v, want showSearch=true tableY=2", lay)
+	}
+	next, _ = m.Update(tea.MouseClickMsg{X: 10, Y: lay.tableY + 3, Button: tea.MouseLeft})
+	m = next.(Model)
+	if m.Table().Follow() || m.Table().SelectedSeq() != 10 {
+		t.Fatalf("click with search open: follow=%v seq=%d, want false/10", m.Table().Follow(), m.Table().SelectedSeq())
+	}
+
+	// Confirm search so we can test live eviction anchoring and pause/resume.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+
+	// Select Seq 16 (index 7, offset 1 -> relRow = 6) so enough rows stay above it
+	// after partial eviction to preserve the exact relative visual row.
+	for m.Table().SelectedSeq() < 16 {
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+		m = next.(Model)
+	}
+	if m.Table().SelectedSeq() != 16 || m.Table().Follow() {
+		t.Fatalf("expected anchored Seq 16, got seq=%d follow=%v", m.Table().SelectedSeq(), m.Table().Follow())
+	}
+	relRow := m.Table().Cursor() - m.Table().Offset()
+
+	// Push 12 more entries (Seq 21..32): ring (cap 30) evicts Seq 1..2 (OldestSeq=3).
+	// Remaining needle matches: 4,6,...,32 (15 rows). Seq 16 moves from index 7 -> 6,
+	// with 6 rows still above it, so it stays anchored at the exact same relative row!
+	pushEntries(21, 12)
+	next, tickCmd := m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+	if m.Table().TotalRows() != 15 || m.Table().SelectedSeq() != 16 || m.Table().Follow() {
+		t.Fatalf("after partial eviction during filtered stream: rows=%d seq=%d follow=%v, want 15/16/false",
+			m.Table().TotalRows(), m.Table().SelectedSeq(), m.Table().Follow())
+	}
+	if gotRel := m.Table().Cursor() - m.Table().Offset(); gotRel != relRow {
+		t.Fatalf("filtered visual row jumped from %d to %d after eviction", relRow, gotRel)
+	}
+
+	// Push 4 more entries (Seq 33..36): ring evicts Seq 3..6 (OldestSeq=7, 15 needles 8..36).
+	pushEntries(33, 4)
+	next, tickCmd = m.Update(tickCmd())
+	m = next.(Model)
+	if m.Table().TotalRows() != 15 || m.Table().SelectedSeq() != 16 {
+		t.Fatalf("after second eviction: rows=%d seq=%d, want 15/16", m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+
+	// Pause while filtered -> push 4 more entries (Seq 37..40, 2 needles):
+	// table stays frozen at 15 matches <= 36 (minus evicted Seq 8,10 -> wait: OldestSeq=11 evicts Seq 8 & 10 -> 13 rows!),
+	// +4 new badge shows, and post-pause needles (38, 40) do NOT appear until resume.
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	pushEntries(37, 4) // Seq 37..40 -> OldestSeq becomes 11
+	next, _ = m.Update(tickCmd())
+	m = next.(Model)
+	if !m.Paused() || m.PausedNew() != 4 || m.Table().TotalRows() != 13 {
+		t.Fatalf("paused+filtered: paused=%v new=%d rows=%d, want true/4/13",
+			m.Paused(), m.PausedNew(), m.Table().TotalRows())
+	}
+	if strings.Contains(ingest.StripControl(m.View().Content), "needle-38") {
+		t.Fatal("paused+filtered leaked post-pause match needle-38")
+	}
+
+	// Resume while filtered -> immediately catches up post-pause matches (38, 40 -> 15 rows)!
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	if m.Paused() || m.PausedNew() != 0 || m.Table().TotalRows() != 15 {
+		t.Fatalf("resumed+filtered: paused=%v new=%d rows=%d, want false/0/15",
+			m.Paused(), m.PausedNew(), m.Table().TotalRows())
+	}
+
+	// Also verify pause-then-search: pause at Seq 40, append Seq 41..44 (needle-42, needle-44),
+	// open search for "needle-4" -> must only show matches <= 40 (needle-40), not 42/44 until resume!
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	pushEntries(41, 4) // Seq 41..44
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	m = next.(Model)
+	m, _ = typeString(t, m, "needle-4", true)
+	if m.Table().TotalRows() != 1 || m.Table().SelectedSeq() != 40 {
+		t.Fatalf("pause-then-search 'needle-4': rows=%d seq=%d, want 1/40",
+			m.Table().TotalRows(), m.Table().SelectedSeq())
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	next, _ = m.Update(spaceKeyMsg()) // resume -> reveals needle-40, needle-42, needle-44
+	m = next.(Model)
+	if m.Table().TotalRows() != 3 {
+		t.Fatalf("after resume from pause-then-search: rows=%d, want 3", m.Table().TotalRows())
+	}
+}
+
+func TestModelSearchBarExplicitBackgroundsAndNarrowWidths(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 100})
+	appendSearchFixtureEntries(st)
+
+	themes := []struct {
+		name    string
+		bgColor color.Color
+	}{
+		{"dark", color.Black},
+		{"light", color.White},
+	}
+	dims := []struct {
+		w, h int
+	}{
+		{80, 24},
+		{32, 12},
+		{16, 8},
+		{10, 6},
+	}
+
+	for _, th := range themes {
+		t.Run(th.name, func(t *testing.T) {
+			for _, d := range dims {
+				t.Run(fmt.Sprintf("%dx%d", d.w, d.h), func(t *testing.T) {
+					m := NewModel(Config{Store: st, Mode: ModeStdin})
+					next, _ := m.Update(tea.BackgroundColorMsg{Color: th.bgColor})
+					m = next.(Model)
+					next, _ = m.Update(tea.WindowSizeMsg{Width: d.w, Height: d.h})
+					m = next.(Model)
+
+					// 1. Open search bar with empty placeholder.
+					next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+					m = next.(Model)
+					for _, state := range []struct {
+						label string
+						prep  func()
+					}{
+						{"empty-placeholder", func() {}},
+						{"plain-active", func() {
+							m, _ = typeString(t, m, "charge", true)
+						}},
+						{"regex-error", func() {
+							next, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+							m = runFilterCmd(t, next.(Model), cmd)
+							m, _ = typeString(t, m, "([bad", true)
+						}},
+					} {
+						state.prep()
+						v := m.View()
+						lines := strings.Split(v.Content, "\n")
+						if len(lines) != d.h {
+							t.Fatalf("%s: rendered %d lines, want %d", state.label, len(lines), d.h)
+						}
+						for idx, line := range lines {
+							assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("%s[%d]", state.label, idx), line, d.w)
+						}
+						if v.Cursor != nil {
+							if v.Cursor.X < 0 || v.Cursor.X >= d.w || v.Cursor.Y < 0 || v.Cursor.Y >= d.h {
+								t.Fatalf("%s: cursor out of bounds %+v for %dx%d", state.label, v.Cursor, d.w, d.h)
+							}
+						}
+					}
+				})
+			}
+		})
+	}
+
+	// Nil store search safety (must not panic).
+	nilM := NewModel(Config{})
+	next, _ := nilM.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	nilM = next.(Model)
+	nilM, _ = typeString(t, nilM, "abc", true)
+	_ = nilM.View()
+}

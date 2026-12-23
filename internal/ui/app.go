@@ -3,13 +3,16 @@ package ui
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/key"
+	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/aminshahid573/tracepipe/internal/filter"
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/table"
@@ -17,6 +20,12 @@ import (
 
 // DefaultBatchInterval is the default UI batching interval for live store updates.
 const DefaultBatchInterval = 50 * time.Millisecond
+
+const (
+	filterScanChunkSize = 4096
+	maxSearchChipWidth  = 24
+	maxSearchCharLimit  = 256
+)
 
 // SourceMode identifies where log entries are ingested from.
 type SourceMode uint8
@@ -76,6 +85,51 @@ type IngestDoneMsg struct {
 	Err error
 }
 
+// FilterResultMsg delivers the matching sequence IDs computed by an async
+// full-buffer filter scan for generation Gen.
+//
+// Generation rule:
+//   - Every full-buffer filter dispatch, filter clear, or cancel/restore
+//     increments filter.gen.
+//   - FilterResultMsg is applied only when !quitting, msg.Gen == filter.gen,
+//     and a filter is still active; stale results are discarded.
+//   - While an async filter scan is in flight (filter.pending == true), an
+//     arriving BatchTickMsg (whose batchGen matches) still refreshes Stats and
+//     pausedNew and prunes evicted prefixes from the displayed rows, but does
+//     not mix new-predicate incremental matches into the previous filter's
+//     cached sequence slice. When the matching FilterResultMsg arrives,
+//     filter.pending clears and syncFromStore catches up incrementally on any
+//     entries ingested after msg.UpToSeq.
+type FilterResultMsg struct {
+	Gen     uint64
+	Seqs    []uint64
+	UpToSeq uint64
+}
+
+// filterState is the single filtered-sequence seam feeding the table when any
+// filter is active (currently search; level toggles in M2.6 and structured
+// filter expressions in M5.2 compose into this same seam).
+type filterState struct {
+	search        filter.Search
+	seqs          []uint64
+	upToSeq       uint64
+	gen           uint64
+	pending       bool
+	hasCachedSeqs bool
+}
+
+type scrollSnapshot struct {
+	follow      bool
+	selectedSeq uint64
+	cursor      int
+	offset      int
+}
+
+type searchEditSnapshot struct {
+	search filter.Search
+	scroll scrollSnapshot
+}
+
 // Model is the root Bubble Tea v2 model coordinating TracePipe's TUI.
 type Model struct {
 	ctx           context.Context
@@ -104,6 +158,13 @@ type Model struct {
 	pausedTotalIngest  uint64
 	pausedBeforeFollow bool
 	pausedNew          uint64
+	searchOpen         bool
+	searchRegex        bool
+	searchErr          string
+	searchInput        textinput.Model
+	filter             filterState
+	preFilterScroll    *scrollSnapshot
+	editCancel         *searchEditSnapshot
 	quitting           bool
 }
 
@@ -127,6 +188,12 @@ func NewModel(cfg Config) Model {
 		}
 	}
 
+	ti := textinput.New()
+	ti.Prompt = "/ "
+	ti.Placeholder = "type to filter..."
+	ti.CharLimit = maxSearchCharLimit
+	ti.SetVirtualCursor(false)
+
 	m := Model{
 		ctx:           ctx,
 		store:         cfg.Store,
@@ -137,7 +204,9 @@ func NewModel(cfg Config) Model {
 		isDark:        true,
 		table:         table.New(true),
 		batchInterval: batchInterval,
+		searchInput:   ti,
 	}
+	m.applySearchInputStyles()
 	m.syncFromStore()
 	return m
 }
@@ -159,18 +228,30 @@ func (m Model) Init() tea.Cmd {
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.KeyPressMsg:
+		if m.quitting {
+			return m, nil
+		}
+		if m.searchOpen {
+			return m.updateSearchKey(msg)
+		}
 		if key.Matches(msg, m.keys.Quit) {
 			m.quitting = true
 			m.batchPending = false
 			m.batchGen++
+			m.filter.pending = false
+			m.filter.gen++
 			return m, tea.Quit
 		}
-		if m.quitting {
+		if key.Matches(msg, m.keys.Search) {
+			cmd := m.openSearch()
+			return m, cmd
+		}
+		if key.Matches(msg, m.keys.Back) {
+			if m.filter.search.Active() {
+				m.clearSearchAndRestore()
+			}
 			return m, nil
 		}
-		// Note (M2.5): when search/text-input mode is active, route key events
-		// to the active input before Pause so space never toggles pause while
-		// typing a query.
 		if key.Matches(msg, m.keys.Pause) {
 			m.togglePause()
 			return m, nil
@@ -178,6 +259,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.handleNavKey(msg) {
 			m.syncFromStore()
 		}
+
+	case tea.PasteMsg:
+		if m.quitting || !m.searchOpen {
+			return m, nil
+		}
+		return m.updateSearchInput(msg)
 
 	case tea.MouseWheelMsg:
 		if m.quitting {
@@ -219,6 +306,26 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.BackgroundColorMsg:
 		m.isDark = msg.IsDark()
 		m.table.SetDark(m.isDark)
+		m.applySearchInputStyles()
+
+	case FilterResultMsg:
+		if m.quitting || msg.Gen != m.filter.gen || !m.filterActive() {
+			return m, nil
+		}
+		seqs := msg.Seqs
+		upTo := msg.UpToSeq
+		if m.paused {
+			seqs = truncateSeqsAbove(seqs, m.pausedAtSeq)
+			if upTo > m.pausedAtSeq {
+				upTo = m.pausedAtSeq
+			}
+		}
+		m.filter.pending = false
+		m.filter.hasCachedSeqs = true
+		m.filter.seqs = seqs
+		m.filter.upToSeq = upTo
+		m.syncFromStore()
+		m.updateEmptyText()
 
 	case StoreUpdatedMsg:
 		if m.quitting || m.store == nil {
@@ -286,6 +393,17 @@ func (m Model) View() tea.View {
 		var b strings.Builder
 		b.WriteString(m.plainStatusLine())
 		b.WriteByte('\n')
+		if m.searchOpen {
+			modeTag := "[TEXT]"
+			if m.searchRegex {
+				modeTag = "[REGEX]"
+			}
+			fmt.Fprintf(&b, "search %s: %s", modeTag, sanitizeInline(m.searchInput.Value()))
+			if m.searchErr != "" {
+				fmt.Fprintf(&b, " (err: %s)", sanitizeInline(m.searchErr))
+			}
+			b.WriteByte('\n')
+		}
 		if hasSources {
 			fmt.Fprintf(&b, "sources: %s\n", strings.Join(m.sources, ", "))
 		}
@@ -310,10 +428,12 @@ func (m Model) View() tea.View {
 		} else {
 			fmt.Fprintf(&b, "Streaming (%d entries buffered)...\n", m.stats.LiveEntries)
 		}
-		if m.paused {
-			b.WriteString("\nspace: resume  q / ctrl+c: quit")
+		if m.searchOpen {
+			b.WriteString("\nenter: apply  ctrl+r: toggle regex  esc: cancel  ctrl+c: quit")
+		} else if m.paused {
+			b.WriteString("\n/: search  space: resume  q / ctrl+c: quit")
 		} else {
-			b.WriteString("\nspace: pause  q / ctrl+c: quit")
+			b.WriteString("\n/: search  space: pause  q / ctrl+c: quit")
 		}
 		v.SetContent(b.String())
 		return v
@@ -335,16 +455,24 @@ func (m Model) View() tea.View {
 		Background(bgBase).
 		Render(strings.Repeat(" ", m.width))
 
-	sections := make([]string, 0, 5)
+	sections := make([]string, 0, 6)
 	lineCount := 0
 	sections = append(sections, m.renderStatusBar())
 	lineCount++
-	if lay.showSources {
-		sections = append(sections, renderSingleLine("sources: "+strings.Join(m.sources, ", "), m.width, mutedStyle))
+	if lay.showSearch {
+		bar, cursor := m.renderSearchBar(lay.searchY)
+		sections = append(sections, bar)
 		lineCount++
+		if cursor != nil {
+			v.Cursor = cursor
+		}
 	}
 	if lay.showError {
 		sections = append(sections, renderSingleLine("ingest error: "+m.ingestErr, m.width, errStyle))
+		lineCount++
+	}
+	if lay.showSources {
+		sections = append(sections, renderSingleLine("sources: "+strings.Join(m.sources, ", "), m.width, mutedStyle))
 		lineCount++
 	}
 	if lay.tableHeight > 0 {
@@ -352,11 +480,7 @@ func (m Model) View() tea.View {
 		lineCount += lay.tableHeight
 	}
 	if lay.showFooter {
-		footerText := "j/k: move  g/G: top/bottom  ctrl+u/d: ½ page  space: pause  q: quit"
-		if m.paused {
-			footerText = "j/k: move  g/G: top/bottom  ctrl+u/d: ½ page  space: resume  q: quit"
-		}
-		sections = append(sections, renderSingleLine(footerText, m.width, mutedStyle))
+		sections = append(sections, renderSingleLine(m.footerText(), m.width, mutedStyle))
 		lineCount++
 	}
 	for lineCount < m.height {
@@ -368,36 +492,81 @@ func (m Model) View() tea.View {
 	return v
 }
 
+func sanitizeInline(s string) string {
+	clean := ingest.StripControl(s)
+	if !strings.ContainsAny(clean, "\r\n\t") {
+		return clean
+	}
+	return strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(clean)
+}
+
+func truncateInline(s string, maxW int) string {
+	if maxW <= 0 {
+		return ""
+	}
+	if lipgloss.Width(s) <= maxW {
+		return s
+	}
+	if maxW == 1 {
+		return "…"
+	}
+	var b strings.Builder
+	w := 0
+	limit := maxW - 1
+	for _, r := range s {
+		rw := lipgloss.Width(string(r))
+		if w+rw > limit {
+			break
+		}
+		b.WriteRune(r)
+		w += rw
+	}
+	b.WriteRune('…')
+	return b.String()
+}
+
 func renderSingleLine(text string, width int, style lipgloss.Style) string {
 	if width <= 0 {
 		return ""
 	}
-	if strings.ContainsAny(text, "\r\n\t") {
-		text = strings.NewReplacer("\r", " ", "\n", " ", "\t", " ").Replace(text)
-	}
-	if lipgloss.Width(text) > width {
-		if width == 1 {
-			text = "…"
-		} else {
-			var b strings.Builder
-			w := 0
-			limit := width - 1
-			for _, r := range text {
-				rw := lipgloss.Width(string(r))
-				if w+rw > limit {
-					break
-				}
-				b.WriteRune(r)
-				w += rw
-			}
-			b.WriteRune('…')
-			text = b.String()
-		}
-	}
+	text = sanitizeInline(text)
+	text = truncateInline(text, width)
 	if w := lipgloss.Width(text); w < width {
 		text += strings.Repeat(" ", width-w)
 	}
 	return style.Render(text)
+}
+
+func (m Model) footerText() string {
+	if m.searchOpen {
+		return "enter: apply  ctrl+r: toggle regex  esc: cancel  ctrl+c: quit"
+	}
+	pauseHint := "space: pause"
+	if m.paused {
+		pauseHint = "space: resume"
+	}
+	if m.filter.search.Active() {
+		return "j/k: move  /: search  esc: clear search  " + pauseHint + "  q: quit"
+	}
+	return "j/k: move  g/G: top/bottom  ctrl+u/d: ½ page  /: search  " + pauseHint + "  q: quit"
+}
+
+func (m Model) searchChipLabel() string {
+	if !m.filter.search.Active() {
+		return ""
+	}
+	q := sanitizeInline(m.filter.search.Query())
+	if m.filter.search.Regex() {
+		return "r/" + truncateInline(q, maxSearchChipWidth) + "/"
+	}
+	return "/" + truncateInline(q, maxSearchChipWidth)
+}
+
+func (m Model) visibleSourceCount() int {
+	if m.paused {
+		return pausedRowCount(m.stats, m.pausedAtSeq)
+	}
+	return m.stats.LiveEntries
 }
 
 func (m Model) stateLabel() string {
@@ -412,8 +581,11 @@ func (m Model) stateLabel() string {
 
 func (m Model) statusMetrics() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "  mode:%s  entries:%d  total:%d  traces:%d",
-		m.mode.String(), m.stats.LiveEntries, m.stats.TotalIngested, m.stats.ActiveTraces)
+	fmt.Fprintf(&b, "  mode:%s  entries:%d", m.mode.String(), m.stats.LiveEntries)
+	if m.filterActive() {
+		fmt.Fprintf(&b, "  matches:%d/%d", m.table.TotalRows(), m.visibleSourceCount())
+	}
+	fmt.Fprintf(&b, "  total:%d  traces:%d", m.stats.TotalIngested, m.stats.ActiveTraces)
 	if evicted := m.stats.EvictedByCount + m.stats.EvictedByBytes; evicted > 0 {
 		fmt.Fprintf(&b, "  evicted:%d", evicted)
 	}
@@ -429,6 +601,9 @@ func (m Model) plainStatusLine() string {
 	if m.paused && m.pausedNew > 0 {
 		fmt.Fprintf(&b, " +%d new", m.pausedNew)
 	}
+	if chip := m.searchChipLabel(); chip != "" {
+		fmt.Fprintf(&b, " %s", chip)
+	}
 	b.WriteString(m.statusMetrics())
 	return b.String()
 }
@@ -437,8 +612,10 @@ func (m Model) renderStatusBar() string {
 	ld := lipgloss.LightDark(m.isDark)
 	primary := ld(lipgloss.Color("#907AA9"), lipgloss.Color("#6B50FF"))
 	onPrimary := ld(lipgloss.Color("#161219"), lipgloss.Color("#FFFAF1"))
+	accent := ld(lipgloss.Color("#56949F"), lipgloss.Color("#68FFD6"))
 	fgBase := ld(lipgloss.Color("#464261"), lipgloss.Color("#ECEBF0"))
 	fgMoreSubtle := ld(lipgloss.Color("#797593"), lipgloss.Color("#858392"))
+	bgBase := ld(lipgloss.Color("#FAF4ED"), lipgloss.Color("#201F26"))
 	bgLeastVisible := ld(lipgloss.Color("#F2E9E1"), lipgloss.Color("#2D2C36"))
 	warning := ld(lipgloss.Color("#EA9D34"), lipgloss.Color("#F5EF34"))
 	success := ld(lipgloss.Color("#286983"), lipgloss.Color("#00FFB2"))
@@ -469,6 +646,14 @@ func (m Model) renderStatusBar() string {
 		b.WriteString(baseStyle.Render(" "))
 		b.WriteString(badgeStyle.Render(fmt.Sprintf("+%d new", m.pausedNew)))
 	}
+	if chip := m.searchChipLabel(); chip != "" {
+		chipStyle := lipgloss.NewStyle().
+			Bold(true).
+			Foreground(accent).
+			Background(bgBase)
+		b.WriteString(baseStyle.Render(" "))
+		b.WriteString(chipStyle.Render(" " + chip + " "))
+	}
 	b.WriteString(baseStyle.Render(m.statusMetrics()))
 
 	line := b.String()
@@ -481,6 +666,391 @@ func (m Model) renderStatusBar() string {
 		line += baseStyle.Render(strings.Repeat(" ", m.width-w))
 	}
 	return line
+}
+
+func (m *Model) applySearchInputStyles() {
+	ld := lipgloss.LightDark(m.isDark)
+	primary := ld(lipgloss.Color("#907AA9"), lipgloss.Color("#6B50FF"))
+	accent := ld(lipgloss.Color("#56949F"), lipgloss.Color("#68FFD6"))
+	destructive := ld(lipgloss.Color("#B4637A"), lipgloss.Color("#FF577D"))
+	fgBase := ld(lipgloss.Color("#464261"), lipgloss.Color("#ECEBF0"))
+	fgMoreSubtle := ld(lipgloss.Color("#797593"), lipgloss.Color("#858392"))
+	bgLeastVisible := ld(lipgloss.Color("#F2E9E1"), lipgloss.Color("#2D2C36"))
+
+	promptFG := primary
+	if m.searchErr != "" {
+		promptFG = destructive
+	} else if m.searchRegex {
+		promptFG = accent
+	}
+	if m.searchRegex {
+		m.searchInput.Prompt = "r/ "
+	} else {
+		m.searchInput.Prompt = "/ "
+	}
+
+	st := textinput.Styles{
+		Focused: textinput.StyleState{
+			Text:        lipgloss.NewStyle().Foreground(fgBase).Background(bgLeastVisible),
+			Placeholder: lipgloss.NewStyle().Foreground(fgMoreSubtle).Background(bgLeastVisible),
+			Suggestion:  lipgloss.NewStyle().Foreground(fgMoreSubtle).Background(bgLeastVisible),
+			Prompt:      lipgloss.NewStyle().Bold(true).Foreground(promptFG).Background(bgLeastVisible),
+		},
+		Blurred: textinput.StyleState{
+			Text:        lipgloss.NewStyle().Foreground(fgBase).Background(bgLeastVisible),
+			Placeholder: lipgloss.NewStyle().Foreground(fgMoreSubtle).Background(bgLeastVisible),
+			Suggestion:  lipgloss.NewStyle().Foreground(fgMoreSubtle).Background(bgLeastVisible),
+			Prompt:      lipgloss.NewStyle().Bold(true).Foreground(promptFG).Background(bgLeastVisible),
+		},
+		Cursor: textinput.CursorStyle{
+			Color: primary,
+			Shape: tea.CursorBar,
+			Blink: false,
+		},
+	}
+	m.searchInput.SetStyles(st)
+}
+
+func (m Model) renderSearchBar(searchY int) (string, *tea.Cursor) {
+	ld := lipgloss.LightDark(m.isDark)
+	primary := ld(lipgloss.Color("#907AA9"), lipgloss.Color("#6B50FF"))
+	onPrimary := ld(lipgloss.Color("#161219"), lipgloss.Color("#FFFAF1"))
+	fgBase := ld(lipgloss.Color("#464261"), lipgloss.Color("#ECEBF0"))
+	fgMoreSubtle := ld(lipgloss.Color("#797593"), lipgloss.Color("#858392"))
+	bgLeastVisible := ld(lipgloss.Color("#F2E9E1"), lipgloss.Color("#2D2C36"))
+	destructive := ld(lipgloss.Color("#B4637A"), lipgloss.Color("#FF577D"))
+
+	barStyle := lipgloss.NewStyle().
+		Foreground(fgBase).
+		Background(bgLeastVisible)
+	mutedBarStyle := lipgloss.NewStyle().
+		Foreground(fgMoreSubtle).
+		Background(bgLeastVisible)
+	errBarStyle := lipgloss.NewStyle().
+		Bold(true).
+		Foreground(destructive).
+		Background(bgLeastVisible)
+	modeStyle := lipgloss.NewStyle().
+		Foreground(fgMoreSubtle).
+		Background(bgLeastVisible)
+	if m.searchRegex {
+		modeStyle = lipgloss.NewStyle().
+			Bold(true).
+			Foreground(onPrimary).
+			Background(primary)
+	}
+
+	// Build right-side badge + optional inline error or match count within a
+	// bounded width budget so the input always retains usable columns.
+	modeText := "[TEXT]"
+	shortModeText := "[TX]"
+	if m.searchRegex {
+		modeText = "[REGEX]"
+		shortModeText = "[RE]"
+	}
+
+	var rightStr string
+	rightW := 0
+
+	if m.width >= 12 {
+		badge := modeText
+		if m.width < 24 {
+			badge = shortModeText
+		}
+		badgeRendered := barStyle.Render(" ") + modeStyle.Render(badge)
+		badgeW := lipgloss.Width(badgeRendered)
+
+		var detailRendered string
+		maxRight := m.width / 2
+		if m.searchErr != "" {
+			// Give errors slightly more room on wide terminals so the reason is readable.
+			if m.width >= 40 {
+				maxRight = (m.width * 3) / 5
+			}
+			avail := maxRight - badgeW
+			if avail >= 6 {
+				errTxt := truncateInline(" err: "+sanitizeInline(m.searchErr), avail)
+				detailRendered = errBarStyle.Render(errTxt)
+			}
+		} else if m.filter.search.Active() {
+			avail := maxRight - badgeW
+			if avail >= 4 {
+				var countTxt string
+				if m.filter.pending && !m.filter.hasCachedSeqs {
+					countTxt = " searching…"
+				} else {
+					countTxt = fmt.Sprintf(" %d/%d", m.table.TotalRows(), m.visibleSourceCount())
+				}
+				if lipgloss.Width(countTxt) <= avail {
+					detailRendered = mutedBarStyle.Render(countTxt)
+				}
+			}
+		}
+
+		candidate := badgeRendered + detailRendered + barStyle.Render(" ")
+		if cw := lipgloss.Width(candidate); cw < m.width-4 {
+			rightStr = candidate
+			rightW = cw
+		} else if badgeW < m.width-4 {
+			rightStr = badgeRendered
+			rightW = badgeW
+		}
+	}
+
+	leftW := m.width - rightW
+	if leftW < 0 {
+		leftW = 0
+	}
+
+	var leftStr string
+	var cursor *tea.Cursor
+
+	ti := m.searchInput
+	promptW := lipgloss.Width(ti.Prompt)
+	if leftW <= promptW+1 {
+		leftStr = renderSingleLine(ti.Prompt+sanitizeInline(ti.Value()), leftW, barStyle)
+	} else {
+		// textinput renders Prompt + (Width + 1) cells; leave 1 cell for cursor slot.
+		ti.SetWidth(leftW - promptW - 1)
+		leftStr = ti.View()
+		if gotW := lipgloss.Width(leftStr); gotW > leftW {
+			leftStr = lipgloss.NewStyle().MaxWidth(leftW).Render(leftStr)
+			gotW = lipgloss.Width(leftStr)
+			if gotW < leftW {
+				leftStr += barStyle.Render(strings.Repeat(" ", leftW-gotW))
+			}
+		} else if gotW < leftW {
+			leftStr += barStyle.Render(strings.Repeat(" ", leftW-gotW))
+		}
+		if c := ti.Cursor(); c != nil {
+			c.Y += searchY
+			if c.X >= 0 && c.X < leftW && c.Y >= 0 && c.Y < m.height {
+				cursor = c
+			}
+		}
+	}
+
+	line := leftStr + rightStr
+	if w := lipgloss.Width(line); w < m.width {
+		line += barStyle.Render(strings.Repeat(" ", m.width-w))
+	} else if w > m.width {
+		line = lipgloss.NewStyle().MaxWidth(m.width).Render(line)
+		if w2 := lipgloss.Width(line); w2 < m.width {
+			line += barStyle.Render(strings.Repeat(" ", m.width-w2))
+		}
+	}
+	return line, cursor
+}
+
+func (m *Model) captureScroll() scrollSnapshot {
+	return scrollSnapshot{
+		follow:      m.table.Follow(),
+		selectedSeq: m.table.SelectedSeq(),
+		cursor:      m.table.Cursor(),
+		offset:      m.table.Offset(),
+	}
+}
+
+func (m *Model) openSearch() tea.Cmd {
+	snap := m.captureScroll()
+	if !m.filter.search.Active() {
+		saved := snap
+		m.preFilterScroll = &saved
+	}
+	m.editCancel = &searchEditSnapshot{
+		search: m.filter.search,
+		scroll: snap,
+	}
+	m.searchOpen = true
+	m.searchRegex = m.filter.search.Regex()
+	m.searchErr = ""
+	m.searchInput.SetValue(m.filter.search.Query())
+	m.searchInput.CursorEnd()
+	cmd := m.searchInput.Focus()
+	m.applySearchInputStyles()
+	m.resizeTable()
+	m.syncFromStore()
+	return cmd
+}
+
+func (m Model) updateSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case key.Matches(msg, m.keys.ForceQuit):
+		m.quitting = true
+		m.batchPending = false
+		m.batchGen++
+		m.filter.pending = false
+		m.filter.gen++
+		return m, tea.Quit
+
+	case key.Matches(msg, m.keys.Back):
+		cmd := m.cancelSearchEdit()
+		return m, cmd
+
+	case key.Matches(msg, m.keys.Confirm):
+		if m.searchErr != "" {
+			// Keep search bar open on invalid regex so the user can fix it or press esc.
+			return m, nil
+		}
+		m.searchOpen = false
+		m.searchInput.Blur()
+		m.editCancel = nil
+		if !m.filter.search.Active() {
+			m.preFilterScroll = nil
+		}
+		m.resizeTable()
+		m.syncFromStore()
+		m.updateEmptyText()
+		return m, nil
+
+	case key.Matches(msg, m.keys.ToggleRegex):
+		m.searchRegex = !m.searchRegex
+		cmd := m.applySearchQuery(m.searchInput.Value(), m.searchRegex)
+		m.applySearchInputStyles()
+		return m, cmd
+	}
+
+	return m.updateSearchInput(msg)
+}
+
+func (m Model) updateSearchInput(msg tea.Msg) (tea.Model, tea.Cmd) {
+	prevVal := m.searchInput.Value()
+	var inputCmd tea.Cmd
+	m.searchInput, inputCmd = m.searchInput.Update(msg)
+	newVal := m.searchInput.Value()
+
+	var searchCmd tea.Cmd
+	if newVal != prevVal {
+		searchCmd = m.applySearchQuery(newVal, m.searchRegex)
+		m.applySearchInputStyles()
+	}
+
+	if inputCmd != nil && searchCmd != nil {
+		return m, tea.Batch(inputCmd, searchCmd)
+	}
+	if searchCmd != nil {
+		return m, searchCmd
+	}
+	return m, inputCmd
+}
+
+func (m *Model) applySearchQuery(query string, isRegex bool) tea.Cmd {
+	compiled, err := filter.CompileSearch(query, isRegex)
+	if err != nil {
+		// Invalid input shows an error and keeps the last valid filter active.
+		m.searchErr = ingest.StripControl(err.Error())
+		return nil
+	}
+	m.searchErr = ""
+	if compiled.Equal(m.filter.search) {
+		return nil
+	}
+	m.filter.search = compiled
+	if !m.filterActive() {
+		m.resetFilterCache()
+		m.syncFromStore()
+		m.updateEmptyText()
+		return nil
+	}
+	return m.startFilterScan()
+}
+
+func (m *Model) cancelSearchEdit() tea.Cmd {
+	m.searchOpen = false
+	m.searchInput.Blur()
+	m.searchErr = ""
+
+	saved := m.editCancel
+	m.editCancel = nil
+	if saved == nil {
+		m.resizeTable()
+		m.syncFromStore()
+		return nil
+	}
+
+	m.searchRegex = saved.search.Regex()
+	m.searchInput.SetValue(saved.search.Query())
+	m.applySearchInputStyles()
+	m.resizeTable()
+
+	if saved.search.Equal(m.filter.search) {
+		m.table.RestorePosition(saved.scroll.follow, saved.scroll.selectedSeq, saved.scroll.cursor, saved.scroll.offset)
+		if !m.filter.search.Active() {
+			m.preFilterScroll = nil
+		}
+		m.syncFromStore()
+		m.updateEmptyText()
+		return nil
+	}
+
+	m.filter.search = saved.search
+	m.table.RestorePosition(saved.scroll.follow, saved.scroll.selectedSeq, saved.scroll.cursor, saved.scroll.offset)
+	if !m.filterActive() {
+		m.resetFilterCache()
+		m.preFilterScroll = nil
+		m.syncFromStore()
+		m.updateEmptyText()
+		return nil
+	}
+	return m.startFilterScan()
+}
+
+func (m *Model) clearSearchAndRestore() {
+	m.searchErr = ""
+	m.searchRegex = false
+	m.searchInput.SetValue("")
+	m.filter.search = filter.Search{}
+	m.applySearchInputStyles()
+
+	if !m.filterActive() {
+		m.resetFilterCache()
+	}
+	if m.preFilterScroll != nil {
+		s := *m.preFilterScroll
+		m.table.RestorePosition(s.follow, s.selectedSeq, s.cursor, s.offset)
+		m.preFilterScroll = nil
+	}
+	m.syncFromStore()
+	m.updateEmptyText()
+}
+
+// filterActive reports whether any filter in the single filtered-sequence seam
+// is active. Future level toggles (M2.6) and expressions (M5.2) compose here.
+func (m Model) filterActive() bool {
+	return m.filter.search.Active()
+}
+
+// activeFilterMatcher returns the composed predicate for the single
+// filtered-sequence seam.
+func (m Model) activeFilterMatcher() filter.Matcher {
+	return m.filter.search
+}
+
+func (m *Model) resetFilterCache() {
+	m.filter.gen++
+	m.filter.pending = false
+	m.filter.hasCachedSeqs = false
+	m.filter.seqs = nil
+	m.filter.upToSeq = 0
+}
+
+func (m *Model) startFilterScan() tea.Cmd {
+	m.filter.gen++
+	if m.store == nil {
+		m.filter.pending = false
+		m.filter.hasCachedSeqs = true
+		m.filter.seqs = nil
+		m.filter.upToSeq = 0
+		m.updateEmptyText()
+		return nil
+	}
+	m.filter.pending = true
+	upperSeq := uint64(0)
+	if m.paused {
+		upperSeq = m.pausedAtSeq
+	}
+	m.updateEmptyText()
+	return filterStoreCmd(m.ctx, m.store, m.activeFilterMatcher(), upperSeq, m.filter.gen)
 }
 
 func (m *Model) handleNavKey(msg tea.KeyPressMsg) bool {
@@ -509,7 +1079,7 @@ func (m *Model) handleNavKey(msg tea.KeyPressMsg) bool {
 func (m Model) currentLayout() screenLayout {
 	hasSources := m.mode == ModeFiles && len(m.sources) > 0
 	hasErr := m.ingestErr != ""
-	return computeLayout(m.width, m.height, hasSources, hasErr)
+	return computeLayout(m.width, m.height, m.searchOpen, hasSources, hasErr)
 }
 
 func (m *Model) resizeTable() {
@@ -531,7 +1101,12 @@ func (m *Model) togglePause() {
 		return
 	}
 
-	frozenCount := pausedRowCount(m.stats, m.pausedAtSeq)
+	var frozenCount int
+	if m.filterActive() {
+		frozenCount = len(filterSeqBounds(m.filter.seqs, m.stats.OldestSeq, m.pausedAtSeq))
+	} else {
+		frozenCount = pausedRowCount(m.stats, m.pausedAtSeq)
+	}
 	atFrozenBottom := frozenCount > 0 && m.table.Cursor() == frozenCount-1
 	resumeFollow := m.pausedBeforeFollow || atFrozenBottom
 
@@ -556,11 +1131,23 @@ func (m *Model) updateEmptyText() {
 			m.table.SetEmptyText("Pre-pause entries evicted from buffer. Press space to resume.")
 			return
 		}
+		if m.filterActive() {
+			m.table.SetEmptyText(fmt.Sprintf("No paused entries match %s.", m.searchChipLabel()))
+			return
+		}
 		if m.pausedNew > 0 {
 			m.table.SetEmptyText(fmt.Sprintf("Paused (+%d new). Press space to resume.", m.pausedNew))
 			return
 		}
 		m.table.SetEmptyText("Paused. Press space to resume.")
+		return
+	}
+	if m.filterActive() {
+		if m.filter.pending && !m.filter.hasCachedSeqs {
+			m.table.SetEmptyText("Searching...")
+			return
+		}
+		m.table.SetEmptyText(fmt.Sprintf("No entries match %s.", m.searchChipLabel()))
 		return
 	}
 	if m.eof {
@@ -594,6 +1181,13 @@ func (m *Model) syncFromStore() bool {
 	if m.store == nil {
 		return false
 	}
+	if m.filterActive() {
+		return m.syncFilteredStore()
+	}
+	return m.syncUnfilteredStore()
+}
+
+func (m *Model) syncUnfilteredStore() bool {
 	prev := m.stats
 	var fetchStart, windowStart, totalRows int
 	st, fetched := m.store.SnapshotWindow(func(s store.Stats) (int, int) {
@@ -606,6 +1200,92 @@ func (m *Model) syncFromStore() bool {
 		return fetchStart, end
 	})
 	m.stats = st
+	m.updatePausedCounter(st)
+	m.table.ApplySnapshot(totalRows, st.OldestSeq, fetchStart, windowStart, fetched)
+	return st != prev
+}
+
+func (m *Model) syncFilteredStore() bool {
+	prev := m.stats
+
+	// While an async full-buffer scan for a new query is in flight, avoid
+	// mixing incremental matches from the new predicate into the previous
+	// query's sequence slice. Still refresh stats, pausedNew, and prune any
+	// evicted prefix from the currently displayed filtered rows.
+	if m.filter.pending {
+		if !m.filter.hasCachedSeqs {
+			st := m.store.Stats()
+			m.stats = st
+			m.updatePausedCounter(st)
+			return st != prev
+		}
+		return m.snapshotFilteredViewport(prev)
+	}
+
+	if !m.paused {
+		m.catchUpFilteredSeqs()
+	}
+	return m.snapshotFilteredViewport(prev)
+}
+
+func (m *Model) catchUpFilteredSeqs() {
+	st := m.store.Stats()
+	m.filter.seqs = pruneEvictedSeqs(m.filter.seqs, st.OldestSeq)
+	if st.LiveEntries == 0 || st.NewestSeq <= m.filter.upToSeq {
+		return
+	}
+
+	matcher := m.activeFilterMatcher()
+	afterSeq := m.filter.upToSeq
+	targetSeq := st.NewestSeq
+	for afterSeq < targetSeq {
+		chunk, _ := m.store.Since(afterSeq, filterScanChunkSize)
+		if len(chunk) == 0 {
+			break
+		}
+		for i := range chunk {
+			e := chunk[i]
+			if e.Seq > targetSeq {
+				m.filter.upToSeq = targetSeq
+				return
+			}
+			if matcher.MatchEntry(e.Entry) {
+				m.filter.seqs = append(m.filter.seqs, e.Seq)
+			}
+			afterSeq = e.Seq
+		}
+	}
+	if afterSeq > m.filter.upToSeq {
+		m.filter.upToSeq = afterSeq
+	}
+}
+
+func (m *Model) snapshotFilteredViewport(prev store.Stats) bool {
+	var fetchStart, windowStart, totalRows, anchorIdx int
+	st, fetched := m.store.SnapshotSeqs(func(s store.Stats) []uint64 {
+		var upper uint64
+		if m.paused {
+			upper = m.pausedAtSeq
+		}
+		liveSeqs := filterSeqBounds(m.filter.seqs, s.OldestSeq, upper)
+		totalRows = len(liveSeqs)
+		anchorIdx = resolveFilteredAnchor(m.table, liveSeqs)
+		var end int
+		fetchStart, windowStart, end = m.table.FetchFilteredBounds(totalRows, anchorIdx)
+		if fetchStart >= end {
+			return nil
+		}
+		return liveSeqs[fetchStart:end]
+	})
+	m.stats = st
+	m.filter.seqs = pruneEvictedSeqs(m.filter.seqs, st.OldestSeq)
+	m.updatePausedCounter(st)
+	m.table.ApplyFilteredSnapshot(totalRows, anchorIdx, fetchStart, windowStart, fetched)
+	m.updateEmptyText()
+	return st != prev
+}
+
+func (m *Model) updatePausedCounter(st store.Stats) {
 	if m.paused {
 		// +N counts all entries ingested since pausing, including ones later
 		// evicted by the ring buffer's count or byte caps.
@@ -618,8 +1298,84 @@ func (m *Model) syncFromStore() bool {
 	} else {
 		m.pausedNew = 0
 	}
-	m.table.ApplySnapshot(totalRows, st.OldestSeq, fetchStart, windowStart, fetched)
-	return st != prev
+}
+
+func filterSeqBounds(seqs []uint64, oldestSeq, pausedUpper uint64) []uint64 {
+	if len(seqs) == 0 || oldestSeq == 0 {
+		return nil
+	}
+	start := sort.Search(len(seqs), func(i int) bool {
+		return seqs[i] >= oldestSeq
+	})
+	if start >= len(seqs) {
+		return nil
+	}
+	sub := seqs[start:]
+	if pausedUpper > 0 {
+		end := sort.Search(len(sub), func(i int) bool {
+			return sub[i] > pausedUpper
+		})
+		sub = sub[:end]
+	}
+	return sub
+}
+
+func truncateSeqsAbove(seqs []uint64, maxSeq uint64) []uint64 {
+	if len(seqs) == 0 {
+		return nil
+	}
+	if maxSeq == 0 {
+		return nil
+	}
+	end := sort.Search(len(seqs), func(i int) bool {
+		return seqs[i] > maxSeq
+	})
+	if end == 0 {
+		return nil
+	}
+	return seqs[:end]
+}
+
+func pruneEvictedSeqs(seqs []uint64, oldestSeq uint64) []uint64 {
+	if len(seqs) == 0 {
+		return seqs
+	}
+	if oldestSeq == 0 {
+		return seqs[:0]
+	}
+	start := sort.Search(len(seqs), func(i int) bool {
+		return seqs[i] >= oldestSeq
+	})
+	if start == 0 {
+		return seqs
+	}
+	if start >= len(seqs) {
+		return seqs[:0]
+	}
+	// Compact backing array periodically so evicted prefixes never leak memory.
+	if start > 1024 && start*2 >= cap(seqs) {
+		compacted := make([]uint64, len(seqs)-start)
+		copy(compacted, seqs[start:])
+		return compacted
+	}
+	return seqs[start:]
+}
+
+func resolveFilteredAnchor(tbl table.Model, liveSeqs []uint64) int {
+	if tbl.Follow() || len(liveSeqs) == 0 {
+		return -1
+	}
+	selSeq := tbl.SelectedSeq()
+	if selSeq == 0 {
+		return -1
+	}
+	idx := sort.Search(len(liveSeqs), func(i int) bool {
+		return liveSeqs[i] >= selSeq
+	})
+	if idx >= len(liveSeqs) {
+		return len(liveSeqs) - 1
+	}
+	return idx
 }
 
 // Stats returns the model's cached store statistics snapshot.
@@ -643,6 +1399,38 @@ func (m Model) Paused() bool { return m.paused }
 // Returns 0 when not paused.
 func (m Model) PausedNew() uint64 { return m.pausedNew }
 
+// SearchOpen reports whether the incremental search input bar is open.
+func (m Model) SearchOpen() bool { return m.searchOpen }
+
+// SearchQuery returns the current search input text when the search bar is
+// open, or the active compiled search query otherwise.
+func (m Model) SearchQuery() string {
+	if m.searchOpen {
+		return m.searchInput.Value()
+	}
+	return m.filter.search.Query()
+}
+
+// SearchRegex reports whether regex search mode is currently toggled on.
+func (m Model) SearchRegex() bool {
+	if m.searchOpen {
+		return m.searchRegex
+	}
+	return m.filter.search.Regex()
+}
+
+// SearchErr returns the sanitized regex compile error string, if any.
+func (m Model) SearchErr() string { return m.searchErr }
+
+// ActiveSearch returns the currently active compiled search matcher.
+func (m Model) ActiveSearch() filter.Search { return m.filter.search }
+
+// FilterPending reports whether an async full-buffer filter scan is in flight.
+func (m Model) FilterPending() bool { return m.filter.pending }
+
+// FilterGen returns the current async filter generation counter.
+func (m Model) FilterGen() uint64 { return m.filter.gen }
+
 // EOF reports whether the input stream has reached EOF or terminated.
 func (m Model) EOF() bool { return m.eof }
 
@@ -660,6 +1448,66 @@ func (m Model) Height() int { return m.height }
 
 // Quitting reports whether the model has initiated a quit.
 func (m Model) Quitting() bool { return m.quitting }
+
+func filterStoreCmd(
+	ctx context.Context,
+	st *store.Store,
+	matcher filter.Matcher,
+	upperSeq uint64,
+	gen uint64,
+) tea.Cmd {
+	return func() tea.Msg {
+		if ctx.Err() != nil {
+			return nil
+		}
+		initial := st.Stats()
+		scanEnd := initial.NewestSeq
+		if upperSeq > 0 && upperSeq < scanEnd {
+			scanEnd = upperSeq
+		}
+		if scanEnd == 0 || initial.LiveEntries == 0 || initial.OldestSeq > scanEnd {
+			return FilterResultMsg{Gen: gen, UpToSeq: scanEnd}
+		}
+
+		var seqs []uint64
+		afterSeq := uint64(0)
+		lastSeq := uint64(0)
+		for {
+			if ctx.Err() != nil {
+				return nil
+			}
+			chunk, _ := st.Since(afterSeq, filterScanChunkSize)
+			if len(chunk) == 0 {
+				break
+			}
+			done := false
+			for i := range chunk {
+				e := chunk[i]
+				if e.Seq > scanEnd {
+					done = true
+					break
+				}
+				if matcher.MatchEntry(e.Entry) {
+					seqs = append(seqs, e.Seq)
+				}
+				lastSeq = e.Seq
+			}
+			if done || lastSeq >= scanEnd {
+				break
+			}
+			afterSeq = lastSeq
+		}
+		upTo := scanEnd
+		if lastSeq > upTo {
+			upTo = lastSeq
+		}
+		return FilterResultMsg{
+			Gen:     gen,
+			Seqs:    seqs,
+			UpToSeq: upTo,
+		}
+	}
+}
 
 func waitStoreUpdateCmd(ctx context.Context, notify <-chan struct{}) tea.Cmd {
 	return func() tea.Msg {

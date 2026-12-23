@@ -13,6 +13,11 @@ type KeyMap struct {
 	GotoTop      key.Binding
 	GotoBottom   key.Binding
 	Pause        key.Binding
+	Search       key.Binding
+	ToggleRegex  key.Binding
+	Confirm      key.Binding
+	Back         key.Binding
+	ForceQuit    key.Binding
 	Quit         key.Binding
 }
 
@@ -51,11 +56,29 @@ func DefaultKeyMap() KeyMap {
 			key.WithKeys("G", "end"),
 			key.WithHelp("G/end", "bottom"),
 		),
-		// Note (M2.5): when search/text-input mode is active, input widgets
-		// must capture key presses (including space) before Pause runs.
 		Pause: key.NewBinding(
 			key.WithKeys("space"),
 			key.WithHelp("space", "pause/resume"),
+		),
+		Search: key.NewBinding(
+			key.WithKeys("/"),
+			key.WithHelp("/", "search"),
+		),
+		ToggleRegex: key.NewBinding(
+			key.WithKeys("ctrl+r"),
+			key.WithHelp("ctrl+r", "toggle regex"),
+		),
+		Confirm: key.NewBinding(
+			key.WithKeys("enter"),
+			key.WithHelp("enter", "apply"),
+		),
+		Back: key.NewBinding(
+			key.WithKeys("esc"),
+			key.WithHelp("esc", "back/clear"),
+		),
+		ForceQuit: key.NewBinding(
+			key.WithKeys("ctrl+c"),
+			key.WithHelp("ctrl+c", "quit"),
 		),
 		Quit: key.NewBinding(
 			key.WithKeys("q", "ctrl+c"),
