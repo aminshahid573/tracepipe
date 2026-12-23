@@ -1,6 +1,10 @@
 package ui
 
-import "charm.land/bubbles/v2/key"
+import (
+	"charm.land/bubbles/v2/key"
+
+	"github.com/aminshahid573/tracepipe/internal/ui/overlays"
+)
 
 // KeyMap holds root-level key bindings for the TracePipe TUI.
 type KeyMap struct {
@@ -12,6 +16,8 @@ type KeyMap struct {
 	PageDown     key.Binding
 	GotoTop      key.Binding
 	GotoBottom   key.Binding
+	MouseScroll  key.Binding
+	MouseSelect  key.Binding
 	Pause        key.Binding
 	Search       key.Binding
 	ToggleRegex  key.Binding
@@ -22,6 +28,7 @@ type KeyMap struct {
 	ErrorsOnly   key.Binding
 	Confirm      key.Binding
 	Back         key.Binding
+	Help         key.Binding
 	ForceQuit    key.Binding
 	Quit         key.Binding
 }
@@ -61,6 +68,14 @@ func DefaultKeyMap() KeyMap {
 			key.WithKeys("G", "end"),
 			key.WithHelp("G/end", "bottom"),
 		),
+		MouseScroll: key.NewBinding(
+			key.WithKeys("wheel"),
+			key.WithHelp("wheel", "scroll"),
+		),
+		MouseSelect: key.NewBinding(
+			key.WithKeys("click"),
+			key.WithHelp("click", "select row"),
+		),
 		Pause: key.NewBinding(
 			key.WithKeys("space"),
 			key.WithHelp("space", "pause/resume"),
@@ -95,11 +110,15 @@ func DefaultKeyMap() KeyMap {
 		),
 		Confirm: key.NewBinding(
 			key.WithKeys("enter"),
-			key.WithHelp("enter", "apply"),
+			key.WithHelp("enter", "apply search"),
 		),
 		Back: key.NewBinding(
 			key.WithKeys("esc"),
 			key.WithHelp("esc", "back/clear"),
+		),
+		Help: key.NewBinding(
+			key.WithKeys("?"),
+			key.WithHelp("?", "help"),
 		),
 		ForceQuit: key.NewBinding(
 			key.WithKeys("ctrl+c"),
@@ -109,5 +128,67 @@ func DefaultKeyMap() KeyMap {
 			key.WithKeys("q", "ctrl+c"),
 			key.WithHelp("q/ctrl+c", "quit"),
 		),
+	}
+}
+
+// HelpSections builds the help overlay sections directly from KeyMap bindings
+// so help documentation stays in sync with active key bindings.
+func (k KeyMap) HelpSections() []overlays.HelpSection {
+	collect := func(bindings ...key.Binding) []overlays.HelpItem {
+		items := make([]overlays.HelpItem, 0, len(bindings))
+		for _, b := range bindings {
+			if !b.Enabled() {
+				continue
+			}
+			h := b.Help()
+			if h.Key == "" && h.Desc == "" {
+				continue
+			}
+			items = append(items, overlays.HelpItem{
+				Key:  h.Key,
+				Desc: h.Desc,
+			})
+		}
+		return items
+	}
+
+	return []overlays.HelpSection{
+		{
+			Title: "Navigation",
+			Items: collect(
+				k.Down,
+				k.Up,
+				k.HalfPageDown,
+				k.HalfPageUp,
+				k.PageDown,
+				k.PageUp,
+				k.GotoTop,
+				k.GotoBottom,
+				k.MouseScroll,
+				k.MouseSelect,
+			),
+		},
+		{
+			Title: "Stream & Filters",
+			Items: collect(
+				k.Pause,
+				k.Search,
+				k.Confirm,
+				k.ToggleRegex,
+				k.ToggleDebug,
+				k.ToggleInfo,
+				k.ToggleWarn,
+				k.ToggleError,
+				k.ErrorsOnly,
+				k.Back,
+			),
+		},
+		{
+			Title: "General",
+			Items: collect(
+				k.Help,
+				k.Quit,
+			),
+		},
 	}
 }

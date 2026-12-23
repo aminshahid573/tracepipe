@@ -17,6 +17,7 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/table"
+	"github.com/aminshahid573/tracepipe/internal/ui/overlays"
 )
 
 // DefaultBatchInterval is the default UI batching interval for live store updates.
@@ -169,6 +170,8 @@ type Model struct {
 	hasPreErrorsLevels bool
 	preFilterScroll    *scrollSnapshot
 	editCancel         *searchEditSnapshot
+	helpOpen           bool
+	help               overlays.Help
 	quitting           bool
 }
 
@@ -198,17 +201,19 @@ func NewModel(cfg Config) Model {
 	ti.CharLimit = maxSearchCharLimit
 	ti.SetVirtualCursor(false)
 
+	keys := DefaultKeyMap()
 	m := Model{
 		ctx:           ctx,
 		store:         cfg.Store,
 		mode:          cfg.Mode,
 		sources:       sources,
 		doneCh:        cfg.IngestDone,
-		keys:          DefaultKeyMap(),
+		keys:          keys,
 		isDark:        true,
 		table:         table.New(true),
 		batchInterval: batchInterval,
 		searchInput:   ti,
+		help:          overlays.NewHelp(true, keys.HelpSections()),
 	}
 	m.applySearchInputStyles()
 	m.syncFromStore()
@@ -235,6 +240,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.quitting {
 			return m, nil
 		}
+		if m.helpOpen {
+			return m.updateHelpKey(msg)
+		}
 		if m.searchOpen {
 			return m.updateSearchKey(msg)
 		}
@@ -245,6 +253,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.filter.pending = false
 			m.filter.gen++
 			return m, tea.Quit
+		}
+		if key.Matches(msg, m.keys.Help) {
+			m.helpOpen = true
+			m.help.SetSize(m.width, m.height)
+			m.help.ResetScroll()
+			return m, nil
 		}
 		if key.Matches(msg, m.keys.Search) {
 			cmd := m.openSearch()
@@ -268,13 +282,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.PasteMsg:
-		if m.quitting || !m.searchOpen {
+		if m.quitting || m.helpOpen || !m.searchOpen {
 			return m, nil
 		}
 		return m.updateSearchInput(msg)
 
 	case tea.MouseWheelMsg:
 		if m.quitting {
+			return m, nil
+		}
+		if m.helpOpen {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				m.help.ScrollUp(overlays.DefaultWheelLines)
+			case tea.MouseWheelDown:
+				m.help.ScrollDown(overlays.DefaultWheelLines)
+			}
 			return m, nil
 		}
 		switch msg.Button {
@@ -289,7 +312,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseClickMsg:
-		if m.quitting || msg.Button != tea.MouseLeft {
+		if m.quitting || m.helpOpen || msg.Button != tea.MouseLeft {
 			return m, nil
 		}
 		lay := m.currentLayout()
@@ -307,12 +330,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.width = msg.Width
 		m.height = msg.Height
+		m.help.SetSize(m.width, m.height)
 		m.resizeTable()
 		m.syncFromStore()
 
 	case tea.BackgroundColorMsg:
 		m.isDark = msg.IsDark()
 		m.table.SetDark(m.isDark)
+		m.help.SetDark(m.isDark)
 		m.applySearchInputStyles()
 
 	case FilterResultMsg:
@@ -397,6 +422,10 @@ func (m Model) View() tea.View {
 
 	// Compact fallback before the initial WindowSizeMsg arrives.
 	if m.width <= 0 || m.height <= 0 {
+		if m.helpOpen {
+			v.SetContent(m.help.PlainText())
+			return v
+		}
 		var b strings.Builder
 		b.WriteString(m.plainStatusLine())
 		b.WriteByte('\n')
@@ -438,9 +467,9 @@ func (m Model) View() tea.View {
 		if m.searchOpen {
 			b.WriteString("\nenter: apply  ctrl+r: toggle regex  esc: cancel  ctrl+c: quit")
 		} else if m.paused {
-			b.WriteString("\n/: search  1-4/e: levels  space: resume  q / ctrl+c: quit")
+			b.WriteString("\n/: search  1-4/e: levels  space: resume  ?: help  q / ctrl+c: quit")
 		} else {
-			b.WriteString("\n/: search  1-4/e: levels  space: pause  q / ctrl+c: quit")
+			b.WriteString("\n/: search  1-4/e: levels  space: pause  ?: help  q / ctrl+c: quit")
 		}
 		v.SetContent(b.String())
 		return v
@@ -470,7 +499,7 @@ func (m Model) View() tea.View {
 		bar, cursor := m.renderSearchBar(lay.searchY)
 		sections = append(sections, bar)
 		lineCount++
-		if cursor != nil {
+		if cursor != nil && !m.helpOpen {
 			v.Cursor = cursor
 		}
 	}
@@ -487,7 +516,7 @@ func (m Model) View() tea.View {
 		lineCount += lay.tableHeight
 	}
 	if lay.showFooter {
-		sections = append(sections, renderSingleLine(m.footerText(), m.width, mutedStyle))
+		sections = append(sections, m.renderFooter(m.width))
 		lineCount++
 	}
 	for lineCount < m.height {
@@ -495,7 +524,20 @@ func (m Model) View() tea.View {
 		lineCount++
 	}
 
-	v.SetContent(strings.Join(sections, "\n"))
+	baseContent := strings.Join(sections, "\n")
+	if m.helpOpen {
+		v.Cursor = nil
+		if helpBox, hx, hy := m.help.Render(); helpBox != "" {
+			comp := lipgloss.NewCompositor(
+				lipgloss.NewLayer(baseContent).X(0).Y(0).Z(0),
+				lipgloss.NewLayer(helpBox).X(hx).Y(hy).Z(1),
+			)
+			v.SetContent(comp.Render())
+			return v
+		}
+	}
+
+	v.SetContent(baseContent)
 	return v
 }
 
@@ -517,19 +559,8 @@ func truncateInline(s string, maxW int) string {
 	if maxW == 1 {
 		return "…"
 	}
-	var b strings.Builder
-	w := 0
-	limit := maxW - 1
-	for _, r := range s {
-		rw := lipgloss.Width(string(r))
-		if w+rw > limit {
-			break
-		}
-		b.WriteRune(r)
-		w += rw
-	}
-	b.WriteRune('…')
-	return b.String()
+	prefix := lipgloss.NewStyle().MaxWidth(maxW - 1).TabWidth(1).Render(s)
+	return prefix + "…"
 }
 
 func renderSingleLine(text string, width int, style lipgloss.Style) string {
@@ -544,24 +575,121 @@ func renderSingleLine(text string, width int, style lipgloss.Style) string {
 	return style.Render(text)
 }
 
-func (m Model) footerText() string {
-	if m.searchOpen {
-		return "enter: apply  ctrl+r: toggle regex  esc: cancel  ctrl+c: quit"
-	}
-	pauseHint := "space: pause"
-	if m.paused {
-		pauseHint = "space: resume"
-	}
-	if m.filterActive() {
-		clearHint := "esc: clear filters"
-		if !m.filter.levels.Active() {
-			clearHint = "esc: clear search"
-		} else if !m.filter.search.Active() {
-			clearHint = "esc: clear levels"
+type footerHint struct {
+	key  string
+	desc string
+}
+
+func (m Model) footerHints() []footerHint {
+	if m.helpOpen {
+		return []footerHint{
+			{key: "j/k", desc: "scroll"},
+			{key: "g/G", desc: "top/bottom"},
+			{key: "?/esc", desc: "close"},
+			{key: "q", desc: "quit"},
 		}
-		return "j/k: move  /: search  1-4/e: levels  " + clearHint + "  " + pauseHint + "  q: quit"
 	}
-	return "j/k: move  g/G: top/bottom  ctrl+u/d: ½ page  /: search  1-4/e: levels  " + pauseHint + "  q: quit"
+	if m.searchOpen {
+		return []footerHint{
+			{key: m.keys.Confirm.Help().Key, desc: "apply"},
+			{key: m.keys.ToggleRegex.Help().Key, desc: m.keys.ToggleRegex.Help().Desc},
+			{key: m.keys.Back.Help().Key, desc: "cancel"},
+			{key: m.keys.ForceQuit.Help().Key, desc: m.keys.ForceQuit.Help().Desc},
+		}
+	}
+
+	pauseDesc := "pause"
+	if m.paused {
+		pauseDesc = "resume"
+	}
+
+	if m.filterActive() {
+		clearDesc := "clear filters"
+		if !m.filter.levels.Active() {
+			clearDesc = "clear search"
+		} else if !m.filter.search.Active() {
+			clearDesc = "clear levels"
+		}
+		return []footerHint{
+			{key: m.keys.Back.Help().Key, desc: clearDesc},
+			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
+			{key: m.keys.Search.Help().Key, desc: m.keys.Search.Help().Desc},
+			{key: "1-4/e", desc: "levels"},
+			{key: "j/k", desc: "move"},
+			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
+			{key: "q", desc: "quit"},
+		}
+	}
+
+	if m.paused {
+		return []footerHint{
+			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
+			{key: "j/k", desc: "move"},
+			{key: m.keys.Search.Help().Key, desc: m.keys.Search.Help().Desc},
+			{key: "1-4/e", desc: "levels"},
+			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
+			{key: "q", desc: "quit"},
+		}
+	}
+
+	return []footerHint{
+		{key: "j/k", desc: "move"},
+		{key: m.keys.Search.Help().Key, desc: m.keys.Search.Help().Desc},
+		{key: "1-4/e", desc: "levels"},
+		{key: m.keys.Pause.Help().Key, desc: pauseDesc},
+		{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
+		{key: "q", desc: "quit"},
+		{key: "g/G", desc: "top/bottom"},
+		{key: "ctrl+u/d", desc: "½ page"},
+	}
+}
+
+func (m Model) renderFooter(width int) string {
+	if width <= 0 {
+		return ""
+	}
+	ld := lipgloss.LightDark(m.isDark)
+	bgBase := ld(lipgloss.Color("#FAF4ED"), lipgloss.Color("#201F26"))
+	fgSubtle := ld(lipgloss.Color("#575279"), lipgloss.Color("#BFBCC8"))
+	fgMoreSubtle := ld(lipgloss.Color("#797593"), lipgloss.Color("#858392"))
+
+	keyStyle := lipgloss.NewStyle().
+		Bold(true).
+		Foreground(fgSubtle).
+		Background(bgBase)
+	descStyle := lipgloss.NewStyle().
+		Foreground(fgMoreSubtle).
+		Background(bgBase)
+
+	sep := descStyle.Render("  ")
+	const sepW = 2
+
+	var b strings.Builder
+	usedW := 0
+	count := 0
+	for _, h := range m.footerHints() {
+		itemW := lipgloss.Width(h.key) + 2 + lipgloss.Width(h.desc) // "<key>: <desc>"
+		needed := itemW
+		if count > 0 {
+			needed += sepW
+		}
+		if usedW+needed > width {
+			continue
+		}
+		if count > 0 {
+			b.WriteString(sep)
+			usedW += sepW
+		}
+		b.WriteString(keyStyle.Render(h.key))
+		b.WriteString(descStyle.Render(": " + h.desc))
+		usedW += itemW
+		count++
+	}
+
+	if usedW < width {
+		b.WriteString(descStyle.Render(strings.Repeat(" ", width-usedW)))
+	}
+	return b.String()
 }
 
 func (m Model) levelChipLabel() string {
@@ -569,14 +697,18 @@ func (m Model) levelChipLabel() string {
 }
 
 func (m Model) searchChipLabel() string {
+	return m.searchChipLabelCapped(maxSearchChipWidth)
+}
+
+func (m Model) searchChipLabelCapped(maxQueryW int) string {
 	if !m.filter.search.Active() {
 		return ""
 	}
 	q := sanitizeInline(m.filter.search.Query())
 	if m.filter.search.Regex() {
-		return "r/" + truncateInline(q, maxSearchChipWidth) + "/"
+		return "r/" + truncateInline(q, maxQueryW) + "/"
 	}
-	return "/" + truncateInline(q, maxSearchChipWidth)
+	return "/" + truncateInline(q, maxQueryW)
 }
 
 func (m Model) activeFilterSummary() string {
@@ -728,6 +860,9 @@ func (m Model) renderLevelChip() string {
 }
 
 func (m Model) renderStatusBar() string {
+	if m.width <= 0 {
+		return ""
+	}
 	ld := lipgloss.LightDark(m.isDark)
 	primary := ld(lipgloss.Color("#907AA9"), lipgloss.Color("#6B50FF"))
 	onPrimary := ld(lipgloss.Color("#161219"), lipgloss.Color("#FFFAF1"))
@@ -737,11 +872,20 @@ func (m Model) renderStatusBar() string {
 	bgBase := ld(lipgloss.Color("#FAF4ED"), lipgloss.Color("#201F26"))
 	bgLeastVisible := ld(lipgloss.Color("#F2E9E1"), lipgloss.Color("#2D2C36"))
 	warning := ld(lipgloss.Color("#EA9D34"), lipgloss.Color("#F5EF34"))
+	destructive := ld(lipgloss.Color("#B4637A"), lipgloss.Color("#FF577D"))
 	success := ld(lipgloss.Color("#286983"), lipgloss.Color("#00FFB2"))
 
 	baseStyle := lipgloss.NewStyle().
 		Bold(true).
 		Foreground(fgBase).
+		Background(bgLeastVisible)
+	evictedStyle := lipgloss.NewStyle().
+		Bold(true).
+		Foreground(warning).
+		Background(bgLeastVisible)
+	droppedStyle := lipgloss.NewStyle().
+		Bold(true).
+		Foreground(destructive).
 		Background(bgLeastVisible)
 
 	var stateStyle lipgloss.Style
@@ -755,7 +899,8 @@ func (m Model) renderStatusBar() string {
 	}
 
 	var b strings.Builder
-	compactPrefix := m.width < 24 && (m.filter.levels.Active() || m.filter.search.Active() || (m.paused && m.pausedNew > 0))
+	hasChipsOrBadge := m.filter.levels.Active() || m.filter.search.Active() || (m.paused && m.pausedNew > 0)
+	compactPrefix := m.width < 20 || (m.width < 32 && hasChipsOrBadge)
 	if !compactPrefix {
 		b.WriteString(baseStyle.Render("tracepipe "))
 	}
@@ -772,20 +917,74 @@ func (m Model) renderStatusBar() string {
 		b.WriteString(baseStyle.Render(" "))
 		b.WriteString(lvlChip)
 	}
-	if chip := m.searchChipLabel(); chip != "" {
-		chipStyle := lipgloss.NewStyle().
-			Bold(true).
-			Foreground(accent).
-			Background(bgBase)
-		b.WriteString(baseStyle.Render(" "))
-		b.WriteString(chipStyle.Render(" " + chip + " "))
+	if m.filter.search.Active() {
+		chipCap := maxSearchChipWidth
+		if m.width < 40 {
+			chipCap = 10
+		} else if m.width < 60 {
+			chipCap = 16
+		}
+		if chip := m.searchChipLabelCapped(chipCap); chip != "" {
+			chipStyle := lipgloss.NewStyle().
+				Bold(true).
+				Foreground(accent).
+				Background(bgBase)
+			b.WriteString(baseStyle.Render(" "))
+			b.WriteString(chipStyle.Render(" " + chip + " "))
+		}
 	}
-	b.WriteString(baseStyle.Render(m.statusMetrics()))
+
+	// Append metrics as whole tokens in priority order so narrow terminals
+	// drop low-priority metrics cleanly instead of clipping tokens mid-word.
+	type statusMetric struct {
+		text  string
+		style lipgloss.Style
+	}
+	metrics := make([]statusMetric, 0, 7)
+	if m.filterActive() {
+		metrics = append(metrics, statusMetric{
+			text:  fmt.Sprintf("matches:%d/%d", m.table.TotalRows(), m.visibleSourceCount()),
+			style: baseStyle,
+		})
+	}
+	metrics = append(metrics, statusMetric{
+		text:  fmt.Sprintf("entries:%d", m.stats.LiveEntries),
+		style: baseStyle,
+	})
+	if m.stats.Dropped > 0 {
+		metrics = append(metrics, statusMetric{
+			text:  fmt.Sprintf("dropped:%d", m.stats.Dropped),
+			style: droppedStyle,
+		})
+	}
+	if evicted := m.stats.EvictedByCount + m.stats.EvictedByBytes; evicted > 0 {
+		metrics = append(metrics, statusMetric{
+			text:  fmt.Sprintf("evicted:%d", evicted),
+			style: evictedStyle,
+		})
+	}
+	metrics = append(metrics,
+		statusMetric{text: fmt.Sprintf("traces:%d", m.stats.ActiveTraces), style: baseStyle},
+		statusMetric{text: fmt.Sprintf("total:%d", m.stats.TotalIngested), style: baseStyle},
+		statusMetric{text: "mode:" + m.mode.String(), style: baseStyle},
+	)
+
+	usedW := lipgloss.Width(b.String())
+	sepRendered := baseStyle.Render("  ")
+	for _, mt := range metrics {
+		tw := lipgloss.Width(mt.text)
+		if usedW+2+tw > m.width {
+			continue
+		}
+		b.WriteString(sepRendered)
+		b.WriteString(mt.style.Render(mt.text))
+		usedW += 2 + tw
+	}
 
 	line := b.String()
 	w := lipgloss.Width(line)
 	if w > m.width {
-		line = lipgloss.NewStyle().MaxWidth(m.width).Render(line)
+		line = lipgloss.NewStyle().MaxWidth(m.width).TabWidth(1).Render(line)
 		w = lipgloss.Width(line)
 	}
 	if w < m.width {
@@ -1689,8 +1888,48 @@ func (m Model) Width() int { return m.width }
 // Height returns the last reported terminal height.
 func (m Model) Height() int { return m.height }
 
+func (m Model) updateHelpKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case key.Matches(msg, m.keys.Quit):
+		m.quitting = true
+		m.batchPending = false
+		m.batchGen++
+		m.filter.pending = false
+		m.filter.gen++
+		return m, tea.Quit
+
+	case key.Matches(msg, m.keys.Help), key.Matches(msg, m.keys.Back):
+		m.helpOpen = false
+		return m, nil
+
+	case key.Matches(msg, m.keys.Down):
+		m.help.ScrollDown(1)
+	case key.Matches(msg, m.keys.Up):
+		m.help.ScrollUp(1)
+	case key.Matches(msg, m.keys.HalfPageDown):
+		m.help.HalfPageDown()
+	case key.Matches(msg, m.keys.HalfPageUp):
+		m.help.HalfPageUp()
+	case key.Matches(msg, m.keys.PageDown):
+		m.help.PageDown()
+	case key.Matches(msg, m.keys.PageUp):
+		m.help.PageUp()
+	case key.Matches(msg, m.keys.GotoTop):
+		m.help.GotoTop()
+	case key.Matches(msg, m.keys.GotoBottom):
+		m.help.GotoBottom()
+	}
+	return m, nil
+}
+
 // Quitting reports whether the model has initiated a quit.
 func (m Model) Quitting() bool { return m.quitting }
+
+// HelpOpen reports whether the floating help overlay is currently visible.
+func (m Model) HelpOpen() bool { return m.helpOpen }
+
+// HelpOffset returns the current vertical scroll offset of the help overlay.
+func (m Model) HelpOffset() int { return m.help.Offset() }
 
 func filterStoreCmd(
 	ctx context.Context,

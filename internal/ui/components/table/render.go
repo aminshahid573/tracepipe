@@ -377,8 +377,10 @@ func sanitizeSingleLine(s string) string {
 	return b.String()
 }
 
-// formatTraceID formats id with a leading '#' and middle-truncates long IDs
-// like "#a94f…c2" to fit within width terminal cells.
+// formatTraceID formats id with a leading '#' and middle-truncates long ASCII
+// IDs like "#a94f…c2" to fit within width terminal cells. Non-ASCII IDs fall
+// back to grapheme-safe truncation so wide or multi-rune clusters are never
+// split.
 func formatTraceID(id string, width int) string {
 	clean := sanitizeSingleLine(id)
 	if clean == "" || width <= 0 {
@@ -392,33 +394,25 @@ func formatTraceID(id string, width int) string {
 		return truncateWidth(prefixed, width)
 	}
 
-	runes := []rune(clean)
-	// Middle-truncate ASCII/standard trace IDs as #<head>…<tail> (tail = 2 runes).
-	if len(runes) >= 6 {
-		tail := string(runes[len(runes)-2:])
-		tailW := lipgloss.Width(tail)
-		budget := width - 2 - tailW // '#' (1) + '…' (1) + tail
-		if budget >= 1 {
-			var head strings.Builder
-			headW := 0
-			for _, r := range runes[:len(runes)-2] {
-				rw := runeDisplayWidth(r)
-				if headW+rw > budget {
-					break
-				}
-				head.WriteRune(r)
-				headW += rw
-			}
-			if head.Len() > 0 {
-				candidate := "#" + head.String() + "…" + tail
-				if lipgloss.Width(candidate) <= width {
-					return candidate
-				}
-			}
+	// Middle-truncate ASCII trace IDs as #<head>…<tail> (tail = 2 chars).
+	if isASCII(clean) && len(clean) >= 6 {
+		tail := clean[len(clean)-2:]
+		budget := width - 4 // '#' (1) + '…' (1) + tail (2)
+		if budget >= 1 && budget < len(clean)-2 {
+			return "#" + clean[:budget] + "…" + tail
 		}
 	}
 
 	return truncateWidth(prefixed, width)
+}
+
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // formatDelta formats a duration between adjacent displayed rows compactly for
@@ -483,13 +477,8 @@ func formatDelta(d time.Duration) string {
 	return out
 }
 
-func runeDisplayWidth(r rune) int {
-	if r >= 0x20 && r <= 0x7e {
-		return 1
-	}
-	return lipgloss.Width(string(r))
-}
-
+// truncateWidth truncates sanitized single-line text s to at most maxW
+// terminal cells at grapheme-cluster boundaries, appending "…" when truncated.
 func truncateWidth(s string, maxW int) string {
 	if maxW <= 0 {
 		return ""
@@ -500,20 +489,8 @@ func truncateWidth(s string, maxW int) string {
 	if maxW == 1 {
 		return "…"
 	}
-
-	var b strings.Builder
-	w := 0
-	limit := maxW - 1 // leave 1 cell for "…"
-	for _, r := range s {
-		rw := runeDisplayWidth(r)
-		if w+rw > limit {
-			break
-		}
-		b.WriteRune(r)
-		w += rw
-	}
-	b.WriteRune('…')
-	return b.String()
+	prefix := lipgloss.NewStyle().MaxWidth(maxW - 1).TabWidth(1).Render(s)
+	return prefix + "…"
 }
 
 func padRight(s string, width int) string {

@@ -5,10 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"image/color"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
@@ -2723,5 +2725,521 @@ func TestModelLevelChipNarrowWidthsExplicitBackgroundsAndNilStore(t *testing.T) 
 	nilM, _ = pressChar(t, nilM, 'e', false)
 	if !nilM.ErrorsOnly() {
 		t.Fatal("level key after quit mutated ErrorsOnly()")
+	}
+}
+
+func TestKeyMapHelpSectionsNeverStale(t *testing.T) {
+	km := DefaultKeyMap()
+	sections := km.HelpSections()
+	if len(sections) == 0 {
+		t.Fatal("HelpSections() returned no sections")
+	}
+
+	// Index every (key, desc) pair emitted by HelpSections.
+	present := make(map[string]string)
+	for _, sec := range sections {
+		for _, it := range sec.Items {
+			present[it.Key] = it.Desc
+		}
+	}
+
+	// Verify every key.Binding field in KeyMap (except ForceQuit, whose ctrl+c
+	// is already documented in Quit) appears in HelpSections with identical help text.
+	v := reflect.ValueOf(km)
+	typ := v.Type()
+	bindingType := reflect.TypeOf(key.Binding{})
+	for i := 0; i < v.NumField(); i++ {
+		field := typ.Field(i)
+		if field.Type != bindingType || field.Name == "ForceQuit" {
+			continue
+		}
+		b := v.Field(i).Interface().(key.Binding)
+		h := b.Help()
+		gotDesc, ok := present[h.Key]
+		if !ok {
+			t.Errorf("KeyMap.%s (%q / %q) missing from HelpSections()", field.Name, h.Key, h.Desc)
+			continue
+		}
+		if gotDesc != h.Desc {
+			t.Errorf("KeyMap.%s desc = %q in HelpSections(), want %q", field.Name, gotDesc, h.Desc)
+		}
+	}
+
+	// Disabling a binding dynamically omits it from HelpSections().
+	km.ErrorsOnly.SetEnabled(false)
+	for _, sec := range km.HelpSections() {
+		for _, it := range sec.Items {
+			if it.Key == km.ErrorsOnly.Help().Key && it.Desc == km.ErrorsOnly.Help().Desc {
+				t.Fatal("disabled ErrorsOnly binding still appeared in HelpSections()")
+			}
+		}
+	}
+}
+
+func TestModelStatusBarPrioritizationDroppedEvictedAndWideSearch(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 10})
+	appendSequentialEntries(st, 1, 25) // 10 live, 15 evicted
+	st.RecordDropped(7)
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 180, Height: 50})
+	m = next.(Model)
+
+	// Activate search with wide/grapheme query (ZWJ family + flags + skin tone + combining + CJK).
+	wideQuery := "👨‍👩‍👧‍👦🇺🇸👍🏽Cafe\u0301日本語"
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	next, pasteCmd := m.Update(tea.PasteMsg{Content: wideQuery})
+	m = runFilterCmd(t, next.(Model), pasteCmd)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+
+	// At 180 cols: all prioritized metrics including matches, entries, dropped, evicted, traces, total, mode appear.
+	wideBar := m.renderStatusBar()
+	widePlain := ingest.StripControl(wideBar)
+	for _, want := range []string{"[LIVE]", "matches:0/10", "entries:10", "dropped:7", "evicted:15", "traces:0", "total:25", "mode:stdin"} {
+		if !strings.Contains(widePlain, want) {
+			t.Errorf("180-col status bar missing %q: %q", want, widePlain)
+		}
+	}
+
+	// Across narrow and wide widths in both dark and light modes:
+	// status bar stays strictly 1 line, exact width, explicit background on every cell,
+	// and never splits whole metric tokens mid-word.
+	for _, bg := range []color.Color{color.Black, color.White} {
+		next, _ = m.Update(tea.BackgroundColorMsg{Color: bg})
+		m = next.(Model)
+		for _, w := range []int{1, 4, 10, 16, 20, 32, 48, 64, 80, 120, 180} {
+			next, _ = m.Update(tea.WindowSizeMsg{Width: w, Height: 12})
+			m = next.(Model)
+			bar := m.renderStatusBar()
+			if strings.Contains(bar, "\n") {
+				t.Fatalf("width=%d: status bar wrapped to multiple lines: %q", w, bar)
+			}
+			assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("status-w%d", w), bar, w)
+
+			// Verify no metric token is partially clipped at moderate/wide widths.
+			plain := ingest.StripControl(bar)
+			if w >= 64 {
+				if !strings.Contains(plain, "matches:0/10") || !strings.Contains(plain, "entries:10") {
+					t.Errorf("width=%d: high-priority metrics missing from %q", w, plain)
+				}
+			}
+			for _, partial := range []string{"entr ", "drop ", "evic ", "trac ", "tota ", "mode "} {
+				if strings.Contains(plain, partial) {
+					t.Errorf("width=%d: status bar clipped metric mid-word (%q) in %q", w, partial, plain)
+				}
+			}
+		}
+	}
+
+	// Verify truncateInline preserves grapheme clusters cleanly.
+	if got := truncateInline("👨‍👩‍👧‍👦ok", 3); got != "👨‍👩‍👧‍👦…" {
+		t.Errorf("truncateInline(family, 3) = %q, want %q", got, "👨‍👩‍👧‍👦…")
+	}
+	if got := truncateInline("🇺🇸🇯🇵🇫🇷", 4); got != "🇺🇸…" {
+		t.Errorf("truncateInline(flags, 4) = %q, want %q", got, "🇺🇸…")
+	}
+	if got := truncateInline("👍🏽👋🏿", 3); got != "👍🏽…" {
+		t.Errorf("truncateInline(skin tone, 3) = %q, want %q", got, "👍🏽…")
+	}
+	if got := truncateInline("e\u0301xy", 2); got != "e\u0301…" {
+		t.Errorf("truncateInline(combining, 2) = %q, want %q", got, "e\u0301…")
+	}
+}
+
+func TestModelContextFooterAndNarrowHideRecomputesLayout(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 100})
+	appendSequentialEntries(st, 1, 20)
+
+	// Narrow width (< minFooterWidth=20) hides footer and gives +1 row to tableHeight,
+	// while keeping tableY accurate and status bar strictly 1 line.
+	narrowLay := computeLayout(19, 12, false, false, false)
+	wideLay := computeLayout(20, 12, false, false, false)
+	if narrowLay.showFooter {
+		t.Fatal("expected showFooter == false at width 19")
+	}
+	if !wideLay.showFooter {
+		t.Fatal("expected showFooter == true at width 20")
+	}
+	if narrowLay.tableY != 1 || wideLay.tableY != 1 {
+		t.Fatalf("tableY: narrow=%d wide=%d, want 1/1", narrowLay.tableY, wideLay.tableY)
+	}
+	if narrowLay.tableHeight != wideLay.tableHeight+1 || narrowLay.tableHeight != 11 {
+		t.Fatalf("tableHeight: narrow=%d wide=%d, want 11/10", narrowLay.tableHeight, wideLay.tableHeight)
+	}
+
+	// With search + error open at narrow width: tableY and tableHeight still recompute cleanly.
+	narrowSearchLay := computeLayout(18, 10, true, false, true)
+	if narrowSearchLay.showFooter || narrowSearchLay.tableY != 3 || narrowSearchLay.tableHeight != 7 {
+		t.Fatalf("narrow search+error layout = %+v, want showFooter=false tableY=3 tableHeight=7", narrowSearchLay)
+	}
+
+	// Very short heights (1 and 2) hide footer and keep status bar 1 line.
+	h1 := computeLayout(80, 1, false, false, false)
+	if h1.showFooter || h1.tableHeight != 0 {
+		t.Fatalf("80x1 layout = %+v, want showFooter=false tableHeight=0", h1)
+	}
+	h2 := computeLayout(80, 2, false, false, false)
+	if h2.showFooter || h2.tableY != 1 || h2.tableHeight != 1 {
+		t.Fatalf("80x2 layout = %+v, want showFooter=false tableY=1 tableHeight=1", h2)
+	}
+
+	// Verify live model table height gains +1 row when shrinking below minFooterWidth,
+	// and clicking the new bottom body row works using recomputed tableY/tableHeight.
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
+	m = next.(Model)
+	if m.Table().Height() != 10 {
+		t.Fatalf("80x12 table height = %d, want 10", m.Table().Height())
+	}
+	defaultFooter := ingest.StripControl(strings.Split(m.View().Content, "\n")[11])
+	for _, want := range []string{"j/k: move", "/: search", "space: pause", "?: help", "q: quit"} {
+		if !strings.Contains(defaultFooter, want) {
+			t.Errorf("default 80-col footer missing %q: %q", want, defaultFooter)
+		}
+	}
+	if strings.Contains(defaultFooter, "…") {
+		t.Errorf("80-col footer should fit whole items without ellipsis: %q", defaultFooter)
+	}
+
+	// Narrow to 18x12 -> footer hidden, table height becomes 11 (1 header + 10 body rows),
+	// and every line has explicit background.
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 18, Height: 12})
+	m = next.(Model)
+	if m.Table().Height() != 11 {
+		t.Fatalf("18x12 table height = %d, want 11 (recomputed without footer)", m.Table().Height())
+	}
+	narrowLines := strings.Split(m.View().Content, "\n")
+	if len(narrowLines) != 12 {
+		t.Fatalf("18x12 rendered %d lines, want 12", len(narrowLines))
+	}
+	for i, line := range narrowLines {
+		assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("18x12[%d]", i), line, 18)
+	}
+	if strings.Contains(ingest.StripControl(narrowLines[11]), "help") {
+		t.Errorf("18x12 bottom line should be table row, not footer: %q", ingest.StripControl(narrowLines[11]))
+	}
+	// Clicking row at Y=11 (relY=10, the 10th body row) selects the bottom row (disabling follow).
+	next, _ = m.Update(tea.MouseClickMsg{X: 2, Y: 11, Button: tea.MouseLeft})
+	m = next.(Model)
+	if m.Table().Follow() || m.Table().SelectedSeq() != 20 {
+		t.Fatalf("click on reclaimed row Y=11: follow=%v seq=%d, want false/20",
+			m.Table().Follow(), m.Table().SelectedSeq())
+	}
+
+	// Check all footer contexts at 80 cols (no mid-word truncation).
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = next.(Model)
+	// Paused context:
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	pausedFoot := ingest.StripControl(m.renderFooter(80))
+	if !strings.Contains(pausedFoot, "space: resume") || !strings.Contains(pausedFoot, "?: help") {
+		t.Errorf("paused footer missing expected hints: %q", pausedFoot)
+	}
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+
+	// Search open context:
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	searchFoot := ingest.StripControl(m.renderFooter(80))
+	for _, want := range []string{"enter: apply", "ctrl+r: toggle regex", "esc: cancel", "ctrl+c: quit"} {
+		if !strings.Contains(searchFoot, want) {
+			t.Errorf("search footer missing %q: %q", want, searchFoot)
+		}
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+
+	// Filtered context (levels only):
+	m, _ = pressChar(t, m, 'e', true)
+	lvlFoot := ingest.StripControl(m.renderFooter(80))
+	if !strings.Contains(lvlFoot, "esc: clear levels") || !strings.Contains(lvlFoot, "?: help") {
+		t.Errorf("level-filtered footer missing hints: %q", lvlFoot)
+	}
+
+	// Narrow visible footer (width=24) drops overflowing items cleanly without ellipsis.
+	foot24 := m.renderFooter(24)
+	assertLineHasExplicitBackgroundEveryCell(t, "footer-24", foot24, 24)
+	if strings.Contains(ingest.StripControl(foot24), "…") {
+		t.Errorf("24-col footer truncated mid-item instead of dropping whole items: %q", ingest.StripControl(foot24))
+	}
+}
+
+func TestModelHelpOverlayOverActiveSearchAndCursorState(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 100})
+	base := time.Date(2026, 12, 23, 21, 30, 0, 0, time.UTC)
+	for i := 1; i <= 30; i++ {
+		msg := fmt.Sprintf("ok-%d", i)
+		if i%3 == 0 {
+			msg = fmt.Sprintf("charge failed #%d", i)
+		}
+		st.Append(parser.Entry{
+			Time:    base.Add(time.Duration(i) * time.Millisecond),
+			HasTime: true,
+			Level:   parser.LevelError,
+			Service: "payments",
+			Message: msg,
+			Raw:     fmt.Sprintf(`{"level":"error","service":"payments","msg":%q}`, msg),
+		})
+	}
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = next.(Model)
+
+	// Open search bar: typing '?' while search bar is open must type '?' into search
+	// (e.g. for regex queries) and must NOT open the help overlay.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	m, _ = pressChar(t, m, '?', true)
+	if m.HelpOpen() {
+		t.Fatal("typing '?' while search input is open must not open help")
+	}
+	if m.SearchQuery() != "?" {
+		t.Fatalf("SearchQuery = %q, want %q", m.SearchQuery(), "?")
+	}
+
+	// Replace query with "charge failed" and confirm with Enter -> 10 matching rows (Seq 3,6,...,30).
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+	m = next.(Model)
+	m, _ = typeString(t, m, "charge failed", true)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	if m.SearchOpen() || !m.ActiveSearch().Active() || m.Table().TotalRows() != 10 {
+		t.Fatalf("active search setup failed: open=%v active=%v rows=%d",
+			m.SearchOpen(), m.ActiveSearch().Active(), m.Table().TotalRows())
+	}
+
+	// Move cursor off the bottom so we have an active unfollowed cursor state (Seq 24, cursor 7).
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
+	m = next.(Model)
+	savedCursor := m.Table().Cursor()
+	savedSeq := m.Table().SelectedSeq()
+	if m.Table().Follow() || savedCursor != 7 || savedSeq != 24 {
+		t.Fatalf("pre-help cursor state: follow=%v cursor=%d seq=%d, want false/7/24",
+			m.Table().Follow(), savedCursor, savedSeq)
+	}
+
+	// Open help overlay with '?'.
+	next, cmd := m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	if cmd != nil {
+		t.Fatalf("'?' returned unexpected cmd: %v", cmd)
+	}
+	m = next.(Model)
+	if !m.HelpOpen() {
+		t.Fatal("expected HelpOpen() == true after '?'")
+	}
+
+	// Verify composited View() at 80x24 and 180x50 in dark and light themes:
+	// exact dimensions, nil Cursor, explicit background on every cell, and help content visible.
+	for _, bg := range []color.Color{color.Black, color.White} {
+		next, _ = m.Update(tea.BackgroundColorMsg{Color: bg})
+		m = next.(Model)
+		for _, sz := range [][2]int{{80, 24}, {180, 50}, {40, 12}, {16, 6}} {
+			next, _ = m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+			m = next.(Model)
+			v := m.View()
+			if v.Cursor != nil {
+				t.Fatalf("%dx%d: expected nil Cursor while help open, got %+v", sz[0], sz[1], v.Cursor)
+			}
+			lines := strings.Split(v.Content, "\n")
+			if len(lines) != sz[1] {
+				t.Fatalf("%dx%d: composited help view rendered %d lines, want %d", sz[0], sz[1], len(lines), sz[1])
+			}
+			for idx, line := range lines {
+				assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("help-%dx%d[%d]", sz[0], sz[1], idx), line, sz[0])
+			}
+			if sz[0] >= 80 {
+				plain := ingest.StripControl(v.Content)
+				if !strings.Contains(plain, "TracePipe Help") || !strings.Contains(plain, "Navigation") || !strings.Contains(plain, "Stream & Filters") {
+					t.Errorf("%dx%d: help overlay missing expected headings:\n%s", sz[0], sz[1], plain)
+				}
+				// Underlying status bar with active search chip remains visible above the floating card.
+				if !strings.Contains(ingest.StripControl(lines[0]), "/charge failed") {
+					t.Errorf("%dx%d: status bar missing active search chip behind help: %q", sz[0], sz[1], ingest.StripControl(lines[0]))
+				}
+			}
+		}
+	}
+
+	// Resize to short 80x12 where help overflows vertically.
+	next, _ = m.Update(tea.BackgroundColorMsg{Color: color.Black})
+	m = next.(Model)
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
+	m = next.(Model)
+	preWheelOffset := m.Table().Offset()
+
+	// 1. Clicks anywhere are blocked while help is open (must not mutate underlying table cursor/selection).
+	for _, clickY := range []int{0, 1, 2, 3, 5, 8, 11} {
+		next, _ = m.Update(tea.MouseClickMsg{X: 10, Y: clickY, Button: tea.MouseLeft})
+		m = next.(Model)
+		if m.Table().Cursor() != savedCursor || m.Table().Offset() != preWheelOffset || m.Table().SelectedSeq() != savedSeq {
+			t.Fatalf("click at Y=%d mutated table behind help: cursor=%d offset=%d seq=%d (want %d/%d/%d)",
+				clickY, m.Table().Cursor(), m.Table().Offset(), m.Table().SelectedSeq(), savedCursor, preWheelOffset, savedSeq)
+		}
+	}
+
+	// 2. Mouse wheel scrolls the help overlay, NOT the underlying table.
+	if m.HelpOffset() != 0 {
+		t.Fatalf("initial HelpOffset = %d, want 0", m.HelpOffset())
+	}
+	next, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	m = next.(Model)
+	if m.HelpOffset() == 0 {
+		t.Fatal("MouseWheelDown did not scroll help overlay")
+	}
+	if m.Table().Cursor() != savedCursor || m.Table().Offset() != preWheelOffset || m.Table().SelectedSeq() != savedSeq {
+		t.Fatalf("MouseWheelDown mutated table behind help: cursor=%d offset=%d seq=%d (want %d/%d/%d)",
+			m.Table().Cursor(), m.Table().Offset(), m.Table().SelectedSeq(), savedCursor, preWheelOffset, savedSeq)
+	}
+	scrolledOff := m.HelpOffset()
+	next, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	m = next.(Model)
+	if m.HelpOffset() >= scrolledOff {
+		t.Fatalf("MouseWheelUp did not scroll help back up: offset=%d (was %d)", m.HelpOffset(), scrolledOff)
+	}
+	if m.Table().Cursor() != savedCursor || m.Table().Offset() != preWheelOffset || m.Table().SelectedSeq() != savedSeq {
+		t.Fatalf("MouseWheelUp mutated table behind help: cursor=%d offset=%d seq=%d",
+			m.Table().Cursor(), m.Table().Offset(), m.Table().SelectedSeq())
+	}
+
+	// Keyboard nav (j/k/G/g) also scrolls help, leaving table untouched.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'G', Text: "G"})
+	m = next.(Model)
+	if m.HelpOffset() == 0 {
+		t.Fatal("'G' did not jump help to bottom")
+	}
+	if m.Table().SelectedSeq() != savedSeq {
+		t.Fatalf("'G' while help open mutated table SelectedSeq to %d, want %d", m.Table().SelectedSeq(), savedSeq)
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m = next.(Model)
+	if m.HelpOffset() != 0 {
+		t.Fatalf("'g' did not jump help to top: offset=%d", m.HelpOffset())
+	}
+
+	// 3. '?' closes help while preserving active search filter and exact cursor state.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	m = next.(Model)
+	if m.HelpOpen() {
+		t.Fatal("second '?' did not close help")
+	}
+	if m.ActiveSearch().Query() != "charge failed" || m.Table().Cursor() != savedCursor || m.Table().SelectedSeq() != savedSeq {
+		t.Fatalf("closing help with '?' lost search/cursor: query=%q cursor=%d seq=%d",
+			m.ActiveSearch().Query(), m.Table().Cursor(), m.Table().SelectedSeq())
+	}
+
+	// 4. Re-open with '?' then close with 'esc' -> closes help ONLY, preserving active search & cursor.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	m = next.(Model)
+	if !m.HelpOpen() {
+		t.Fatal("expected HelpOpen() == true")
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+	if m.HelpOpen() {
+		t.Fatal("'esc' did not close help")
+	}
+	if m.ActiveSearch().Query() != "charge failed" || m.Table().SelectedSeq() != savedSeq {
+		t.Fatalf("closing help with 'esc' cleared filter or moved cursor: query=%q seq=%d",
+			m.ActiveSearch().Query(), m.Table().SelectedSeq())
+	}
+
+	// Pressing 'esc' again (now that help is closed) clears the active search filter.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+	if m.ActiveSearch().Active() || m.Table().TotalRows() != 30 {
+		t.Fatalf("second 'esc' did not clear active search: active=%v rows=%d",
+			m.ActiveSearch().Active(), m.Table().TotalRows())
+	}
+
+	// 5. 'q' while help is open quits cleanly.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	m = next.(Model)
+	next, quitCmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	m = next.(Model)
+	if !m.Quitting() || quitCmd == nil {
+		t.Fatal("'q' while help open must quit")
+	}
+	if _, ok := quitCmd().(tea.QuitMsg); !ok {
+		t.Fatalf("'q' while help open cmd() = %T, want tea.QuitMsg", quitCmd())
+	}
+
+	// Zero-size fallback renders help plain text safely and ctrl+c quits.
+	zeroM := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ = zeroM.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	zeroM = next.(Model)
+	if !strings.Contains(zeroM.View().Content, "TracePipe Help") {
+		t.Errorf("zero-size help view missing title:\n%s", zeroM.View().Content)
+	}
+	next, quitCmd2 := zeroM.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	zeroM = next.(Model)
+	if !zeroM.Quitting() || quitCmd2 == nil {
+		t.Fatal("ctrl+c while help open must quit")
+	}
+}
+
+func TestModelResizeTransitionsAndWideCharsAt80x24And180x50(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 200})
+	base := time.Date(2026, 12, 23, 22, 0, 0, 0, time.UTC)
+	for i := 1; i <= 60; i++ {
+		st.Append(parser.Entry{
+			Time:    base.Add(time.Duration(i) * 15 * time.Millisecond),
+			HasTime: true,
+			Level:   parser.LevelInfo,
+			Service: "日本語-api",
+			TraceID: fmt.Sprintf("a94f000000000000000000000000%04x", i),
+			Message: fmt.Sprintf("entry-%d 👨‍👩‍👧‍👦 🇺🇸 👍🏽 Cafe\u0301 日本語ログ", i),
+		})
+	}
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	// Start at 180x50, scroll up to anchor Seq 40 (unfollowed).
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 180, Height: 50})
+	m = next.(Model)
+	for i := 0; i < 20; i++ {
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
+		m = next.(Model)
+	}
+	if m.Table().Follow() || m.Table().SelectedSeq() != 40 {
+		t.Fatalf("anchored seq = %d follow=%v, want 40/false", m.Table().SelectedSeq(), m.Table().Follow())
+	}
+
+	// Shrink all the way down to 1x1 and 0x0, then expand back to 80x24 and 180x50.
+	sequence := [][2]int{
+		{180, 50},
+		{80, 24},
+		{40, 12},
+		{19, 8},
+		{10, 4},
+		{1, 1},
+		{0, 0},
+		{80, 24},
+		{180, 50},
+	}
+	for _, sz := range sequence {
+		next, _ = m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		m = next.(Model)
+		v := m.View()
+		if sz[0] > 0 && sz[1] > 0 {
+			lines := strings.Split(v.Content, "\n")
+			if len(lines) != sz[1] {
+				t.Fatalf("%dx%d: rendered %d lines, want %d", sz[0], sz[1], len(lines), sz[1])
+			}
+			for i, line := range lines {
+				assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("resize-%dx%d[%d]", sz[0], sz[1], i), line, sz[0])
+			}
+		}
+	}
+
+	// Anchored selection must survive the full shrink/grow cycle!
+	if m.Table().Follow() || m.Table().SelectedSeq() != 40 {
+		t.Fatalf("after full resize cycle: follow=%v seq=%d, want false/40",
+			m.Table().Follow(), m.Table().SelectedSeq())
 	}
 }
