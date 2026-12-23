@@ -271,7 +271,7 @@ func TestIngestQueueBlockBackpressureCancelAndCloseUnblock(t *testing.T) {
 	s := New(Config{MaxEntries: 100, MaxBytes: DefaultMaxBytes})
 	q, err := NewIngestQueue(s, QueueConfig{
 		Capacity:  2,
-		BatchSize: 2,
+		BatchSize: 1,
 		Overflow:  OverflowBlock,
 	})
 	if err != nil {
@@ -373,7 +373,7 @@ func TestIngestQueueDropNewestPolicy(t *testing.T) {
 	s := New(Config{MaxEntries: 100, MaxBytes: DefaultMaxBytes})
 	q, err := NewIngestQueue(s, QueueConfig{
 		Capacity:  2,
-		BatchSize: 2,
+		BatchSize: 1,
 		Overflow:  OverflowDropNewest,
 	})
 	if err != nil {
