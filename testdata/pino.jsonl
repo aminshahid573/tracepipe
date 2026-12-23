@@ -1,0 +1,6 @@
+{"level":10,"time":1798020003010,"pid":1412,"hostname":"web-01","service":"checkout-bff","reqId":"req-p-77","msg":"parsing request body"}
+{"level":20,"time":1798020003040,"pid":1412,"hostname":"web-01","service":"checkout-bff","reqId":"req-p-77","msg":"resolved feature flags","flags":["fast-pay"]}
+{"level":30,"time":1798020003125,"pid":1412,"hostname":"web-01","service":"checkout-bff","reqId":"req-p-77","msg":"request completed","status":200,"duration_ms":115}
+{"level":40,"time":1798020003490,"pid":1412,"hostname":"web-01","service":"checkout-bff","reqId":"req-p-78","msg":"retrying upstream call","attempt":2}
+{"level":50,"time":1798020003995,"pid":1412,"hostname":"web-01","service":"checkout-bff","reqId":"req-p-78","msg":"upstream timeout","status":504,"duration_ms":505}
+{"level":60,"time":1798020004010,"pid":1412,"hostname":"web-01","service":"checkout-bff","msg":"fatal worker crash"}

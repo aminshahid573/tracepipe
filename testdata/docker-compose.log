@@ -1,0 +1,5 @@
+api-1       | {"time":"2026-12-23T10:00:06.100Z","level":"info","msg":"POST /v1/checkout","trace_id":"dc-trace-01"}
+auth-1      | {"time":"2026-12-23T10:00:06.130Z","level":"debug","service":"auth-service","msg":"verified session","trace_id":"dc-trace-01","duration_ms":18}
+postgres-1  | 2026-12-23 10:00:06.210 UTC [51] LOG:  duration: 42.104 ms  execute s1: SELECT * FROM orders WHERE id = $1
+worker-2    | {"time":"2026-12-23T10:00:06.590Z","level":"error","msg":"payment webhook failed","x-request-id":"dc-trace-01","status":502}
+api-1       | plain warning line without json payload

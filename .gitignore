@@ -1,0 +1,17 @@
+# Binaries
+/tracepipe
+/cmd/tracepipe/tracepipe
+*.exe
+*.test
+*.out
+coverage.txt
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.idea/
+.vscode/
+
+# Note: do not ignore *.log; testdata/*.log fixtures are tracked.

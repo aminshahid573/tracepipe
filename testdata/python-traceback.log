@@ -1,0 +1,9 @@
+{"time":"2026-12-23T10:00:09.010Z","level":"info","service":"billing-worker","msg":"picked up job","trace_id":"py-trace-01","job_id":8821}
+{"time":"2026-12-23T10:00:09.512Z","level":"error","service":"billing-worker","msg":"unhandled exception in worker","trace_id":"py-trace-01","job_id":8821}
+Traceback (most recent call last):
+  File "/app/worker/tasks.py", line 118, in process_payment
+    receipt = gateway.capture(order_id, amount_cents)
+  File "/app/worker/gateway.py", line 63, in capture
+    raise TimeoutError("upstream payment provider timed out after 5000ms")
+TimeoutError: upstream payment provider timed out after 5000ms
+{"time":"2026-12-23T10:00:09.750Z","level":"info","service":"billing-worker","msg":"job moved to dead-letter queue","trace_id":"py-trace-01","job_id":8821}

@@ -1,0 +1,4 @@
+{"time":"2026-12-23T10:00:00.102345Z","level":"DEBUG","msg":"loaded route table","service":"api-gateway","routes":14}
+{"time":"2026-12-23T10:00:00.250110Z","level":"INFO","msg":"request received","service":"api-gateway","trace_id":"t-slog-001","span_id":"s-100","http":{"method":"POST","path":"/v1/orders"}}
+{"time":"2026-12-23T10:00:00.412890Z","level":"WARN","msg":"slow cache lookup","service":"api-gateway","trace_id":"t-slog-001","span_id":"s-101","parent_span_id":"s-100","duration_ms":162}
+{"time":"2026-12-23T10:00:00.519002Z","level":"ERROR","msg":"upstream returned 503","service":"api-gateway","trace_id":"t-slog-001","span_id":"s-102","parent_span_id":"s-100","status":503,"duration_ms":106}

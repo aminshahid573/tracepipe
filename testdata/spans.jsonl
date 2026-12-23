@@ -1,0 +1,11 @@
+{"time":"2026-12-23T10:00:20.620Z","start_time":"2026-12-23T10:00:20.000Z","level":"error","service":"api-gateway","msg":"POST /v1/checkout failed","trace_id":"a94f1c8e2b0d4f7a91c3e5b7d9f1a2c2","span_id":"sp-root","duration_ms":620,"status":502}
+{"time":"2026-12-23T10:00:20.045Z","level":"info","service":"auth","msg":"verify jwt","traceId":"a94f1c8e2b0d4f7a91c3e5b7d9f1a2c2","spanId":"sp-auth","parentSpanId":"sp-root","latency_ms":35}
+{"time":"2026-12-23T10:00:20.600Z","level":"error","service":"orders","msg":"create order","trace_id":"a94f1c8e2b0d4f7a91c3e5b7d9f1a2c2","span_id":"sp-orders","parent_span_id":"sp-root","duration":"540ms"}
+{"time":"2026-12-23T10:00:20.112Z","level":"debug","service":"postgres","msg":"INSERT INTO orders","trace_id":"a94f1c8e2b0d4f7a91c3e5b7d9f1a2c2","span_id":"sp-pg","parent_span_id":"sp-orders","elapsed_ms":42}
+{"time":"2026-12-23T10:00:20.595Z","level":"error","service":"payment","msg":"charge gateway timeout","trace_id":"a94f1c8e2b0d4f7a91c3e5b7d9f1a2c2","span_id":"sp-pay","parent_span_id":"sp-orders","elapsed":"480ms","status":504}
+{"time":"2026-12-23T10:00:20.598Z","level":"warn","service":"orders","msg":"retry scheduled","trace_id":"a94f1c8e2b0d4f7a91c3e5b7d9f1a2c2","span_id":"sp-evt","parent_span_id":"sp-orders"}
+{"time":"2026-12-23T10:00:21.100Z","level":"info","service":"orders","msg":"orphan span whose parent is missing","trace_id":"b102deadbeef0001","span_id":"sp-orphan","parent_span_id":"sp-missing","duration_ms":25}
+{"time":"2026-12-23T10:00:21.150Z","level":"info","service":"orders","msg":"duplicate span id first","trace_id":"b102deadbeef0001","span_id":"sp-dup","parent_span_id":"sp-orphan","duration_ms":10}
+{"time":"2026-12-23T10:00:21.170Z","level":"warn","service":"orders","msg":"duplicate span id second","trace_id":"b102deadbeef0001","span_id":"sp-dup","parent_span_id":"sp-orphan","duration_ms":15}
+{"time":"2026-12-23T10:00:21.200Z","level":"warn","service":"orders","msg":"cycle node A","trace_id":"b102deadbeef0001","span_id":"sp-cyc-a","parent_span_id":"sp-cyc-b","duration_ms":12}
+{"time":"2026-12-23T10:00:21.220Z","level":"warn","service":"orders","msg":"cycle node B","trace_id":"b102deadbeef0001","span_id":"sp-cyc-b","parent_span_id":"sp-cyc-a","duration_ms":14}

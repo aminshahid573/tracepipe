@@ -1,0 +1,5 @@
+{"level":"debug","ts":1798020001.105,"logger":"auth.jwt","caller":"auth/verify.go:42","msg":"validating token","traceId":"t-zap-001"}
+{"level":"info","ts":1798020001.148,"logger":"auth.jwt","caller":"auth/verify.go:67","msg":"token verified","traceId":"t-zap-001","user_id":"u-42","duration_ms":43}
+{"level":"warn","ts":1798020001.390,"logger":"auth.rate","caller":"auth/limit.go:29","msg":"approaching rate limit","traceId":"t-zap-001","remaining":3}
+{"level":"error","ts":1798020001.612,"logger":"auth.store","caller":"auth/redis.go:118","msg":"session lookup failed","traceId":"t-zap-001","error":"i/o timeout","duration":"222ms"}
+{"level":"fatal","ts":1798020001.700,"logger":"auth.main","caller":"cmd/auth/main.go:54","msg":"signing key unreadable","path":"/etc/keys/jwt.pem"}

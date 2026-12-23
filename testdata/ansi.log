@@ -1,0 +1,5 @@
+[36mapi-1  |[0m {"time":"2026-12-23T10:00:16.000Z","level":"info","msg":"[32mcolored ok[0m"}
+{"time":"2026-12-23T10:00:16.100Z","level":"error","service":"edge","msg":"\u001b[31mfake red error\u001b[0m and \u001b]52;c;cHduZWQ=\u0007osc52"}
+[2J[H]0;malicious-titleplain line with clear screen and osc title
+hyperlink ]8;;https://example.com\click here]8;;\ and bell and bs and cr
+{"time":"2026-12-23T10:00:16.500Z","level":"warn","service":"edge","msg":"clean line after ansi"}

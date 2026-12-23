@@ -1,0 +1,5 @@
+2026-12-23T10:00:07.015432100Z {"level":"info","service":"payments","msg":"charge started","trace_id":"k8s-trace-01"}
+2026-12-23T10:00:07.180000000Z {"@timestamp":"2026-12-23T10:00:07.175Z","log.level":"warn","service.name":"payments","log.msg":"provider latency high","trace_id":"k8s-trace-01","latency":"160ms"}
+2026-12-23T10:00:07.290112233Z I1223 10:00:07.290000       1 leaderelection.go:258] successfully renewed lease prod/payments
+2026-12-23T10:00:07.612987654Z {"severity":"ERROR","service":"payments","event":"charge failed","trace_id":"k8s-trace-01","duration_ms":597}
+plain line without kubernetes timestamp
