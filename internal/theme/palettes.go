@@ -91,7 +91,7 @@ func charmtonePantherPalette() Palette {
 		Primary:   lipgloss.Color("#6B50FF"),
 		Secondary: lipgloss.Color("#FF60FF"),
 		Accent:    lipgloss.Color("#68FFD6"),
-		Keyword:   lipgloss.Color("#F947E3"),
+		Keyword:   lipgloss.Color("#FF84FF"),
 
 		FgBase:       lipgloss.Color("#ECEBF0"),
 		FgSubtle:     lipgloss.Color("#BFBCC8"),
@@ -172,8 +172,8 @@ func gruvboxDarkPalette() Palette {
 
 		Destructive:   lipgloss.Color("#FB4934"),
 		Error:         lipgloss.Color("#CC241D"),
-		Warning:       lipgloss.Color("#FABD2F"),
-		WarningSubtle: lipgloss.Color("#D79921"),
+		Warning:       lipgloss.Color("#D79921"),
+		WarningSubtle: lipgloss.Color("#FABD2F"),
 		Info:          lipgloss.Color("#83A598"),
 		Success:       lipgloss.Color("#B8BB26"),
 	}

@@ -91,6 +91,9 @@ func TestBuiltinPalettesAndLookup(t *testing.T) {
 	if d := Default(true); d.Name() != "charmtone-panther" || !d.IsDark() {
 		t.Fatalf("Default(true) = %q (dark=%v)", d.Name(), d.IsDark())
 	} else {
+		if d.Palette.Keyword != lipgloss.Color("#FF84FF") {
+			t.Errorf("charmtone-panther Keyword = %v, want #FF84FF", d.Palette.Keyword)
+		}
 		if d.Palette.BgLessVisible != lipgloss.Color("#3A3943") {
 			t.Errorf("charmtone-panther BgLessVisible = %v, want #3A3943", d.Palette.BgLessVisible)
 		}
@@ -101,8 +104,8 @@ func TestBuiltinPalettesAndLookup(t *testing.T) {
 			t.Errorf("charmtone-panther Separator = %v, want #3A3943", d.Palette.Separator)
 		}
 	}
-	if g, err := ByName("gruvbox-dark"); err != nil || g.Palette.Warning != lipgloss.Color("#FABD2F") {
-		t.Errorf("gruvbox-dark Warning = %v (err=%v), want #FABD2F", g.Palette.Warning, err)
+	if g, err := ByName("gruvbox-dark"); err != nil || g.Palette.Warning != lipgloss.Color("#D79921") || g.Palette.WarningSubtle != lipgloss.Color("#FABD2F") {
+		t.Errorf("gruvbox-dark Warning/WarningSubtle = %v/%v (err=%v), want #D79921/#FABD2F", g.Palette.Warning, g.Palette.WarningSubtle, err)
 	}
 	if l := Default(false); l.Name() != "rose-pine-dawn" || l.IsDark() {
 		t.Fatalf("Default(false) = %q (dark=%v)", l.Name(), l.IsDark())
