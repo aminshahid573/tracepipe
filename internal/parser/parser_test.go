@@ -1334,3 +1334,87 @@ func FuzzParseRecord(f *testing.F) {
 		}
 	})
 }
+
+func TestEntryRawTimeField(t *testing.T) {
+	tests := []struct {
+		name    string
+		line    string
+		wantHas bool
+		wantKey string
+		wantRaw string
+		wantNum bool
+		wantOK  bool
+	}{
+		{
+			name:    "rfc3339 with offset",
+			line:    `{"time":"2026-12-23T15:45:00.123+05:45","msg":"ok"}`,
+			wantHas: true,
+			wantKey: "time",
+			wantRaw: "2026-12-23T15:45:00.123+05:45",
+			wantNum: false,
+			wantOK:  true,
+		},
+		{
+			name:    "zap unix float seconds",
+			line:    `{"ts":1798020001.105,"level":"info","msg":"zap"}`,
+			wantHas: true,
+			wantKey: "ts",
+			wantRaw: "1798020001.105",
+			wantNum: true,
+			wantOK:  true,
+		},
+		{
+			name:    "pino unix millis",
+			line:    `{"time":1798020003010,"level":30,"msg":"pino"}`,
+			wantHas: true,
+			wantKey: "time",
+			wantRaw: "1798020003010",
+			wantNum: true,
+			wantOK:  true,
+		},
+		{
+			name:    "stringified unix timestamp",
+			line:    `{"timestamp":"1798020003010","msg":"str-num"}`,
+			wantHas: true,
+			wantKey: "timestamp",
+			wantRaw: "1798020003010",
+			wantNum: true,
+			wantOK:  true,
+		},
+		{
+			name:    "skips invalid alias and picks next valid",
+			line:    `{"time":"not-a-timestamp","@timestamp":"2026-12-23T10:00:07.175Z","msg":"fallback"}`,
+			wantHas: true,
+			wantKey: "@timestamp",
+			wantRaw: "2026-12-23T10:00:07.175Z",
+			wantNum: false,
+			wantOK:  true,
+		},
+		{
+			name:    "k8s prefix fallback without json time",
+			line:    `2026-12-23T10:00:07.015432100Z {"level":"info","msg":"k8s"}`,
+			wantHas: true,
+			wantOK:  false,
+		},
+		{
+			name:    "no timestamp at all",
+			line:    `{"level":"info","msg":"no time"}`,
+			wantHas: false,
+			wantOK:  false,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := parser.ParseLine(ingest.Line{Text: tc.line, Raw: tc.line, LineNum: 1})
+			if e.HasTime != tc.wantHas {
+				t.Fatalf("HasTime = %v, want %v", e.HasTime, tc.wantHas)
+			}
+			key, raw, isNum, ok := e.RawTimeField()
+			if ok != tc.wantOK || key != tc.wantKey || raw != tc.wantRaw || isNum != tc.wantNum {
+				t.Fatalf("RawTimeField() = (%q, %q, num=%v, ok=%v), want (%q, %q, num=%v, ok=%v)",
+					key, raw, isNum, ok, tc.wantKey, tc.wantRaw, tc.wantNum, tc.wantOK)
+			}
+		})
+	}
+}
