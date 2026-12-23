@@ -1,0 +1,6 @@
+{"level":"trace","service":"orders","time":"2026-12-23T10:00:02.010Z","message":"entering checkout handler","request_id":"req-z-10"}
+{"level":"debug","service":"orders","time":"2026-12-23T10:00:02.045Z","message":"loaded cart items","request_id":"req-z-10","items":3}
+{"level":"info","service":"orders","time":"2026-12-23T10:00:02.180Z","message":"order created","request_id":"req-z-10","order_id":"ord-992","latency_ms":135}
+{"level":"warn","service":"orders","time":"2026-12-23T10:00:02.420Z","message":"inventory low","request_id":"req-z-10","sku":"SKU-44"}
+{"level":"error","service":"orders","time":"2026-12-23T10:00:02.790Z","message":"payment capture failed","request_id":"req-z-10","error":"card declined","latency_ms":370}
+{"level":"panic","service":"orders","time":"2026-12-23T10:00:02.810Z","message":"nil billing client","request_id":"req-z-10"}

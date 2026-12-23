@@ -1,16 +1,21 @@
 # Versions
 
-## Targets (not yet verified; check against official releases in M1.1)
-- Go 1.27.5 toolchain, `go 1.27.0` directive
-- charm.land/bubbletea/v2 v2.1.1
-- charm.land/lipgloss/v2 v2.0.6
-- charm.land/bubbles/v2 v2.1.0
-- charm.land/wish/v2 only for the SSH demo
-- Charm Log only for diagnostics, to stderr or a file, never over the UI
+## Verified and pinned in go.mod (M1.1, 2026-12-23)
+- Go 1.27.5 toolchain (`toolchain go1.27.5`), `go 1.27.0` directive
+- `charm.land/bubbletea/v2 v2.4.1`
+- `charm.land/lipgloss/v2 v2.1.1`
+- `charm.land/bubbles/v2 v2.2.2`
+
+These three Charm libraries were verified via `go list -m -versions`, pinned in `go.mod` and `go.sum`, and compiled together in M1.1.
+
+## Recorded only, not yet in go.mod
+- `charm.land/wish/v2 v2.0.6` — only for the SSH demo
+- `charm.land/log/v2 v2.0.1` — only for diagnostics, to stderr or a file, never over the UI
+
+These two versions were confirmed via `go list -m -versions` only and are intentionally excluded from `go.mod` (not compiled yet) so M1 avoids unused dependencies; add them with approval when the SSH demo or diagnostic logging is implemented.
 
 ## Policy
-- In M1.1: verify, check compatibility, pin in go.mod and go.sum, record the results here.
-- After M1.1: no upgrades without approval.
+- After M1.1: no upgrades or new dependencies without approval.
 - Libraries do not share version numbers.
 - Use v2 APIs: tea.KeyPressMsg, tea.WindowSizeMsg, tea.View, tea.NewView, tea.OpenTTY, tea.RequestBackgroundColor.
 - Check current docs when unsure. Never copy v1 examples.

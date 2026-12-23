@@ -1,0 +1,6 @@
+{"name":"mailer","hostname":"mail-02","pid":881,"level":10,"msg":"rendering template","time":"2026-12-23T10:00:05.012Z","v":0,"req_id":"req-b-12"}
+{"name":"mailer","hostname":"mail-02","pid":881,"level":20,"msg":"connecting to smtp relay","time":"2026-12-23T10:00:05.090Z","v":0,"req_id":"req-b-12"}
+{"name":"mailer","hostname":"mail-02","pid":881,"level":30,"msg":"receipt email queued","time":"2026-12-23T10:00:05.215Z","v":0,"req_id":"req-b-12","elapsed_ms":125}
+{"name":"mailer","hostname":"mail-02","pid":881,"level":40,"msg":"smtp greylist defer","time":"2026-12-23T10:00:05.610Z","v":0,"req_id":"req-b-13"}
+{"name":"mailer","hostname":"mail-02","pid":881,"level":50,"msg":"smtp auth rejected","time":"2026-12-23T10:00:05.940Z","v":0,"req_id":"req-b-13","code":535}
+{"name":"mailer","hostname":"mail-02","pid":881,"level":60,"msg":"worker exiting after fatal error","time":"2026-12-23T10:00:06.000Z","v":0}

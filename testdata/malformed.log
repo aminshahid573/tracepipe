@@ -1,0 +1,11 @@
+{"time":"2026-12-23T10:00:12.000Z","level":"info","service":"edge","msg":"before malformed lines"}
+{"time":"2026-12-23T10:00:12.100Z","level":"info","msg":"truncated json without closing brace
+{"time":"2026-12-23T10:00:12.200Z","level":info,"msg":"unquoted value",}
+[1, 2, 3, "json array not object"]
+"bare json string"
+42
+null
+
+   	
+{"time":"2026-12-23T10:00:12.500Z","msg":"trailing garbage"} unexpected bytes
+{"time":"2026-12-23T10:00:12.900Z","level":"info","service":"edge","msg":"recovered after malformed lines"}

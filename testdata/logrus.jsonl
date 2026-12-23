@@ -1,0 +1,5 @@
+{"level":"debug","msg":"opening db pool","time":"2026-12-23T10:00:04Z","app":"inventory","max_conns":20}
+{"level":"info","msg":"stock reserved","time":"2026-12-23T10:00:04.210Z","app":"inventory","correlation_id":"corr-lr-5","elapsed":"48ms"}
+{"level":"warning","msg":"replica lag detected","time":"2026-12-23T10:00:04.510Z","app":"inventory","correlation_id":"corr-lr-5","lag_ms":410}
+{"level":"error","msg":"deadlock while updating row","time":"2026-12-23T10:00:04.880Z","app":"inventory","correlation_id":"corr-lr-5","elapsed":"370ms"}
+{"level":"fatal","msg":"connection pool closed unexpectedly","time":"2026-12-23T10:00:05Z","app":"inventory"}
