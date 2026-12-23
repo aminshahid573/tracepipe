@@ -727,3 +727,143 @@ func TestTableSelectedRowBackgroundDiffersFromZebraAndNormalInBothThemes(t *test
 		})
 	}
 }
+
+func TestTableOptInFilteredAnchoringEvictionsClicksAndUnfilteredRegression(t *testing.T) {
+	base := time.Date(2026, 12, 23, 19, 0, 0, 0, time.UTC)
+
+	// Build a sparse non-contiguous filtered dataset: Seq = 10, 20, 30, ..., 200 (20 rows).
+	makeSparse := func(seqs []uint64) []store.StoredEntry {
+		out := make([]store.StoredEntry, len(seqs))
+		for i, seq := range seqs {
+			out[i] = store.StoredEntry{
+				Seq: seq,
+				Entry: parser.Entry{
+					Time:    base.Add(time.Duration(seq) * time.Millisecond),
+					HasTime: true,
+					Level:   parser.LevelError,
+					Service: "api",
+					Message: fmt.Sprintf("err-%d", seq),
+				},
+			}
+		}
+		return out
+	}
+
+	syncFiltered := func(m *Model, dataset []store.StoredEntry) {
+		anchorIdx := -1
+		if !m.Follow() && m.SelectedSeq() != 0 && len(dataset) > 0 {
+			// Binary search for m.SelectedSeq() in sorted non-contiguous dataset.
+			lo, hi := 0, len(dataset)
+			for lo < hi {
+				mid := lo + (hi-lo)/2
+				if dataset[mid].Seq < m.SelectedSeq() {
+					lo = mid + 1
+				} else {
+					hi = mid
+				}
+			}
+			if lo >= len(dataset) {
+				lo = len(dataset) - 1
+			}
+			anchorIdx = lo
+		}
+		fetchStart, windowStart, end := m.FetchFilteredBounds(len(dataset), anchorIdx)
+		var fetched []store.StoredEntry
+		if fetchStart < end {
+			fetched = dataset[fetchStart:end]
+		}
+		m.ApplyFilteredSnapshot(len(dataset), anchorIdx, fetchStart, windowStart, fetched)
+	}
+
+	var seqs []uint64
+	for i := 1; i <= 20; i++ {
+		seqs = append(seqs, uint64(i*10))
+	}
+	dataset := makeSparse(seqs)
+
+	m := New(true)
+	m.SetLocation(time.UTC)
+	m.SetSize(80, 6) // 1 header + 5 body rows
+	syncFiltered(&m, dataset)
+
+	if !m.Follow() || m.Cursor() != 19 || m.SelectedSeq() != 200 {
+		t.Fatalf("initial filtered tail: follow=%v cursor=%d seq=%d, want true/19/200",
+			m.Follow(), m.Cursor(), m.SelectedSeq())
+	}
+
+	// Click body row 1 (relY=2 -> logical index 16, Seq 170): disables follow and anchors Seq 170.
+	if !m.ClickRow(2) {
+		t.Fatal("ClickRow(2) returned false")
+	}
+	if m.Follow() || m.Cursor() != 16 || m.SelectedSeq() != 170 {
+		t.Fatalf("after ClickRow(2): follow=%v cursor=%d seq=%d, want false/16/170",
+			m.Follow(), m.Cursor(), m.SelectedSeq())
+	}
+	relVisual := m.Cursor() - m.Offset()
+
+	// Evict first 4 filtered rows (Seq 10..40) and append 3 new matches (Seq 210..230):
+	// Seq 170 must remain selected at the exact same relative visual row (new cursor = 12).
+	seqs2 := append(append([]uint64(nil), seqs[4:]...), 210, 220, 230)
+	dataset2 := makeSparse(seqs2)
+	syncFiltered(&m, dataset2)
+	if m.Follow() || m.SelectedSeq() != 170 || m.Cursor() != 12 {
+		t.Fatalf("after eviction+append: follow=%v cursor=%d seq=%d, want false/12/170",
+			m.Follow(), m.Cursor(), m.SelectedSeq())
+	}
+	if gotRel := m.Cursor() - m.Offset(); gotRel != relVisual {
+		t.Fatalf("relative visual row shifted from %d to %d", relVisual, gotRel)
+	}
+
+	// Out-of-window PageUp must NOT synthesize a bogus contiguous Seq (like 170-5=165);
+	// after syncFiltered it must resolve to the exact sparse Seq at index 7 (Seq 120).
+	if !m.PageUp() {
+		t.Fatal("PageUp returned false")
+	}
+	if m.SelectedSeq() != 0 {
+		t.Fatalf("out-of-window PageUp in filtered mode synthesized SelectedSeq=%d, want 0 before sync", m.SelectedSeq())
+	}
+	syncFiltered(&m, dataset2)
+	if m.Cursor() != 7 || m.SelectedSeq() != 120 {
+		t.Fatalf("after filtered PageUp sync: cursor=%d seq=%d, want 7/120", m.Cursor(), m.SelectedSeq())
+	}
+
+	// Evict past SelectedSeq 120 (keep only Seq 150..230): clamps cleanly to index 0 (Seq 150).
+	dataset3 := makeSparse([]uint64{150, 160, 170, 180, 190, 200, 210, 220, 230})
+	syncFiltered(&m, dataset3)
+	if m.Cursor() != 0 || m.SelectedSeq() != 150 || m.Offset() != 0 {
+		t.Fatalf("after eviction past selection: cursor=%d offset=%d seq=%d, want 0/0/150",
+			m.Cursor(), m.Offset(), m.SelectedSeq())
+	}
+
+	// Regression: returning to unfiltered contiguous mode via ApplySnapshot restores
+	// exact contiguous SelectedSeq arithmetic across out-of-window navigation.
+	contig := make([]store.StoredEntry, 30)
+	for i := range contig {
+		contig[i] = store.StoredEntry{
+			Seq: uint64(101 + i),
+			Entry: parser.Entry{
+				Time:    base.Add(time.Duration(i) * time.Millisecond),
+				HasTime: true,
+				Message: fmt.Sprintf("c-%d", 101+i),
+			},
+		}
+	}
+	m.GotoBottom()
+	fs, ws, end := m.FetchBounds(len(contig), contig[0].Seq)
+	m.ApplySnapshot(len(contig), contig[0].Seq, fs, ws, contig[fs:end])
+	if !m.Follow() || m.Cursor() != 29 || m.SelectedSeq() != 130 {
+		t.Fatalf("unfiltered regression tail: follow=%v cursor=%d seq=%d, want true/29/130",
+			m.Follow(), m.Cursor(), m.SelectedSeq())
+	}
+	// PageUp 2x (out of window) in contiguous mode computes exact Seq arithmetically (130 - 10 = 120).
+	m.PageUp()
+	m.PageUp()
+	if m.SelectedSeq() != 120 {
+		t.Fatalf("unfiltered contiguous PageUp SelectedSeq = %d, want 120", m.SelectedSeq())
+	}
+	fs, ws, end = m.FetchBounds(len(contig), contig[0].Seq)
+	m.ApplySnapshot(len(contig), contig[0].Seq, fs, ws, contig[fs:end])
+	if m.Cursor() != 19 || m.SelectedSeq() != 120 {
+		t.Fatalf("unfiltered contiguous after sync: cursor=%d seq=%d, want 19/120", m.Cursor(), m.SelectedSeq())
+	}
+}

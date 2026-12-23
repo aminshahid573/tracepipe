@@ -269,6 +269,13 @@ func (m *Model) syncSelectedSeq(oldCursor int) {
 		m.selectedSeq = m.rows[idx].Seq
 		return
 	}
+	if !m.contiguous {
+		// In opt-in non-contiguous (filtered) mode, Seq numbers have gaps and
+		// cannot be inferred from cursor deltas. Clear selectedSeq so the next
+		// ApplyFilteredSnapshot uses m.cursor and populates the exact Seq.
+		m.selectedSeq = 0
+		return
+	}
 	if m.selectedSeq == 0 {
 		return
 	}

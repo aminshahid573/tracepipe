@@ -19,6 +19,7 @@ type Model struct {
 	offset      int
 	cursor      int
 	follow      bool
+	contiguous  bool
 	selectedSeq uint64
 	windowStart int
 	rows        []store.StoredEntry
@@ -33,11 +34,12 @@ type Model struct {
 // New creates a virtualized table model in follow mode with default styles.
 func New(isDark bool) Model {
 	return Model{
-		follow:    true,
-		isDark:    isDark,
-		styles:    DefaultStyles(isDark),
-		emptyText: "Waiting for log entries...",
-		loc:       time.Local,
+		follow:     true,
+		contiguous: true,
+		isDark:     isDark,
+		styles:     DefaultStyles(isDark),
+		emptyText:  "Waiting for log entries...",
+		loc:        time.Local,
 	}
 }
 
@@ -112,6 +114,7 @@ func (m *Model) ApplySnapshot(
 	windowStart int,
 	fetched []store.StoredEntry,
 ) {
+	m.contiguous = true
 	cursor, offset, end := m.resolveViewport(totalRows, oldestSeq)
 	m.totalRows = totalRows
 	m.cursor = cursor
@@ -152,6 +155,92 @@ func (m *Model) ApplySnapshot(
 	}
 }
 
+// FetchFilteredBounds computes the logical range [fetchStart, end) to read from
+// a non-contiguous filtered sequence of length totalRows, along with the first
+// visible row index windowStart.
+//
+// When follow is false and anchorIdx >= 0, anchorIdx specifies the resolved
+// logical index of the previously selected entry in the filtered slice so the
+// selection remains anchored at its relative visual row across appends and
+// evictions. When anchorIdx < 0, the current cursor and offset are preserved
+// (clamped to [0, totalRows)). FetchFilteredBounds does not mutate m and is
+// safe to invoke inside Store.SnapshotSeqs's read-lock callback.
+func (m Model) FetchFilteredBounds(totalRows int, anchorIdx int) (fetchStart, windowStart, end int) {
+	_, windowStart, end = m.resolveFilteredViewport(totalRows, anchorIdx)
+	if windowStart >= end {
+		return 0, windowStart, windowStart
+	}
+	fetchStart = windowStart
+	if windowStart > 0 {
+		fetchStart = windowStart - 1
+	}
+	return fetchStart, windowStart, end
+}
+
+// ApplyFilteredSnapshot opts into non-contiguous (filtered) row mode and
+// updates the table's cached viewport from entries fetched for
+// [fetchStart, end) corresponding to FetchFilteredBounds(totalRows, anchorIdx).
+// Calling ApplySnapshot or SetWindow returns the table to the default
+// contiguous path.
+func (m *Model) ApplyFilteredSnapshot(
+	totalRows int,
+	anchorIdx int,
+	fetchStart int,
+	windowStart int,
+	fetched []store.StoredEntry,
+) {
+	m.contiguous = false
+	cursor, offset, end := m.resolveFilteredViewport(totalRows, anchorIdx)
+	m.totalRows = totalRows
+	m.cursor = cursor
+	m.offset = offset
+	m.windowStart = windowStart
+	m.hasPrevTime = false
+	m.prevTime = time.Time{}
+	m.rows = nil
+
+	if totalRows <= 0 {
+		m.selectedSeq = 0
+		return
+	}
+
+	if windowStart < end && len(fetched) > 0 {
+		visible := fetched
+		if fetchStart < windowStart {
+			prev := fetched[0]
+			if prev.Entry.HasTime {
+				m.hasPrevTime = true
+				m.prevTime = prev.Entry.Time
+			}
+			visible = fetched[1:]
+		}
+		maxVisible := end - windowStart
+		if len(visible) > maxVisible {
+			visible = visible[:maxVisible]
+		}
+		if len(visible) > 0 {
+			m.rows = visible
+		}
+	}
+
+	if idx := m.cursor - m.windowStart; idx >= 0 && idx < len(m.rows) {
+		m.selectedSeq = m.rows[idx].Seq
+	} else {
+		m.selectedSeq = 0
+	}
+}
+
+// RestorePosition restores a previously saved follow flag, selected sequence,
+// cursor, and viewport offset (for example, when pressing esc to leave a
+// filtered view). Callers should follow with a snapshot sync so bounds and
+// materialized rows match the active dataset.
+func (m *Model) RestorePosition(follow bool, selectedSeq uint64, cursor, offset int) {
+	m.follow = follow
+	m.selectedSeq = selectedSeq
+	m.cursor = cursor
+	m.offset = offset
+}
+
 // SetWindow sets the cached visible window directly for standalone callers and
 // tests (where prevTime/hasPrevTime provide the timestamp of row windowStart-1).
 func (m *Model) SetWindow(
@@ -162,6 +251,7 @@ func (m *Model) SetWindow(
 	prevTime time.Time,
 	hasPrevTime bool,
 ) {
+	m.contiguous = true
 	cursor, offset, end := m.resolveViewport(totalRows, oldestSeq)
 	m.totalRows = totalRows
 	m.cursor = cursor
@@ -231,6 +321,74 @@ func (m Model) resolveViewport(totalRows int, oldestSeq uint64) (cursor, offset,
 			cursor = newCursor
 			offset = cursor - rel
 		}
+	}
+
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor >= totalRows {
+		cursor = totalRows - 1
+	}
+
+	if bh <= 0 {
+		return cursor, cursor, cursor
+	}
+
+	maxOffset := totalRows - bh
+	if maxOffset < 0 {
+		maxOffset = 0
+	}
+	if offset < 0 {
+		offset = 0
+	}
+	if offset > maxOffset {
+		offset = maxOffset
+	}
+	if cursor < offset {
+		offset = cursor
+	}
+	if cursor >= offset+bh {
+		offset = cursor - bh + 1
+	}
+
+	end = offset + bh
+	if end > totalRows {
+		end = totalRows
+	}
+	return cursor, offset, end
+}
+
+func (m Model) resolveFilteredViewport(totalRows int, anchorIdx int) (cursor, offset, end int) {
+	if totalRows <= 0 {
+		return 0, 0, 0
+	}
+
+	bh := m.BodyHeight()
+	if m.follow {
+		cursor = totalRows - 1
+		if bh <= 0 {
+			return cursor, cursor, cursor
+		}
+		offset = totalRows - bh
+		if offset < 0 {
+			offset = 0
+		}
+		end = offset + bh
+		if end > totalRows {
+			end = totalRows
+		}
+		return cursor, offset, end
+	}
+
+	cursor = m.cursor
+	offset = m.offset
+	if anchorIdx >= 0 {
+		rel := m.cursor - m.offset
+		cursor = anchorIdx
+		if cursor >= totalRows {
+			cursor = totalRows - 1
+		}
+		offset = cursor - rel
 	}
 
 	if cursor < 0 {

@@ -230,6 +230,49 @@ func (s *Store) SnapshotWindow(bounds func(Stats) (start, end int)) (Stats, []St
 	return st, s.ring.Slice(start, end)
 }
 
+// SnapshotSeqs atomically captures a consistent Stats snapshot and resolves
+// the sequence IDs returned by selectSeqs(stats) under the same store read
+// lock. Any sequence ID that has been evicted or does not exist is skipped.
+//
+// If selectSeqs is nil, only Stats is returned with a nil slice.
+//
+// Concurrency contract: selectSeqs executes while the store's read lock is
+// held. Callers must keep selectSeqs fast and pure, and must not block or
+// call methods on the same Store.
+func (s *Store) SnapshotSeqs(selectSeqs func(Stats) []uint64) (Stats, []StoredEntry) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	st := Stats{
+		TotalIngested:  s.totalIngested,
+		LiveEntries:    s.ring.Len(),
+		LiveBytes:      s.ring.Bytes(),
+		EvictedByCount: s.evictedByCount,
+		EvictedByBytes: s.evictedByBytes,
+		Dropped:        s.dropped.Load(),
+		OldestSeq:      s.ring.OldestSeq(),
+		NewestSeq:      s.ring.NewestSeq(),
+		ActiveTraces:   s.index.TraceCount(),
+	}
+	if selectSeqs == nil {
+		return st, nil
+	}
+	seqs := selectSeqs(st)
+	if len(seqs) == 0 {
+		return st, nil
+	}
+	out := make([]StoredEntry, 0, len(seqs))
+	for _, seq := range seqs {
+		if e, ok := s.ring.Get(seq); ok {
+			out = append(out, e)
+		}
+	}
+	if len(out) == 0 {
+		return st, nil
+	}
+	return st, out
+}
+
 // Since returns live entries with Seq > afterSeq (up to limit entries, or all
 // matching live entries when limit <= 0) along with evictedGap indicating
 // whether one or more entries between afterSeq and the returned entries were

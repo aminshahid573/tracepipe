@@ -857,3 +857,78 @@ func TestStoreSnapshotWindowConsistent(t *testing.T) {
 	close(stop)
 	writerWG.Wait()
 }
+
+func TestStoreSnapshotSeqsConsistentAndSkipsEvicted(t *testing.T) {
+	s := New(Config{MaxEntries: 10, MaxBytes: DefaultMaxBytes})
+
+	// Empty store and nil selector are safe.
+	st, rows := s.SnapshotSeqs(nil)
+	if st != (Stats{}) || rows != nil {
+		t.Fatalf("nil SnapshotSeqs = (%+v, %v), want zero/nil", st, rows)
+	}
+	st, rows = s.SnapshotSeqs(func(st Stats) []uint64 { return []uint64{1, 2} })
+	if st != (Stats{}) || rows != nil {
+		t.Fatalf("empty SnapshotSeqs = (%+v, %v), want zero/nil", st, rows)
+	}
+
+	// Push 15 entries into capacity-10 ring -> live seqs [6..15].
+	for i := 1; i <= 15; i++ {
+		s.Append(parser.Entry{Message: fmt.Sprintf("m%d", i)})
+	}
+
+	// Request mix of evicted (2, 5), live non-contiguous (6, 9, 14), and future (99).
+	st, rows = s.SnapshotSeqs(func(st Stats) []uint64 {
+		return []uint64{2, 5, 6, 9, 14, 99}
+	})
+	if st.OldestSeq != 6 || st.NewestSeq != 15 || st.LiveEntries != 10 {
+		t.Fatalf("unexpected stats: %+v", st)
+	}
+	if len(rows) != 3 || rows[0].Seq != 6 || rows[1].Seq != 9 || rows[2].Seq != 14 {
+		t.Fatalf("unexpected rows: %+v", rows)
+	}
+
+	// Concurrent writer causing evictions while SnapshotSeqs picks live seqs from stats.
+	stop := make(chan struct{})
+	var writerWG sync.WaitGroup
+	writerWG.Add(1)
+	go func() {
+		defer writerWG.Done()
+		for i := 16; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			s.Append(parser.Entry{Message: fmt.Sprintf("m%d", i)})
+		}
+	}()
+
+	for i := 0; i < 500; i++ {
+		var want []uint64
+		gotStats, gotRows := s.SnapshotSeqs(func(st Stats) []uint64 {
+			want = nil
+			if st.LiveEntries == 0 {
+				return nil
+			}
+			for seq := st.OldestSeq; seq <= st.NewestSeq; seq += 2 {
+				want = append(want, seq)
+			}
+			return want
+		})
+		if len(gotRows) != len(want) {
+			close(stop)
+			writerWG.Wait()
+			t.Fatalf("iter %d: len(rows)=%d, want %d (stats=%+v)", i, len(gotRows), len(want), gotStats)
+		}
+		for idx, w := range want {
+			if gotRows[idx].Seq != w {
+				close(stop)
+				writerWG.Wait()
+				t.Fatalf("iter %d: row[%d].Seq=%d, want %d", i, idx, gotRows[idx].Seq, w)
+			}
+		}
+	}
+
+	close(stop)
+	writerWG.Wait()
+}
