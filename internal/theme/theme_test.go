@@ -126,14 +126,20 @@ func TestNoColorEmitsZeroANSISequences(t *testing.T) {
 		{"Chrome.Muted", nc.Chrome.Muted},
 		{"Chrome.Error", nc.Chrome.Error},
 		{"Status.Bar", nc.Status.Bar},
+		{"Status.BarFill", nc.Status.BarFill},
+		{"Status.BarMetric", nc.Status.BarMetric},
+		{"Status.HeaderRule", nc.Status.HeaderRule},
 		{"Status.LivePill", nc.Status.LivePill},
 		{"Status.PausedPill", nc.Status.PausedPill},
 		{"Status.EOFPill", nc.Status.EOFPill},
 		{"Status.PausedBadge", nc.Status.PausedBadge},
-		{"Status.SearchChip", nc.Status.SearchChip},
 		{"Status.LevelChipError", nc.Status.LevelChipError},
 		{"Search.Bar", nc.Search.Bar},
 		{"Search.ModeRegex", nc.Search.ModeRegex},
+		{"Search.LockedBar", nc.Search.LockedBar},
+		{"Search.LockedPrompt", nc.Search.LockedPrompt},
+		{"Search.LockedMuted", nc.Search.LockedMuted},
+		{"Search.LockedMode", nc.Search.LockedMode},
 		{"Footer.Key", nc.Footer.Key},
 		{"Footer.Desc", nc.Footer.Desc},
 		{"Footer.Sep", nc.Footer.Sep},
@@ -157,6 +163,12 @@ func TestNoColorEmitsZeroANSISequences(t *testing.T) {
 	if strings.Contains(rule, "\x1b") || rule != strings.Repeat("╱", 10) {
 		t.Errorf("NoColor RenderGradientRule = %q, want 10 plain diagonals", rule)
 	}
+	if nc.Status.Wordmark != "tracepipe" || strings.Contains(nc.Status.Wordmark, "\x1b") {
+		t.Errorf("NoColor Wordmark = %q, want plain %q", nc.Status.Wordmark, "tracepipe")
+	}
+	if got := nc.RenderBoldGradientText("tracepipe", nc.Palette.Primary, nc.Palette.Secondary, nc.Palette.BgLeastVisible); got != "tracepipe" {
+		t.Errorf("NoColor RenderBoldGradientText = %q, want plain %q", got, "tracepipe")
+	}
 }
 
 func TestGradientRuleAndContrastInk(t *testing.T) {
@@ -167,6 +179,12 @@ func TestGradientRuleAndContrastInk(t *testing.T) {
 	}
 	if !strings.Contains(rule, "48;2;32;31;38") {
 		t.Errorf("gradient rule missing bgBase background: %q", rule)
+	}
+	if w := lipgloss.Width(th.Status.Wordmark); w != len("tracepipe") {
+		t.Fatalf("Wordmark visual width = %d, want %d", w, len("tracepipe"))
+	}
+	if !strings.Contains(th.Status.Wordmark, "48;2;32;31;38") || !strings.Contains(th.Status.Wordmark, ";1m") && !strings.Contains(th.Status.Wordmark, "[1;") {
+		t.Errorf("Wordmark missing bold gradient on bgBase: %q", th.Status.Wordmark)
 	}
 	if single := th.RenderGradientRule(1, "╱", th.Palette.Primary, th.Palette.Secondary, th.Palette.BgBase); lipgloss.Width(single) != 1 {
 		t.Errorf("single-cell rule width = %d, want 1", lipgloss.Width(single))

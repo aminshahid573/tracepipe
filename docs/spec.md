@@ -76,7 +76,7 @@ Search: plain search is case-insensitive and matches anywhere in the line. Regex
 ## Screens
 - Table columns: TIME, SVC, LVL, TRACE, delta, MESSAGE.
 - Times show in local time; the inspector shows the original value and zone. Entries without a time show no time and keep stream order.
-- Top bar: LIVE or PAUSED, filter chips, count, 60 s volume and error sparkline.
+- Top bar: LIVE or PAUSED pill, level chips, count, 60 s volume and error sparkline.
 - Footer: hints for the current context.
 - Inspector: floating layer, highlighted JSON, stack trace, raw line.
 - Inspector content wraps to the terminal width; the raw line view scrolls horizontally.

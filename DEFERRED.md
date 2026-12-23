@@ -8,13 +8,6 @@
 - Solve in: task or milestone
 - Risk if ignored: Low / Medium / High, one line -->
 
-## [DEF-004] Zebra striping strobes on fast-scrolling transparent terminals
-- Found during: M2.2
-- Area: internal/ui/components/table/render.go
-- What and why: rows keep a stable stripe per entry, but the pattern shifts on every scroll update, which reads as flicker at high ingest rates, especially with transparent/blurred terminal backgrounds.
-- Solve in: M4.1 (theme engine) as a configurable/disabled stripe.
-- Risk if ignored: Low, cosmetic eye strain only.
-
 ## [DEF-003] Group generic indented klog continuation lines
 - Found during: DEF-001
 - Area: internal/ingest/multiline.go
@@ -23,6 +16,12 @@
 - Risk if ignored: Low, continuation lines stay visible as individual entries in stream order without loss.
 
 ## Resolved
+
+## [DEF-004] Zebra striping strobes on fast-scrolling transparent terminals
+- Found during: M2.2
+- Area: internal/ui/components/table/render.go
+- What and why: rows keep a stable stripe per entry, but the pattern shifts on every scroll update, which reads as flicker at high ingest rates, especially with transparent/blurred terminal backgrounds.
+- Resolved: switched table zebra striping to on-screen row index (`i%2`) so the stripe stays fixed while entries scroll through it, with selected rows overriding.
 
 ## [DEF-002] Expose ring buffer byte cap (128 MiB default) as a CLI flag
 - Found during: M1.6

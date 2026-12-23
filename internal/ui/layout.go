@@ -6,20 +6,27 @@ package ui
 const minFooterWidth = 20
 
 type screenLayout struct {
-	width       int
-	height      int
-	showSearch  bool
-	searchY     int
-	showSources bool
-	showError   bool
-	showFooter  bool
-	tableY      int
-	tableHeight int
+	width          int
+	height         int
+	marginX        int
+	marginY        int
+	contentW       int
+	contentH       int
+	showHeaderRule bool
+	showSearch     bool
+	searchY        int
+	showSources    bool
+	showError      bool
+	showFooter     bool
+	tableY         int
+	tableHeight    int
 }
 
-// computeLayout divides the terminal area into top status line, optional
-// single-line search bar, optional error and source lines, the main virtualized
-// table viewport, and an optional context footer line.
+// computeLayout insets the app by a 1-cell outer margin on all four sides
+// (when width >= 4 / height >= 4) and divides the inner area into the top
+// header line, a 1-line separator rule below it (when contentH >= 3), an
+// optional single-line search bar directly below the rule, optional error and
+// source lines, the virtualized table viewport, and an optional context footer.
 func computeLayout(width, height int, hasSearch, hasSources, hasError bool) screenLayout {
 	if width <= 0 || height <= 0 {
 		return screenLayout{
@@ -32,33 +39,53 @@ func computeLayout(width, height int, hasSearch, hasSources, hasError bool) scre
 		}
 	}
 
-	l := screenLayout{
-		width:  width,
-		height: height,
+	marginX := 0
+	if width >= 4 {
+		marginX = 1
+	}
+	marginY := 0
+	if height >= 4 {
+		marginY = 1
 	}
 
-	used := 1 // primary status line (always 1 line)
-	if hasSearch && used < height {
-		l.showSearch = true
-		l.searchY = used
+	contentW := width - 2*marginX
+	contentH := height - 2*marginY
+
+	l := screenLayout{
+		width:    width,
+		height:   height,
+		marginX:  marginX,
+		marginY:  marginY,
+		contentW: contentW,
+		contentH: contentH,
+	}
+
+	used := 1 // primary header line (always 1 line)
+	if contentH >= 3 {
+		l.showHeaderRule = true
 		used++
 	}
-	if hasError && used < height {
+	if hasSearch && used < contentH {
+		l.showSearch = true
+		l.searchY = marginY + used
+		used++
+	}
+	if hasError && used < contentH {
 		l.showError = true
 		used++
 	}
 	// Reserve sources line only when enough vertical space remains for table + footer.
-	if hasSources && height-used >= 4 {
+	if hasSources && contentH-used >= 4 {
 		l.showSources = true
 		used++
 	}
-	l.tableY = used
-	if width >= minFooterWidth && height-used >= 2 {
+	l.tableY = marginY + used
+	if width >= minFooterWidth && contentH-used >= 2 {
 		l.showFooter = true
 		used++
 	}
 
-	l.tableHeight = height - used
+	l.tableHeight = contentH - used
 	if l.tableHeight < 0 {
 		l.tableHeight = 0
 	}

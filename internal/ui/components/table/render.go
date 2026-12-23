@@ -137,11 +137,7 @@ func (m Model) View() string {
 		}
 		logicalIdx := m.windowStart + i
 		selected := logicalIdx == m.cursor
-		stripeKey := row.Seq
-		if stripeKey == 0 {
-			stripeKey = uint64(logicalIdx)
-		}
-		zebra := !selected && (stripeKey%2 == 1)
+		zebra := !selected && (i%2 == 1)
 
 		var delta time.Duration
 		hasDelta := false

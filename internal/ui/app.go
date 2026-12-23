@@ -343,7 +343,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		lay := m.currentLayout()
 		if lay.tableHeight > 0 &&
-			msg.X >= 0 && msg.X < lay.width &&
+			msg.X >= lay.marginX && msg.X < lay.marginX+lay.contentW &&
 			msg.Y >= lay.tableY && msg.Y < lay.tableY+lay.tableHeight {
 			if m.table.ClickRow(msg.Y - lay.tableY) {
 				m.syncFromStore()
@@ -455,13 +455,19 @@ func (m Model) View() tea.View {
 		var b strings.Builder
 		b.WriteString(m.plainStatusLine())
 		b.WriteByte('\n')
-		if m.searchOpen {
+		if m.searchOpen || m.filter.search.Active() {
+			isRegex := m.searchRegex
+			query := m.searchInput.Value()
+			if !m.searchOpen {
+				isRegex = m.filter.search.Regex()
+				query = m.filter.search.Query()
+			}
 			modeTag := "[TEXT]"
-			if m.searchRegex {
+			if isRegex {
 				modeTag = "[REGEX]"
 			}
-			fmt.Fprintf(&b, "search %s: %s", modeTag, sanitizeInline(m.searchInput.Value()))
-			if m.searchErr != "" {
+			fmt.Fprintf(&b, "search %s: %s", modeTag, sanitizeInline(query))
+			if m.searchOpen && m.searchErr != "" {
 				fmt.Fprintf(&b, " (err: %s)", sanitizeInline(m.searchErr))
 			}
 			b.WriteByte('\n')
@@ -504,33 +510,61 @@ func (m Model) View() tea.View {
 	mutedStyle := m.theme.Chrome.Muted
 	errStyle := m.theme.Chrome.Error
 	blankBgLine := m.theme.Chrome.BaseBG.Render(strings.Repeat(" ", m.width))
+	sidePad := ""
+	if lay.marginX > 0 {
+		sidePad = m.theme.Chrome.BaseBG.Render(strings.Repeat(" ", lay.marginX))
+	}
+	frameRow := func(row string) string {
+		if lay.marginX <= 0 {
+			return row
+		}
+		return sidePad + row + sidePad
+	}
+	frameBlock := func(block string) string {
+		if lay.marginX <= 0 || block == "" {
+			return block
+		}
+		parts := strings.Split(block, "\n")
+		for i, p := range parts {
+			parts[i] = sidePad + p + sidePad
+		}
+		return strings.Join(parts, "\n")
+	}
 
-	sections := make([]string, 0, 6)
+	sections := make([]string, 0, 9)
 	lineCount := 0
-	sections = append(sections, m.renderStatusBar())
-	lineCount++
-	if lay.showSearch {
-		bar, cursor := m.renderSearchBar(lay.searchY)
-		sections = append(sections, bar)
+	if lay.marginY > 0 {
+		sections = append(sections, blankBgLine)
 		lineCount++
-		if cursor != nil && !m.helpOpen {
+	}
+	sections = append(sections, frameRow(m.renderHeader(lay.contentW)))
+	lineCount++
+	if lay.showHeaderRule {
+		sections = append(sections, frameRow(m.renderHeaderRule(lay.contentW)))
+		lineCount++
+	}
+	if lay.showSearch {
+		bar, cursor := m.renderSearchBar(lay.contentW, lay.marginX, lay.searchY)
+		sections = append(sections, frameRow(bar))
+		lineCount++
+		if m.searchOpen && cursor != nil && !m.helpOpen {
 			v.Cursor = cursor
 		}
 	}
 	if lay.showError {
-		sections = append(sections, renderSingleLine("ingest error: "+m.ingestErr, m.width, errStyle))
+		sections = append(sections, frameRow(renderSingleLine("ingest error: "+m.ingestErr, lay.contentW, errStyle)))
 		lineCount++
 	}
 	if lay.showSources {
-		sections = append(sections, renderSingleLine("sources: "+strings.Join(m.sources, ", "), m.width, mutedStyle))
+		sections = append(sections, frameRow(renderSingleLine("sources: "+strings.Join(m.sources, ", "), lay.contentW, mutedStyle)))
 		lineCount++
 	}
 	if lay.tableHeight > 0 {
-		sections = append(sections, m.table.View())
+		sections = append(sections, frameBlock(m.table.View()))
 		lineCount += lay.tableHeight
 	}
 	if lay.showFooter {
-		sections = append(sections, m.renderFooter(m.width))
+		sections = append(sections, frameRow(m.renderFooter(lay.contentW)))
 		lineCount++
 	}
 	for lineCount < m.height {
@@ -781,48 +815,37 @@ func (m Model) plainStatusLine() string {
 	if chip := m.levelChipLabel(); chip != "" {
 		fmt.Fprintf(&b, " %s", chip)
 	}
-	if chip := m.searchChipLabel(); chip != "" {
-		fmt.Fprintf(&b, " %s", chip)
-	}
 	b.WriteString(m.statusMetrics())
 	return b.String()
 }
 
-func (m Model) renderLevelChip() string {
+func (m Model) renderLevelChip(barWidth int) string {
 	if !m.filter.levels.Active() {
 		return ""
 	}
 	padStyle := m.theme.Status.LevelChipPad
 	errStyle := m.theme.Status.LevelChipError
 
-	pad := " "
-	if m.width < 16 {
-		pad = ""
-	}
-
 	if m.filter.levels.IsErrorsOnly() {
 		label := "ERR ONLY"
-		if m.width < 24 {
+		if barWidth < 24 {
 			label = "ERR"
 		}
-		return errStyle.Render(pad + label + pad)
+		return errStyle.Render(label)
 	}
 	if m.filter.levels.NoneEnabled() {
 		label := "lvl:NONE"
-		if m.width < 24 {
+		if barWidth < 24 {
 			label = "NONE"
 		}
-		return errStyle.Render(pad + label + pad)
+		return errStyle.Render(label)
 	}
 
-	useSingleLetter := m.width < 44
-	showPrefix := m.width >= 24
-	showCommas := m.width >= 16
+	useSingleLetter := barWidth < 44
+	showPrefix := barWidth >= 24
+	showCommas := barWidth >= 14
 
 	var b strings.Builder
-	if pad != "" {
-		b.WriteString(padStyle.Render(pad))
-	}
 	if showPrefix {
 		b.WriteString(padStyle.Render("lvl:"))
 	}
@@ -861,18 +884,41 @@ func (m Model) renderLevelChip() string {
 		}
 		b.WriteString(st.Render(tok))
 	}
-	if pad != "" {
-		b.WriteString(padStyle.Render(pad))
-	}
 	return b.String()
+}
+
+const (
+	headerDiagGlyph = "╱"
+	headerRuleGlyph = "─"
+	minHeaderDiags  = 3
+)
+
+func (m Model) renderHeaderRule(width int) string {
+	if width <= 0 {
+		return ""
+	}
+	return m.theme.Status.HeaderRule.Render(strings.Repeat(headerRuleGlyph, width))
 }
 
 func (m Model) renderStatusBar() string {
 	if m.width <= 0 {
 		return ""
 	}
+	lay := m.currentLayout()
+	inner := m.renderHeader(lay.contentW)
+	if lay.marginX <= 0 {
+		return inner
+	}
+	pad := m.theme.Chrome.BaseBG.Render(strings.Repeat(" ", lay.marginX))
+	return pad + inner + pad
+}
+
+func (m Model) renderHeader(width int) string {
+	if width <= 0 {
+		return ""
+	}
 	st := m.theme.Status
-	baseStyle := st.Bar
+	fillStyle := st.BarFill
 	metricStyle := st.BarMetric
 	evictedStyle := st.Evicted
 	droppedStyle := st.Dropped
@@ -887,50 +933,86 @@ func (m Model) renderStatusBar() string {
 		pillStyle = st.LivePill
 	}
 
-	var b strings.Builder
-	if m.width >= 20 {
-		b.WriteString(metricStyle.Render(" "))
+	insetW := 1
+	if width < 10 {
+		insetW = 0
 	}
+	innerW := width - 2*insetW
+	if innerW < 0 {
+		innerW = 0
+	}
+	space := fillStyle.Render(" ")
+
+	// Build candidate left segments. State pill has highest priority; on narrow
+	// widths the wordmark drops before the pill and before active chips/badges.
 	pillLabel := m.stateLabel()
-	if m.width >= 14 {
+	if width >= 14 {
 		pillLabel = " " + pillLabel + " "
 	}
-	b.WriteString(pillStyle.Render(pillLabel))
+	pillRendered := pillStyle.Render(pillLabel)
+	pillW := lipgloss.Width(pillRendered)
+	if pillW > innerW {
+		unpadded := pillStyle.Render(m.stateLabel())
+		if lipgloss.Width(unpadded) <= innerW {
+			pillRendered = unpadded
+			pillW = lipgloss.Width(pillRendered)
+		} else {
+			pillRendered = pillStyle.Render(truncateInline(m.stateLabel(), innerW))
+			pillW = lipgloss.Width(pillRendered)
+		}
+	}
 
+	var pausedBadge string
+	pausedBadgeW := 0
 	if m.paused && m.pausedNew > 0 {
-		b.WriteString(metricStyle.Render(" "))
-		badgeText := fmt.Sprintf("+%d new", m.pausedNew)
-		if m.width >= 24 {
-			badgeText = " " + badgeText + " "
+		txt := fmt.Sprintf("+%d new", m.pausedNew)
+		if width >= 24 {
+			txt = " " + txt + " "
 		}
-		b.WriteString(st.PausedBadge.Render(badgeText))
+		pausedBadge = st.PausedBadge.Render(txt)
+		pausedBadgeW = lipgloss.Width(pausedBadge)
 	}
 
-	hasChipsOrBadge := m.filter.levels.Active() || m.filter.search.Active() || (m.paused && m.pausedNew > 0)
-	compactPrefix := m.width < 20 || (m.width < 32 && hasChipsOrBadge)
-	if !compactPrefix {
-		b.WriteString(metricStyle.Render(" "))
-		b.WriteString(baseStyle.Render("tracepipe"))
+	lvlChip := m.renderLevelChip(width)
+	lvlChipW := lipgloss.Width(lvlChip)
+
+	wordmark := st.Wordmark
+	wordmarkW := lipgloss.Width(wordmark)
+
+	extrasW := 0
+	if pausedBadgeW > 0 {
+		extrasW += 1 + pausedBadgeW
 	}
-	if lvlChip := m.renderLevelChip(); lvlChip != "" {
-		b.WriteString(metricStyle.Render(" "))
-		b.WriteString(lvlChip)
+	lvlReserve := 0
+	if lvlChipW > 0 {
+		lvlReserve = 1 + lvlChipW
 	}
-	if m.filter.search.Active() {
-		chipCap := maxSearchChipWidth
-		if m.width < 40 {
-			chipCap = 10
-		} else if m.width < 60 {
-			chipCap = 16
+	showWordmark := width >= 20 && pillW+1+wordmarkW+extrasW+lvlReserve <= innerW
+
+	var leftBuf strings.Builder
+	leftBuf.WriteString(pillRendered)
+	leftW := pillW
+
+	appendLeft := func(seg string, segW int) {
+		if segW <= 0 || leftW+1+segW > innerW {
+			return
 		}
-		if chip := m.searchChipLabelCapped(chipCap); chip != "" {
-			b.WriteString(metricStyle.Render(" "))
-			b.WriteString(st.SearchChip.Render(" " + chip + " "))
-		}
+		leftBuf.WriteString(space)
+		leftBuf.WriteString(seg)
+		leftW += 1 + segW
 	}
 
-	// Append metrics as whole tokens in priority order so narrow terminals
-	// drop low-priority metrics cleanly instead of clipping tokens mid-word.
+	if pausedBadgeW > 0 {
+		appendLeft(pausedBadge, pausedBadgeW)
+	}
+	if showWordmark {
+		appendLeft(wordmark, wordmarkW)
+	}
+	leftStr := leftBuf.String()
+
+	// Build right-side segments in priority order: active level chip first
+	// (positioned after tracepipe and the diagonal filler), followed by whole
+	// metric tokens: matches, entries, dropped, evicted, traces, total, mode.
 	type statusMetric struct {
 		text  string
 		style lipgloss.Style
@@ -964,26 +1046,63 @@ func (m Model) renderStatusBar() string {
 		statusMetric{text: "mode:" + m.mode.String(), style: metricStyle},
 	)
 
-	usedW := lipgloss.Width(b.String())
-	sepRendered := metricStyle.Render("  ")
+	// Pack level chip + as many whole right-side metrics as fit while
+	// preserving at least a 1-cell gap after the left section.
+	availRight := innerW - leftW - 1
+	metricSep := fillStyle.Render("  ")
+	var rightBuf strings.Builder
+	rightW := 0
+	rightCount := 0
+	if lvlChipW > 0 && lvlChipW <= availRight {
+		rightBuf.WriteString(lvlChip)
+		rightW = lvlChipW
+		rightCount = 1
+	}
 	for _, mt := range metrics {
 		tw := lipgloss.Width(mt.text)
-		if usedW+2+tw > m.width {
+		needed := tw
+		if rightCount > 0 {
+			needed += 2
+		}
+		if rightW+needed > availRight {
 			continue
 		}
-		b.WriteString(sepRendered)
-		b.WriteString(mt.style.Render(mt.text))
-		usedW += 2 + tw
+		if rightCount > 0 {
+			rightBuf.WriteString(metricSep)
+			rightW += 2
+		}
+		rightBuf.WriteString(mt.style.Render(mt.text))
+		rightW += tw
+		rightCount++
+	}
+	rightStr := rightBuf.String()
+
+	// Middle filler: Primary -> Secondary gradient ╱ diagonal pattern on bgBase
+	// (at least minHeaderDiags glyphs with 1-cell breathing room on each side).
+	gapW := innerW - leftW - rightW
+	var midStr string
+	switch {
+	case gapW <= 0:
+		midStr = ""
+	case rightW > 0 && gapW >= minHeaderDiags+2:
+		p := m.theme.Palette
+		midStr = space + m.theme.RenderGradientRule(gapW-2, headerDiagGlyph, p.Primary, p.Secondary, p.BgBase) + space
+	default:
+		midStr = fillStyle.Render(strings.Repeat(" ", gapW))
 	}
 
-	line := b.String()
+	insetStr := ""
+	if insetW > 0 {
+		insetStr = space
+	}
+	line := insetStr + leftStr + midStr + rightStr + insetStr
 	w := lipgloss.Width(line)
-	if w > m.width {
-		line = lipgloss.NewStyle().MaxWidth(m.width).TabWidth(1).Render(line)
+	if w > width {
+		line = lipgloss.NewStyle().MaxWidth(width).TabWidth(1).Render(line)
 		w = lipgloss.Width(line)
 	}
-	if w < m.width {
-		line += metricStyle.Render(strings.Repeat(" ", m.width-w))
+	if w < width {
+		line += fillStyle.Render(strings.Repeat(" ", width-w))
 	}
 	return line
 }
@@ -1016,21 +1135,40 @@ func (m *Model) applySearchInputStyles() {
 	}
 }
 
-func (m Model) renderSearchBar(searchY int) (string, *tea.Cursor) {
+func (m Model) renderSearchBar(width, marginX, searchY int) (string, *tea.Cursor) {
+	if width <= 0 {
+		return "", nil
+	}
 	ss := m.theme.Search
+	editing := m.searchOpen
 	barStyle := ss.Bar
 	mutedBarStyle := ss.Muted
 	errBarStyle := ss.Error
 	modeStyle := ss.ModeText
-	if m.searchRegex {
+	isRegex := m.searchRegex
+	if !editing {
+		barStyle = ss.LockedBar
+		mutedBarStyle = ss.LockedMuted
+		modeStyle = ss.LockedMode
+		isRegex = m.filter.search.Regex()
+	} else if isRegex {
 		modeStyle = ss.ModeRegex
+	}
+
+	insetW := 1
+	if width < 12 {
+		insetW = 0
+	}
+	innerW := width - 2*insetW
+	if innerW < 0 {
+		innerW = 0
 	}
 
 	// Build right-side badge + optional inline error or match count within a
 	// bounded width budget so the input always retains usable columns.
 	modeText := "[TEXT]"
 	shortModeText := "[TX]"
-	if m.searchRegex {
+	if isRegex {
 		modeText = "[REGEX]"
 		shortModeText = "[RE]"
 	}
@@ -1038,20 +1176,20 @@ func (m Model) renderSearchBar(searchY int) (string, *tea.Cursor) {
 	var rightStr string
 	rightW := 0
 
-	if m.width >= 12 {
+	if innerW >= 10 {
 		badge := modeText
-		if m.width < 24 {
+		if innerW < 22 {
 			badge = shortModeText
 		}
 		badgeRendered := barStyle.Render(" ") + modeStyle.Render(badge)
 		badgeW := lipgloss.Width(badgeRendered)
 
 		var detailRendered string
-		maxRight := m.width / 2
-		if m.searchErr != "" {
+		maxRight := innerW / 2
+		if editing && m.searchErr != "" {
 			// Give errors slightly more room on wide terminals so the reason is readable.
-			if m.width >= 40 {
-				maxRight = (m.width * 3) / 5
+			if innerW >= 38 {
+				maxRight = (innerW * 3) / 5
 			}
 			avail := maxRight - badgeW
 			if avail >= 6 {
@@ -1073,17 +1211,17 @@ func (m Model) renderSearchBar(searchY int) (string, *tea.Cursor) {
 			}
 		}
 
-		candidate := badgeRendered + detailRendered + barStyle.Render(" ")
-		if cw := lipgloss.Width(candidate); cw < m.width-4 {
+		candidate := badgeRendered + detailRendered
+		if cw := lipgloss.Width(candidate); cw < innerW-4 {
 			rightStr = candidate
 			rightW = cw
-		} else if badgeW < m.width-4 {
+		} else if badgeW < innerW-4 {
 			rightStr = badgeRendered
 			rightW = badgeW
 		}
 	}
 
-	leftW := m.width - rightW
+	leftW := innerW - rightW
 	if leftW < 0 {
 		leftW = 0
 	}
@@ -1091,38 +1229,57 @@ func (m Model) renderSearchBar(searchY int) (string, *tea.Cursor) {
 	var leftStr string
 	var cursor *tea.Cursor
 
-	ti := m.searchInput
-	promptW := lipgloss.Width(ti.Prompt)
-	if leftW <= promptW+1 {
-		leftStr = renderSingleLine(ti.Prompt+sanitizeInline(ti.Value()), leftW, barStyle)
+	if !editing {
+		prompt := "/ "
+		if isRegex {
+			prompt = "r/ "
+		}
+		query := sanitizeInline(m.filter.search.Query())
+		promptW := lipgloss.Width(prompt)
+		if leftW <= promptW {
+			leftStr = renderSingleLine(prompt+query, leftW, ss.LockedPrompt)
+		} else {
+			leftStr = ss.LockedPrompt.Render(prompt) + renderSingleLine(query, leftW-promptW, barStyle)
+		}
 	} else {
-		// textinput renders Prompt + (Width + 1) cells; leave 1 cell for cursor slot.
-		ti.SetWidth(leftW - promptW - 1)
-		leftStr = ti.View()
-		if gotW := lipgloss.Width(leftStr); gotW > leftW {
-			leftStr = lipgloss.NewStyle().MaxWidth(leftW).Render(leftStr)
-			gotW = lipgloss.Width(leftStr)
-			if gotW < leftW {
+		ti := m.searchInput
+		promptW := lipgloss.Width(ti.Prompt)
+		if leftW <= promptW+1 {
+			leftStr = renderSingleLine(ti.Prompt+sanitizeInline(ti.Value()), leftW, barStyle)
+		} else {
+			// textinput renders Prompt + (Width + 1) cells; leave 1 cell for cursor slot.
+			ti.SetWidth(leftW - promptW - 1)
+			leftStr = ti.View()
+			if gotW := lipgloss.Width(leftStr); gotW > leftW {
+				leftStr = lipgloss.NewStyle().MaxWidth(leftW).Render(leftStr)
+				gotW = lipgloss.Width(leftStr)
+				if gotW < leftW {
+					leftStr += barStyle.Render(strings.Repeat(" ", leftW-gotW))
+				}
+			} else if gotW < leftW {
 				leftStr += barStyle.Render(strings.Repeat(" ", leftW-gotW))
 			}
-		} else if gotW < leftW {
-			leftStr += barStyle.Render(strings.Repeat(" ", leftW-gotW))
-		}
-		if c := ti.Cursor(); c != nil {
-			c.Y += searchY
-			if c.X >= 0 && c.X < leftW && c.Y >= 0 && c.Y < m.height {
-				cursor = c
+			if c := ti.Cursor(); c != nil {
+				c.X += marginX + insetW
+				c.Y += searchY
+				if c.X >= marginX+insetW && c.X < marginX+insetW+leftW && c.Y >= 0 && c.Y < m.height {
+					cursor = c
+				}
 			}
 		}
 	}
 
-	line := leftStr + rightStr
-	if w := lipgloss.Width(line); w < m.width {
-		line += barStyle.Render(strings.Repeat(" ", m.width-w))
-	} else if w > m.width {
-		line = lipgloss.NewStyle().MaxWidth(m.width).Render(line)
-		if w2 := lipgloss.Width(line); w2 < m.width {
-			line += barStyle.Render(strings.Repeat(" ", m.width-w2))
+	insetStr := ""
+	if insetW > 0 {
+		insetStr = barStyle.Render(" ")
+	}
+	line := insetStr + leftStr + rightStr + insetStr
+	if w := lipgloss.Width(line); w < width {
+		line += barStyle.Render(strings.Repeat(" ", width-w))
+	} else if w > width {
+		line = lipgloss.NewStyle().MaxWidth(width).Render(line)
+		if w2 := lipgloss.Width(line); w2 < width {
+			line += barStyle.Render(strings.Repeat(" ", width-w2))
 		}
 	}
 	return line, cursor
@@ -1367,6 +1524,7 @@ func (m *Model) clearFiltersAndRestore() {
 	m.applySearchInputStyles()
 
 	m.resetFilterCache()
+	m.resizeTable()
 	if m.preFilterScroll != nil {
 		s := *m.preFilterScroll
 		m.table.RestorePosition(s.follow, s.selectedSeq, s.cursor, s.offset)
@@ -1448,12 +1606,13 @@ func (m *Model) handleNavKey(msg tea.KeyPressMsg) bool {
 func (m Model) currentLayout() screenLayout {
 	hasSources := m.mode == ModeFiles && len(m.sources) > 0
 	hasErr := m.ingestErr != ""
-	return computeLayout(m.width, m.height, m.searchOpen, hasSources, hasErr)
+	showSearchBar := m.searchOpen || m.filter.search.Active()
+	return computeLayout(m.width, m.height, showSearchBar, hasSources, hasErr)
 }
 
 func (m *Model) resizeTable() {
 	lay := m.currentLayout()
-	m.table.SetSize(lay.width, lay.tableHeight)
+	m.table.SetSize(lay.contentW, lay.tableHeight)
 }
 
 func (m *Model) togglePause() {

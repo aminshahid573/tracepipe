@@ -110,6 +110,37 @@ func (t Theme) RenderGradientRule(count int, glyph string, from, to, bg color.Co
 	return b.String()
 }
 
+// RenderBoldGradientText renders text in bold with a smooth horizontal
+// foreground blend from from to to on bg. When NoColor is active, it returns
+// plain text with zero ANSI sequences.
+func (t Theme) RenderBoldGradientText(text string, from, to, bg color.Color) string {
+	if text == "" || t.Palette.NoColor {
+		return text
+	}
+	runes := []rune(text)
+	if len(runes) == 1 {
+		st := lipgloss.NewStyle().Bold(true)
+		if from != nil {
+			st = st.Foreground(from)
+		}
+		if bg != nil {
+			st = st.Background(bg)
+		}
+		return st.Render(text)
+	}
+	stops := lipgloss.Blend1D(len(runes), from, to)
+	base := lipgloss.NewStyle().Bold(true)
+	if bg != nil {
+		base = base.Background(bg)
+	}
+	var b strings.Builder
+	b.Grow(len(runes) * 28)
+	for i, r := range runes {
+		b.WriteString(base.Foreground(stops[i]).Render(string(r)))
+	}
+	return b.String()
+}
+
 // ContrastInk picks whichever of inkA or inkB achieves higher WCAG 2 contrast
 // against fill. Returns nil when fill is nil.
 func ContrastInk(fill, inkA, inkB color.Color) color.Color {

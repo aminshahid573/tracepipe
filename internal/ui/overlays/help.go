@@ -14,7 +14,7 @@ const (
 	DefaultWheelLines = 3
 
 	helpTwoColMinWidth = 64
-	helpMaxModalWidth  = 74
+	helpMaxModalWidth  = DefaultDialogMaxWidth
 )
 
 // HelpItem represents a single key-binding help entry.
@@ -245,8 +245,8 @@ func (h Help) resolveLayout() (lay DialogLayout, twoCol bool, totalBody int) {
 	}
 
 	lay = ComputeDialogLayout(h.termW, h.termH, helpMaxModalWidth, 0, totalBody, false, true)
-	// If adding the scrollbar pushed bodyW below the two-column threshold, fall
-	// back cleanly to a single column so key/desc columns never cramp.
+	// If adding the scrollbar pushed usable content width below the two-column
+	// threshold, fall back cleanly to a single column so key/desc columns never cramp.
 	if twoCol && lay.BodyW < helpTwoColMinWidth {
 		twoCol = false
 		totalBody = len(singleRows)
