@@ -175,6 +175,73 @@ func TestStripPrefix(t *testing.T) {
 		}
 	})
 
+	t.Run("klog severity prefixes", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			in          string
+			wantSvc     string
+			wantHasTime bool
+			wantLevel   string
+			wantBody    string
+		}{
+			{
+				name:        "k8s timestamp + I klog",
+				in:          "2026-12-23T10:00:07.290112233Z I1223 10:00:07.290000       1 leaderelection.go:258] successfully renewed lease prod/payments",
+				wantHasTime: true,
+				wantLevel:   "INFO",
+				wantBody:    "successfully renewed lease prod/payments",
+			},
+			{
+				name:      "standalone W klog",
+				in:        "W0105 09:12:33.123456 12345 controller.go:42] retrying reconcile",
+				wantLevel: "WARN",
+				wantBody:  "retrying reconcile",
+			},
+			{
+				name:      "standalone E klog",
+				in:        "E1223 10:00:08.000001       1 pkg/reflector.go:147] watch failed",
+				wantLevel: "ERROR",
+				wantBody:  "watch failed",
+			},
+			{
+				name:      "standalone F klog maps to ERROR",
+				in:        "F1223 10:00:09.500000     102 server.go:99] fatal bind error",
+				wantLevel: "ERROR",
+				wantBody:  "fatal bind error",
+			},
+			{
+				name:        "compose + k8s timestamp + klog",
+				in:          "kube-1 | 2026-12-23T10:00:07.290Z W1223 10:00:07.290000 1 main.go:10]   indented msg",
+				wantSvc:     "kube-1",
+				wantHasTime: true,
+				wantLevel:   "WARN",
+				wantBody:    "  indented msg",
+			},
+			{
+				name:      "header-only klog without trailing space",
+				in:        "I1223 10:00:07.290000       1 leaderelection.go:258]",
+				wantLevel: "INFO",
+				wantBody:  "",
+			},
+			{
+				name:        "k8s timestamp + header-only klog with trailing space",
+				in:          "2026-12-23T10:00:07.290Z E1223 10:00:07.290000 1 leaderelection.go:258] ",
+				wantHasTime: true,
+				wantLevel:   "ERROR",
+				wantBody:    "",
+			},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				got := StripPrefix(tc.in)
+				if got.Service != tc.wantSvc || got.HasTime != tc.wantHasTime || got.Level != tc.wantLevel || got.Body != tc.wantBody {
+					t.Errorf("StripPrefix(%q) = %+v, want svc=%q hasTime=%v level=%q body=%q",
+						tc.in, got, tc.wantSvc, tc.wantHasTime, tc.wantLevel, tc.wantBody)
+				}
+			})
+		}
+	})
+
 	t.Run("non-matching prefixes stay untouched", func(t *testing.T) {
 		inputs := []string{
 			`{"time":"2026-12-23T10:00:00Z","msg":"json"}`,
@@ -184,14 +251,63 @@ func TestStripPrefix(t *testing.T) {
 			`2026-12-23 10:00:06.210 UTC [51] LOG: postgres line`,
 			`2026-99-99T10:00:07Z invalid date`,
 			`10.0.0.14 - - [23/Dec/2026:10:00:10 +0000] "GET /healthz HTTP/1.1" 200 2`,
-			`I1223 10:00:07.290000       1 leaderelection.go:258] renewed lease`,
+			`D1223 10:00:07.290000       1 leaderelection.go:258] unsupported severity D`,
+			`I1323 10:00:07.290000       1 leaderelection.go:258] invalid month 13`,
+			`I1223 25:00:07.290000       1 leaderelection.go:258] invalid hour 25`,
+			`I1223 10:00:07.290000       1 leaderelection.go:abc] non-numeric line`,
+			`I1223 10:00:07.290000       1 leaderelection.go:258]no-space-after-bracket`,
+			`I1223 10:00:07.290000       1 leaderelection.go] missing line number`,
 			``,
 		}
 		for _, in := range inputs {
 			got := StripPrefix(in)
-			if got.Service != "" || got.HasTime || got.Body != in {
+			if got.Service != "" || got.HasTime || got.Level != "" || got.Body != in {
 				t.Errorf("StripPrefix(%q) = %+v, want untouched", in, got)
 			}
+		}
+	})
+
+	t.Run("header-only klog line is kept by grouper and not skipped as blank", func(t *testing.T) {
+		input := strings.Join([]string{
+			"2026-12-23T10:00:07.000Z I1223 10:00:07.000000       1 leaderelection.go:258]",
+			"2026-12-23T10:00:08.000Z W1223 10:00:08.000000       1 leaderelection.go:259] ",
+			"",
+			"2026-12-23T10:00:09.000Z E1223 10:00:09.000000       1 leaderelection.go:260] after blank",
+		}, "\n") + "\n"
+
+		recs := readAllRecords(t, NewRecordReader(strings.NewReader(input)))
+		if len(recs) != 3 {
+			t.Fatalf("got %d records, want 3: %+v", len(recs), recs)
+		}
+		if recs[0].LevelFallback != "INFO" || recs[0].Text != "" || !recs[0].HasTimeFallback || recs[0].LineNum != 1 {
+			t.Errorf("rec 0 = %+v, want INFO empty text with time", recs[0])
+		}
+		if recs[1].LevelFallback != "WARN" || recs[1].Text != "" || !recs[1].HasTimeFallback || recs[1].LineNum != 2 {
+			t.Errorf("rec 1 = %+v, want WARN empty text with time", recs[1])
+		}
+		if recs[2].LevelFallback != "ERROR" || recs[2].Text != "after blank" || recs[2].LineNum != 4 {
+			t.Errorf("rec 2 = %+v, want ERROR 'after blank' line 4", recs[2])
+		}
+	})
+
+	t.Run("klog header flushes active stack trace and does not attach", func(t *testing.T) {
+		input := strings.Join([]string{
+			"2026-12-23T10:00:07.000Z E1223 10:00:07.000000 1 handler.go:12] request failed",
+			"2026-12-23T10:00:07.001Z Traceback (most recent call last):",
+			"2026-12-23T10:00:07.001Z   File \"app.py\", line 1",
+			"2026-12-23T10:00:07.001Z ValueError: bad",
+			"2026-12-23T10:00:07.002Z I1223 10:00:07.002000 1 handler.go:20]   indented next entry",
+		}, "\n") + "\n"
+
+		recs := readAllRecords(t, NewRecordReader(strings.NewReader(input)))
+		if len(recs) != 2 {
+			t.Fatalf("got %d records, want 2: %+v", len(recs), recs)
+		}
+		if recs[0].LevelFallback != "ERROR" || recs[0].Text != "request failed" || recs[0].LineCount != 4 {
+			t.Errorf("rec 0 = %+v, want ERROR with 4-line traceback", recs[0])
+		}
+		if recs[1].LevelFallback != "INFO" || recs[1].Text != "  indented next entry" || recs[1].LineCount != 1 {
+			t.Errorf("rec 1 = %+v, want separate INFO entry", recs[1])
 		}
 	})
 }
@@ -600,7 +716,7 @@ func TestRecordReaderFixtures(t *testing.T) {
 		}
 	})
 
-	t.Run("k8s-mixed.log parses timestamps and preserves klog and plain bodies", func(t *testing.T) {
+	t.Run("k8s-mixed.log parses timestamps, klog severity prefixes, and plain bodies", func(t *testing.T) {
 		recs := readAllRecords(t, NewRecordReader(openFixture(t, "k8s-mixed.log")))
 		if len(recs) != 5 {
 			t.Fatalf("got %d records, want 5", len(recs))
@@ -613,10 +729,17 @@ func TestRecordReaderFixtures(t *testing.T) {
 			"2026-12-23T10:00:07.612987654Z",
 			"",
 		}
+		wantLevels := []string{
+			"",
+			"",
+			"INFO",
+			"",
+			"",
+		}
 		wantTextPrefix := []string{
 			`{"level":"info","service":"payments","msg":"charge started"`,
 			`{"@timestamp":"2026-12-23T10:00:07.175Z","log.level":"warn"`,
-			`I1223 10:00:07.290000       1 leaderelection.go:258] successfully renewed lease prod/payments`,
+			`successfully renewed lease prod/payments`,
 			`{"severity":"ERROR","service":"payments","event":"charge failed"`,
 			`plain line without kubernetes timestamp`,
 		}
@@ -628,6 +751,9 @@ func TestRecordReaderFixtures(t *testing.T) {
 			}
 			if r.ServiceFallback != "" {
 				t.Errorf("record %d unexpected ServiceFallback = %q", i+1, r.ServiceFallback)
+			}
+			if r.LevelFallback != wantLevels[i] {
+				t.Errorf("record %d LevelFallback = %q, want %q", i+1, r.LevelFallback, wantLevels[i])
 			}
 			if wantTimes[i] == "" {
 				if r.HasTimeFallback {
@@ -808,10 +934,23 @@ func TestRecordReaderFixtures(t *testing.T) {
 	})
 }
 
+func isKnownPrefixLevel(lvl string) bool {
+	switch lvl {
+	case "", "INFO", "WARN", "ERROR":
+		return true
+	default:
+		return false
+	}
+}
+
 func FuzzStripPrefixAndGrouper(f *testing.F) {
 	seeds := []string{
 		`api-1  | {"msg":"ok"}`,
 		`2026-12-23T10:00:07.015432100Z {"msg":"k8s"}`,
+		`2026-12-23T10:00:07.290112233Z I1223 10:00:07.290000       1 leaderelection.go:258] renewed lease`,
+		`W0105 09:12:33.123456 12345 controller.go:42] retrying`,
+		`E1223 10:00:08.000001 1 reflector.go:147]`,
+		`F1223 10:00:09.500000 102 server.go:99] fatal`,
 		"{\"msg\":\"err\"}\npanic: boom\n[signal SIGSEGV]\n\ngoroutine 1 [running]:\nmain.main()\n\t/a.go:1 +0x1\n{\"msg\":\"ok\"}",
 		"{\"msg\":\"err\"}\nTraceback (most recent call last):\n  File \"a.py\", line 1\n    x()\nValueError: bad\n",
 		"\x1b[31mapi-1 | \x1b[0m2026-12-23T10:00:00Z   indented",
@@ -821,6 +960,11 @@ func FuzzStripPrefixAndGrouper(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, data string) {
+		pref := StripPrefix(StripLineControl(data))
+		if !isKnownPrefixLevel(pref.Level) {
+			t.Fatalf("unexpected Prefix.Level %q", pref.Level)
+		}
+
 		rr := NewRecordReader(strings.NewReader(data))
 		for {
 			rec, err := rr.Next()
@@ -835,6 +979,9 @@ func FuzzStripPrefixAndGrouper(f *testing.F) {
 			}
 			if rec.LineCount < 1 {
 				t.Fatalf("invalid LineCount %d", rec.LineCount)
+			}
+			if !isKnownPrefixLevel(rec.LevelFallback) {
+				t.Fatalf("unexpected Record.LevelFallback %q", rec.LevelFallback)
 			}
 			assertNoRawControls(t, rec.Text)
 			assertNoRawControls(t, rec.Stack)

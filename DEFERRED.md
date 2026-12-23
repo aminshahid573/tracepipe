@@ -8,13 +8,6 @@
 - Solve in: task or milestone
 - Risk if ignored: Low / Medium / High, one line -->
 
-## [DEF-001] Parse klog severity prefixes (I1223 ...])
-- Found during: M1.3
-- Area: internal/ingest/multiline.go
-- What and why: Kubernetes components emit klog lines (e.g. `I1223 10:00:07.290000 1 leaderelection.go:258] ...`) after the RFC 3339 timestamp; stripping/extracting klog level and source is out of scope for M1.3 and left intact in Record.Text for raw fallback.
-- Solve in: post-M1 (if klog level extraction is desired)
-- Risk if ignored: Low, klog lines remain readable as raw fallback entries with their Kubernetes timestamp fallback.
-
 ## [DEF-002] Expose ring buffer byte cap (128 MiB default) as a CLI flag
 - Found during: M1.6
 - Area: internal/store/ringbuffer.go, cmd/tracepipe/main.go
@@ -22,4 +15,17 @@
 - Solve in: post-M2 (if users need to tune the byte cap via CLI, e.g. `--max-bytes`)
 - Risk if ignored: Low, 128 MiB comfortably fits ~100,000 typical JSON log entries while preventing OOM on floods of large (up to 1 MiB) lines.
 
+## [DEF-003] Group generic indented klog continuation lines
+- Found during: DEF-001
+- Area: internal/ingest/multiline.go
+- What and why: Go panics and Python tracebacks following a klog line already group onto the klog parent entry, but generic indented continuation lines from multiline `klog.Infof("...\n  ...")` messages are not grouped to avoid mis-attaching plain indented lines in mixed Kubernetes streams.
+- Solve in: post-M1 (if generic klog multiline grouping is desired)
+- Risk if ignored: Low, continuation lines stay visible as individual entries in stream order without loss.
+
 ## Resolved
+
+## [DEF-001] Parse klog severity prefixes (I1223 ...])
+- Found during: M1.3
+- Area: internal/ingest/multiline.go, internal/parser/normalize.go
+- What and why: Kubernetes components emit klog lines (e.g. `I1223 10:00:07.290000 1 leaderelection.go:258] ...`) after the RFC 3339 timestamp (or standalone).
+- Resolved: Stripped klog headers in `ingest.StripPrefix`, mapped `I->INFO`, `W->WARN`, `E->ERROR`, `F->ERROR` via trusted `Record.LevelFallback`, kept header-only klog lines in `Grouper`, and applied `LevelFallback` in `parser.ParseRecord` / `ParseLine` (keeping `file:line` in `Raw` rather than polluting `Service` or `Source`).
