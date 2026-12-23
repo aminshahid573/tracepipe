@@ -216,14 +216,32 @@ func TestE2EPTYPipedStdinEOFThenQuitRestoresTerminal(t *testing.T) {
 		t.Fatalf("write q to PTY: %v", err)
 	}
 
+	// Wait for quit confirmation dialog and verify q alone does not exit.
+	confirmDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(confirmDeadline) {
+		if strings.Contains(ptyOut.String(), "Are you sure you want to quit?") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case err := <-waitCh:
+		t.Fatalf("process exited on q without confirmation: err=%v stderr=%q", err, stderr.String())
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	if _, err := master.Write([]byte("y")); err != nil {
+		t.Fatalf("write y to PTY: %v", err)
+	}
+
 	select {
 	case err := <-waitCh:
 		if err != nil {
-			t.Fatalf("process exited with error after q: %v (stderr=%q)", err, stderr.String())
+			t.Fatalf("process exited with error after q+y: %v (stderr=%q)", err, stderr.String())
 		}
 	case <-time.After(5 * time.Second):
 		_ = cmd.Process.Kill()
-		t.Fatal("timed out waiting for process to exit after q")
+		t.Fatal("timed out waiting for process to exit after q+y")
 	}
 
 	assertTerminalRestored(t, slave, orig)
@@ -232,7 +250,7 @@ func TestE2EPTYPipedStdinEOFThenQuitRestoresTerminal(t *testing.T) {
 func TestE2EPTYFileModeCtrlCRestoresTerminal(t *testing.T) {
 	master, slave := openPTY(t)
 	orig := getTermios(t, slave)
-	_ = drainPTYMaster(master)
+	ptyOut := drainPTYMaster(master)
 	bin := buildTestBinary(t)
 
 	slogPath := filepath.Join("..", "..", "testdata", "slog.jsonl")
@@ -257,18 +275,36 @@ func TestE2EPTYFileModeCtrlCRestoresTerminal(t *testing.T) {
 
 	waitForRawMode(t, slave, 5*time.Second)
 
+	// First ctrl+c opens the quit confirmation dialog without exiting.
 	if _, err := master.Write([]byte{0x03}); err != nil {
-		t.Fatalf("write ctrl+c to PTY: %v", err)
+		t.Fatalf("write first ctrl+c to PTY: %v", err)
+	}
+	confirmDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(confirmDeadline) {
+		if strings.Contains(ptyOut.String(), "Are you sure you want to quit?") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case err := <-waitCh:
+		t.Fatalf("process exited on first ctrl+c without confirmation: err=%v stderr=%q", err, stderr.String())
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	// Second ctrl+c force-quits cleanly.
+	if _, err := master.Write([]byte{0x03}); err != nil {
+		t.Fatalf("write second ctrl+c to PTY: %v", err)
 	}
 
 	select {
 	case err := <-waitCh:
 		if err != nil {
-			t.Fatalf("process exited with error after ctrl+c: %v (stderr=%q)", err, stderr.String())
+			t.Fatalf("process exited with error after ctrl+c ctrl+c: %v (stderr=%q)", err, stderr.String())
 		}
 	case <-time.After(5 * time.Second):
 		_ = cmd.Process.Kill()
-		t.Fatal("timed out waiting for process to exit after ctrl+c")
+		t.Fatal("timed out waiting for process to exit after ctrl+c ctrl+c")
 	}
 
 	assertTerminalRestored(t, slave, orig)

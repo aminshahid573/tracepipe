@@ -75,45 +75,69 @@ func TestModelWaitCmdRespectsCancel(t *testing.T) {
 }
 
 func TestModelQuitKeys(t *testing.T) {
-	cases := []struct {
-		name string
-		msg  tea.KeyPressMsg
-	}{
-		{
-			name: "q",
-			msg:  tea.KeyPressMsg{Code: 'q', Text: "q"},
-		},
-		{
-			name: "ctrl+c",
-			msg:  tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl},
-		},
-	}
+	t.Run("q opens confirmation then y quits", func(t *testing.T) {
+		m := NewModel(Config{Store: store.New(store.Config{})})
 
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			m := NewModel(Config{Store: store.New(store.Config{})})
+		next, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+		got := next.(Model)
+		if got.Quitting() || cmd != nil {
+			t.Fatalf("q alone should open confirmation, not quit: quitting=%v cmd=%v", got.Quitting(), cmd != nil)
+		}
+		if !got.QuitOpen() || got.QuitSelectedYes() {
+			t.Fatalf("after q: quitOpen=%v selectedYes=%v, want true/false", got.QuitOpen(), got.QuitSelectedYes())
+		}
 
-			next, cmd := m.Update(tc.msg)
-			got := next.(Model)
-			if !got.Quitting() {
-				t.Fatal("expected Quitting() == true")
-			}
-			if cmd == nil {
-				t.Fatal("expected tea.Quit cmd, got nil")
-			}
-			if _, ok := cmd().(tea.QuitMsg); !ok {
-				t.Fatalf("cmd() = %T, want tea.QuitMsg", cmd())
-			}
+		next, cmd = got.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+		got = next.(Model)
+		if !got.Quitting() || got.QuitOpen() {
+			t.Fatalf("after y: quitting=%v quitOpen=%v, want true/false", got.Quitting(), got.QuitOpen())
+		}
+		if cmd == nil {
+			t.Fatal("expected tea.Quit cmd, got nil")
+		}
+		if _, ok := cmd().(tea.QuitMsg); !ok {
+			t.Fatalf("cmd() = %T, want tea.QuitMsg", cmd())
+		}
 
-			view := got.View()
-			if !view.AltScreen {
-				t.Error("expected AltScreen == true")
-			}
-			if view.Content != "" {
-				t.Errorf("quitting view content = %q, want empty", view.Content)
-			}
-		})
-	}
+		view := got.View()
+		if !view.AltScreen {
+			t.Error("expected AltScreen == true")
+		}
+		if view.Content != "" {
+			t.Errorf("quitting view content = %q, want empty", view.Content)
+		}
+	})
+
+	t.Run("first ctrl+c opens confirmation and second ctrl+c force-quits", func(t *testing.T) {
+		m := NewModel(Config{Store: store.New(store.Config{})})
+
+		next, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		got := next.(Model)
+		if got.Quitting() || cmd != nil || !got.QuitOpen() || got.QuitSelectedYes() {
+			t.Fatalf("after first ctrl+c: quitting=%v quitOpen=%v selectedYes=%v cmd=%v, want false/true/false/nil",
+				got.Quitting(), got.QuitOpen(), got.QuitSelectedYes(), cmd != nil)
+		}
+
+		next, cmd = got.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		got = next.(Model)
+		if !got.Quitting() || got.QuitOpen() {
+			t.Fatalf("after second ctrl+c: quitting=%v quitOpen=%v, want true/false", got.Quitting(), got.QuitOpen())
+		}
+		if cmd == nil {
+			t.Fatal("expected tea.Quit cmd, got nil")
+		}
+		if _, ok := cmd().(tea.QuitMsg); !ok {
+			t.Fatalf("cmd() = %T, want tea.QuitMsg", cmd())
+		}
+
+		view := got.View()
+		if !view.AltScreen {
+			t.Error("expected AltScreen == true")
+		}
+		if view.Content != "" {
+			t.Errorf("quitting view content = %q, want empty", view.Content)
+		}
+	})
 }
 
 func TestModelResizeAndBackgroundColor(t *testing.T) {
@@ -371,7 +395,9 @@ func TestModelBatchTickCancelledOnShutdownAndLateTickAfterQuitIgnored(t *testing
 	m = next.(Model)
 	lateMsg := tickCmd()
 
-	next, quitCmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = next.(Model)
+	next, quitCmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	m = next.(Model)
 	if !m.Quitting() || m.BatchPending() || quitCmd == nil {
 		t.Fatalf("expected quitting state with cleared batchPending")
@@ -558,7 +584,9 @@ func TestModelKeyboardNavigationAndFollowTransitions(t *testing.T) {
 	}
 
 	// Quitting disables MouseMode and ignores subsequent navigation/mouse events.
-	updated, quitCmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	updated, _ := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = updated.(Model)
+	updated, quitCmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	if quitCmd == nil {
 		t.Fatal("expected tea.Quit cmd")
 	}
@@ -1354,7 +1382,9 @@ func TestModelPauseStatusBarWidthsThemesNilStoreAndQuit(t *testing.T) {
 	}
 
 	// Space after quit is ignored.
-	next, quitCmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = next.(Model)
+	next, quitCmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	if quitCmd == nil {
 		t.Fatal("expected tea.Quit")
 	}
@@ -1704,11 +1734,21 @@ func TestModelSearchInputKeyRoutingAndCursor(t *testing.T) {
 			m.SearchQuery(), m.Table().TotalRows(), m.Table().SelectedSeq())
 	}
 
-	// ctrl+c always quits even when search bar is open, and clears cursor.
+	// First ctrl+c while search bar is open opens quit confirmation and hides cursor;
+	// second ctrl+c force-quits and keeps cursor nil.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = next.(Model)
+	if !m.QuitOpen() || m.Quitting() {
+		t.Fatalf("first ctrl+c while search bar open should open quit confirmation: quitOpen=%v quitting=%v",
+			m.QuitOpen(), m.Quitting())
+	}
+	if v := m.View(); v.Cursor != nil {
+		t.Fatalf("expected nil Cursor while quit dialog is open, got %+v", v.Cursor)
+	}
 	next, quitCmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	m = next.(Model)
 	if !m.Quitting() || quitCmd == nil {
-		t.Fatal("ctrl+c must quit while search bar is open")
+		t.Fatal("second ctrl+c must quit while search bar is open")
 	}
 	if v := m.View(); v.Cursor != nil {
 		t.Fatalf("expected nil Cursor when quitting, got %+v", v.Cursor)
@@ -2757,7 +2797,9 @@ func TestModelLevelChipNarrowWidthsExplicitBackgroundsAndNilStore(t *testing.T) 
 	}
 
 	// Level keys after quit are ignored.
-	next, _ := nilM.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	next, _ := nilM.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	nilM = next.(Model)
+	next, _ = nilM.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	nilM = next.(Model)
 	nilM, _ = pressChar(t, nilM, 'e', false)
 	if !nilM.ErrorsOnly() {
@@ -3205,29 +3247,45 @@ func TestModelHelpOverlayOverActiveSearchAndCursorState(t *testing.T) {
 			m.ActiveSearch().Active(), m.Table().TotalRows())
 	}
 
-	// 5. 'q' while help is open quits cleanly.
+	// 5. 'q' while help is open is ignored; ctrl+c opens quit confirmation and second ctrl+c quits.
 	next, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
 	m = next.(Model)
 	next, quitCmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
 	m = next.(Model)
-	if !m.Quitting() || quitCmd == nil {
-		t.Fatal("'q' while help open must quit")
+	if m.Quitting() || m.QuitOpen() || !m.HelpOpen() || quitCmd != nil {
+		t.Fatalf("'q' while help open must be ignored: quitting=%v quitOpen=%v helpOpen=%v cmd=%v",
+			m.Quitting(), m.QuitOpen(), m.HelpOpen(), quitCmd != nil)
 	}
-	if _, ok := quitCmd().(tea.QuitMsg); !ok {
-		t.Fatalf("'q' while help open cmd() = %T, want tea.QuitMsg", quitCmd())
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = next.(Model)
+	if !m.QuitOpen() || m.Quitting() {
+		t.Fatalf("first ctrl+c while help open should open quit dialog: quitOpen=%v quitting=%v", m.QuitOpen(), m.Quitting())
+	}
+	next, forceCmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = next.(Model)
+	if !m.Quitting() || forceCmd == nil {
+		t.Fatal("second ctrl+c while help open must force-quit")
+	}
+	if _, ok := forceCmd().(tea.QuitMsg); !ok {
+		t.Fatalf("second ctrl+c while help open cmd() = %T, want tea.QuitMsg", forceCmd())
 	}
 
-	// Zero-size fallback renders help plain text safely and ctrl+c quits.
+	// Zero-size fallback renders help plain text safely and ctrl+c ctrl+c quits.
 	zeroM := NewModel(Config{Store: st, Mode: ModeStdin})
 	next, _ = zeroM.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
 	zeroM = next.(Model)
 	if !strings.Contains(zeroM.View().Content, "Help\n") {
 		t.Errorf("zero-size help view missing title:\n%s", zeroM.View().Content)
 	}
+	next, _ = zeroM.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	zeroM = next.(Model)
+	if !zeroM.QuitOpen() || !strings.Contains(zeroM.View().Content, "Are you sure you want to quit?") {
+		t.Fatalf("zero-size first ctrl+c should show quit prompt:\n%s", zeroM.View().Content)
+	}
 	next, quitCmd2 := zeroM.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
 	zeroM = next.(Model)
 	if !zeroM.Quitting() || quitCmd2 == nil {
-		t.Fatal("ctrl+c while help open must quit")
+		t.Fatal("second ctrl+c while help open must quit")
 	}
 }
 
@@ -3780,11 +3838,24 @@ func TestModelInspectorBlocksTableClicksAndRoutesKeysAndWheel(t *testing.T) {
 			wantSeq, wantCursor, wantOffset, wantFollow)
 	}
 
-	// q still quits cleanly from inspector.
+	// q inside inspector is ignored (does not quit or open another dialog);
+	// ctrl+c opens quit confirmation and second ctrl+c force-quits.
 	next, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
 	m = next.(Model)
+	if m.Quitting() || m.QuitOpen() || !m.InspectorOpen() || cmd != nil {
+		t.Fatalf("q inside inspector should be ignored: quitting=%v quitOpen=%v inspector=%v cmd=%v",
+			m.Quitting(), m.QuitOpen(), m.InspectorOpen(), cmd != nil)
+	}
+	next, cmd = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = next.(Model)
+	if m.Quitting() || !m.QuitOpen() || cmd != nil {
+		t.Fatalf("first ctrl+c inside inspector should open quit dialog: quitting=%v quitOpen=%v cmd=%v",
+			m.Quitting(), m.QuitOpen(), cmd != nil)
+	}
+	next, cmd = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = next.(Model)
 	if !m.Quitting() || cmd == nil {
-		t.Fatalf("q inside inspector did not quit cleanly: quitting=%v cmd=%v", m.Quitting(), cmd != nil)
+		t.Fatalf("second ctrl+c inside inspector did not force-quit cleanly: quitting=%v cmd=%v", m.Quitting(), cmd != nil)
 	}
 }
 
@@ -3895,4 +3966,265 @@ func TestModelInspectorThemesNoColorAndZeroSizeFallback(t *testing.T) {
 	if strings.Contains(ncView, "\x1b") {
 		t.Fatalf("NO_COLOR inspector view emitted ANSI: %q", ncView)
 	}
+}
+
+func TestModelQuitConfirmationDialogFlowAndCancel(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 50})
+	appendSequentialEntries(st, 1, 20)
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = next.(Model)
+
+	// Set a distinct non-default state (filtered + paused + moved cursor) to verify cancel preserves it.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m = next.(Model)
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	wantSeq := m.Table().SelectedSeq()
+	wantCursor := m.Table().Cursor()
+	wantOffset := m.Table().Offset()
+	wantPaused := m.Paused()
+
+	// Press q -> opens centered Crush-style Quit dialog with Nope selected by default.
+	next, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	m = next.(Model)
+	if !m.QuitOpen() || m.Quitting() || cmd != nil || m.QuitSelectedYes() {
+		t.Fatalf("after q: quitOpen=%v quitting=%v cmd=%v selectedYes=%v",
+			m.QuitOpen(), m.Quitting(), cmd != nil, m.QuitSelectedYes())
+	}
+
+	view := m.View()
+	if view.Cursor != nil {
+		t.Fatalf("quit dialog should not expose cursor, got %+v", view.Cursor)
+	}
+	lines := strings.Split(view.Content, "\n")
+	if len(lines) != 24 {
+		t.Fatalf("quit view height = %d, want 24", len(lines))
+	}
+	for i, line := range lines {
+		assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("quit-80x24[%d]", i), line, 80)
+	}
+	plain := ingest.StripControl(view.Content)
+	for _, want := range []string{
+		"Are you sure you want to quit?",
+		"Yep!",
+		"Nope",
+	} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("quit dialog view missing %q:\n%s", want, plain)
+		}
+	}
+
+	// q, unrelated keys, mouse clicks, and mouse wheel are ignored while quit dialog is open.
+	lay := m.currentLayout()
+	for _, msg := range []tea.Msg{
+		tea.KeyPressMsg{Code: 'q', Text: "q"},
+		tea.KeyPressMsg{Code: 'j', Text: "j"},
+		tea.KeyPressMsg{Code: '/', Text: "/"},
+		tea.KeyPressMsg{Code: '?', Text: "?"},
+		tea.KeyPressMsg{Code: 'e', Text: "e"},
+		tea.MouseClickMsg{X: lay.marginX + 2, Y: lay.tableY + 2, Button: tea.MouseLeft},
+		tea.MouseWheelMsg{Button: tea.MouseWheelDown},
+	} {
+		next, cmd = m.Update(msg)
+		m = next.(Model)
+		if !m.QuitOpen() || m.Quitting() || cmd != nil || m.HelpOpen() || m.SearchOpen() {
+			t.Fatalf("event %T disrupted quit dialog: quitOpen=%v quitting=%v help=%v search=%v",
+				msg, m.QuitOpen(), m.Quitting(), m.HelpOpen(), m.SearchOpen())
+		}
+	}
+
+	// Switch buttons with left, right, tab, shift+tab.
+	for _, tc := range []struct {
+		key     tea.KeyPressMsg
+		wantYes bool
+	}{
+		{tea.KeyPressMsg{Code: tea.KeyLeft}, true},
+		{tea.KeyPressMsg{Code: tea.KeyRight}, false},
+		{tea.KeyPressMsg{Code: tea.KeyTab}, true},
+		{tea.KeyPressMsg{Code: tea.KeyTab, Mod: tea.ModShift}, false},
+	} {
+		next, _ = m.Update(tc.key)
+		m = next.(Model)
+		if m.QuitSelectedYes() != tc.wantYes {
+			t.Fatalf("after %q: selectedYes=%v, want %v", tc.key.String(), m.QuitSelectedYes(), tc.wantYes)
+		}
+	}
+
+	// Cancel paths: enter on Nope, space on Nope, n, N, esc (after switching to Yep!).
+	cancelKeys := []struct {
+		name      string
+		selectYes bool
+		msg       tea.KeyPressMsg
+	}{
+		{"enter on Nope", false, tea.KeyPressMsg{Code: tea.KeyEnter}},
+		{"space on Nope", false, spaceKeyMsg()},
+		{"n", true, tea.KeyPressMsg{Code: 'n', Text: "n"}},
+		{"N", true, tea.KeyPressMsg{Code: 'N', Text: "N"}},
+		{"esc", true, tea.KeyPressMsg{Code: tea.KeyEscape}},
+	}
+	for _, tc := range cancelKeys {
+		if !m.QuitOpen() {
+			next, _ = m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+			m = next.(Model)
+			// Reopening must reset selection back to Nope.
+			if m.QuitSelectedYes() {
+				t.Fatalf("reopening quit dialog before %s did not reset selection to Nope", tc.name)
+			}
+		}
+		if tc.selectYes {
+			next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+			m = next.(Model)
+		}
+		next, cmd = m.Update(tc.msg)
+		m = next.(Model)
+		if m.QuitOpen() || m.Quitting() || cmd != nil {
+			t.Fatalf("cancel via %s failed: quitOpen=%v quitting=%v cmd=%v", tc.name, m.QuitOpen(), m.Quitting(), cmd != nil)
+		}
+		if m.Table().SelectedSeq() != wantSeq || m.Table().Cursor() != wantCursor ||
+			m.Table().Offset() != wantOffset || m.Paused() != wantPaused {
+			t.Fatalf("cancel via %s mutated prior state: seq=%d cur=%d off=%d paused=%v, want %d/%d/%d/%v",
+				tc.name, m.Table().SelectedSeq(), m.Table().Cursor(), m.Table().Offset(), m.Paused(),
+				wantSeq, wantCursor, wantOffset, wantPaused)
+		}
+	}
+
+	// Confirm paths: y, Y, left+enter, tab+space.
+	confirmCases := []struct {
+		name  string
+		steps []tea.KeyPressMsg
+	}{
+		{"y", []tea.KeyPressMsg{{Code: 'y', Text: "y"}}},
+		{"Y", []tea.KeyPressMsg{{Code: 'Y', Text: "Y"}}},
+		{"left+enter", []tea.KeyPressMsg{{Code: tea.KeyLeft}, {Code: tea.KeyEnter}}},
+		{"tab+space", []tea.KeyPressMsg{{Code: tea.KeyTab}, spaceKeyMsg()}},
+	}
+	for _, tc := range confirmCases {
+		t.Run("confirm_"+tc.name, func(t *testing.T) {
+			cm := NewModel(Config{Store: st, Mode: ModeStdin})
+			n, _ := cm.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+			cm = n.(Model)
+			n, _ = cm.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+			cm = n.(Model)
+			var lastCmd tea.Cmd
+			for _, k := range tc.steps {
+				n, lastCmd = cm.Update(k)
+				cm = n.(Model)
+			}
+			if !cm.Quitting() || cm.QuitOpen() || lastCmd == nil {
+				t.Fatalf("confirm %s did not quit: quitting=%v quitOpen=%v cmd=%v",
+					tc.name, cm.Quitting(), cm.QuitOpen(), lastCmd != nil)
+			}
+			if _, ok := lastCmd().(tea.QuitMsg); !ok {
+				t.Fatalf("confirm %s cmd() = %T, want tea.QuitMsg", tc.name, lastCmd())
+			}
+		})
+	}
+}
+
+func TestModelQIgnoredInEveryDialogAndCtrlCForceQuits(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 20})
+	raw := `{"time":"2026-12-23T10:00:00Z","level":"INFO","service":"api","msg":"hello"}`
+	st.Append(parser.ParseLine(ingest.Line{Text: raw, Raw: raw, LineNum: 1}))
+
+	newSized := func() Model {
+		m := NewModel(Config{Store: st, Mode: ModeStdin})
+		n, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+		return n.(Model)
+	}
+
+	t.Run("help overlay", func(t *testing.T) {
+		m := newSized()
+		n, _ := m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+		m = n.(Model)
+		n, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+		m = n.(Model)
+		if m.Quitting() || m.QuitOpen() || !m.HelpOpen() || cmd != nil {
+			t.Fatalf("q in help should be ignored: quitting=%v quitOpen=%v help=%v cmd=%v",
+				m.Quitting(), m.QuitOpen(), m.HelpOpen(), cmd != nil)
+		}
+		n, cmd = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		m = n.(Model)
+		if m.Quitting() || !m.QuitOpen() || cmd != nil {
+			t.Fatal("first ctrl+c in help must open quit confirmation")
+		}
+		n, cmd = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		m = n.(Model)
+		if !m.Quitting() || cmd == nil {
+			t.Fatal("second ctrl+c must force-quit")
+		}
+	})
+
+	t.Run("inspector overlay", func(t *testing.T) {
+		m := newSized()
+		n, _ := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = n.(Model)
+		n, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+		m = n.(Model)
+		if m.Quitting() || m.QuitOpen() || !m.InspectorOpen() || cmd != nil {
+			t.Fatalf("q in inspector should be ignored: quitting=%v quitOpen=%v inspector=%v cmd=%v",
+				m.Quitting(), m.QuitOpen(), m.InspectorOpen(), cmd != nil)
+		}
+		n, cmd = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		m = n.(Model)
+		if m.Quitting() || !m.QuitOpen() || cmd != nil {
+			t.Fatal("first ctrl+c in inspector must open quit confirmation")
+		}
+		// Cancelling returns directly to inspector.
+		n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		m = n.(Model)
+		if m.QuitOpen() || !m.InspectorOpen() {
+			t.Fatalf("esc from quit dialog over inspector: quitOpen=%v inspector=%v, want false/true",
+				m.QuitOpen(), m.InspectorOpen())
+		}
+		n, _ = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		m = n.(Model)
+		n, cmd = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		m = n.(Model)
+		if !m.Quitting() || cmd == nil {
+			t.Fatal("second ctrl+c must force-quit")
+		}
+	})
+
+	t.Run("search input", func(t *testing.T) {
+		m := newSized()
+		n, _ := m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+		m = n.(Model)
+		n, _ = m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+		m = n.(Model)
+		if m.Quitting() || m.QuitOpen() || !m.SearchOpen() || m.SearchQuery() != "q" {
+			t.Fatalf("q in search should type 'q': quitting=%v quitOpen=%v searchOpen=%v query=%q",
+				m.Quitting(), m.QuitOpen(), m.SearchOpen(), m.SearchQuery())
+		}
+		n, cmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		m = n.(Model)
+		if m.Quitting() || !m.QuitOpen() || cmd != nil {
+			t.Fatal("first ctrl+c in search must open quit confirmation")
+		}
+		n, cmd = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		m = n.(Model)
+		if !m.Quitting() || cmd == nil {
+			t.Fatal("second ctrl+c must force-quit")
+		}
+	})
+
+	t.Run("quit dialog", func(t *testing.T) {
+		m := newSized()
+		n, _ := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+		m = n.(Model)
+		n, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+		m = n.(Model)
+		if m.Quitting() || !m.QuitOpen() || m.QuitSelectedYes() || cmd != nil {
+			t.Fatalf("q in quit dialog should be ignored: quitting=%v quitOpen=%v selectedYes=%v cmd=%v",
+				m.Quitting(), m.QuitOpen(), m.QuitSelectedYes(), cmd != nil)
+		}
+		n, cmd = m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+		m = n.(Model)
+		if !m.Quitting() || m.QuitOpen() || cmd == nil {
+			t.Fatal("ctrl+c in quit dialog must force-quit")
+		}
+	})
 }

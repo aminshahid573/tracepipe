@@ -223,7 +223,7 @@ func (h Help) PlainText() string {
 			fmt.Fprintf(&b, "  %-14s %s\n", it.Key, it.Desc)
 		}
 	}
-	b.WriteString("\nesc close • ? close • q quit")
+	b.WriteString("\nesc close • ? close")
 	return b.String()
 }
 
@@ -349,13 +349,11 @@ func (h Help) Render() (content string, x, y int) {
 			{Key: "g/G", Desc: "top/bottom"},
 			{Key: "esc", Desc: "close"},
 			{Key: "?", Desc: "close"},
-			{Key: "q", Desc: "quit"},
 		}
 	} else {
 		hints = []Hint{
 			{Key: "esc", Desc: "close"},
 			{Key: "?", Desc: "close"},
-			{Key: "q", Desc: "quit"},
 		}
 	}
 
