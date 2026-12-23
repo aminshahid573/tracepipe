@@ -150,7 +150,7 @@ func TestHelpRenderSizesThemesAndExplicitBackgrounds(t *testing.T) {
 
 			if w >= 80 && h >= 24 {
 				plain := ingest.StripControl(content)
-				for _, want := range []string{"TracePipe Help", "Navigation", "Stream & Filters", "General", "╭", "╯", "pause/resume", "errors only"} {
+				for _, want := range []string{"Help ╱", "Navigation ─", "Stream & Filters ─", "General ─", "╭", "╯", "pause/resume", "errors only", "esc close"} {
 					if !strings.Contains(plain, want) {
 						t.Errorf("%dx%d: help content missing %q:\n%s", w, h, want, plain)
 					}
@@ -164,7 +164,7 @@ func TestHelpRenderSizesThemesAndExplicitBackgrounds(t *testing.T) {
 	if content, _, _ := zero.Render(); content != "" {
 		t.Fatalf("zero-size Render() = %q, want empty", content)
 	}
-	if pt := zero.PlainText(); !strings.Contains(pt, "TracePipe Help") || !strings.Contains(pt, "pause/resume") {
+	if pt := zero.PlainText(); !strings.Contains(pt, "Help") || !strings.Contains(pt, "pause/resume") {
 		t.Fatalf("unexpected PlainText():\n%s", pt)
 	}
 }
@@ -219,13 +219,16 @@ func TestHelpScrollingAndResizeClamp(t *testing.T) {
 		t.Fatalf("resize to 180x50 did not clamp offset to 0: got %d", m.Offset())
 	}
 
-	// Render at short height includes scroll range indicator.
+	// Render at short height includes scroll range indicator and vertical scrollbar.
 	m.SetSize(40, 10)
 	m.ScrollDown(2)
 	content, _, _ := m.Render()
 	plain := ingest.StripControl(content)
 	if !strings.Contains(plain, fmt.Sprintf("3-%d/%d", 2+m.BodyHeight(), m.TotalLines())) {
 		t.Errorf("scrollable header missing range indicator:\n%s", plain)
+	}
+	if !strings.Contains(plain, "┃") {
+		t.Errorf("scrollable help missing vertical scrollbar thumb:\n%s", plain)
 	}
 }
 
