@@ -115,6 +115,8 @@ func (m Model) View() string {
 		return lines[0]
 	}
 
+	blankLine := m.renderBlankLine()
+
 	if m.totalRows == 0 || len(m.rows) == 0 {
 		empty := m.emptyText
 		if empty == "" {
@@ -122,7 +124,7 @@ func (m Model) View() string {
 		}
 		lines = append(lines, m.styles.Empty.Render(padRight(empty, m.width)))
 		for i := 1; i < bodyH; i++ {
-			lines = append(lines, strings.Repeat(" ", m.width))
+			lines = append(lines, blankLine)
 		}
 		return strings.Join(lines, "\n")
 	}
@@ -156,11 +158,19 @@ func (m Model) View() string {
 	}
 
 	for rendered < bodyH {
-		lines = append(lines, strings.Repeat(" ", m.width))
+		lines = append(lines, blankLine)
 		rendered++
 	}
 
 	return strings.Join(lines, "\n")
+}
+
+func (m Model) renderBlankLine() string {
+	st := lipgloss.NewStyle()
+	if m.styles.NormalBG != nil {
+		st = st.Background(m.styles.NormalBG)
+	}
+	return st.Render(strings.Repeat(" ", m.width))
 }
 
 func (m Model) renderHeader(cols colLayout) string {
@@ -203,24 +213,30 @@ func (m Model) renderRow(
 	hasDelta bool,
 ) string {
 	var bg color.Color
-	if selected {
+	switch {
+	case selected:
 		bg = m.styles.SelectedBG
-	} else if zebra {
+	case zebra:
 		bg = m.styles.ZebraBG
+	default:
+		bg = m.styles.NormalBG
 	}
 
-	withBG := func(st lipgloss.Style) lipgloss.Style {
+	withRowStyle := func(st lipgloss.Style) lipgloss.Style {
 		if bg != nil {
-			return st.Background(bg)
+			st = st.Background(bg)
+		}
+		if selected && m.styles.SelectedFG != nil {
+			st = st.Foreground(m.styles.SelectedFG)
 		}
 		return st
 	}
-	gapStyle := withBG(m.styles.Row)
+	gapStyle := withRowStyle(m.styles.Row)
 
 	var b strings.Builder
 	if cols.showMarker {
 		if selected {
-			b.WriteString(withBG(m.styles.Marker).Render("> "))
+			b.WriteString(withRowStyle(m.styles.Marker).Render("> "))
 		} else {
 			b.WriteString(gapStyle.Render("  "))
 		}
@@ -240,7 +256,7 @@ func (m Model) renderRow(
 		} else {
 			fitted = padRight(text, w)
 		}
-		b.WriteString(withBG(st).Render(fitted))
+		b.WriteString(withRowStyle(st).Render(fitted))
 		needGap = true
 	}
 
@@ -293,7 +309,11 @@ func (m Model) renderRow(
 		writeCell(msg, cols.msgW, false, m.styles.Message)
 	}
 
-	return b.String()
+	rowStr := b.String()
+	if w := lipgloss.Width(rowStr); w < m.width {
+		rowStr += gapStyle.Render(strings.Repeat(" ", m.width-w))
+	}
+	return rowStr
 }
 
 func (m Model) deltaStyle(d time.Duration) lipgloss.Style {
