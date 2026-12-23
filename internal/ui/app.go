@@ -16,6 +16,7 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
+	"github.com/aminshahid573/tracepipe/internal/theme"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/table"
 	"github.com/aminshahid573/tracepipe/internal/ui/overlays"
 )
@@ -72,6 +73,11 @@ type Config struct {
 	// BatchInterval controls the maximum UI refresh cadence during active
 	// ingestion bursts. Values <= 0 default to DefaultBatchInterval (50ms).
 	BatchInterval time.Duration
+
+	// Theme optionally pins an explicit theme (for example theme.NoColor() or
+	// a named built-in palette). When nil, NewModel respects NO_COLOR and
+	// otherwise tracks light/dark terminal background changes automatically.
+	Theme *theme.Theme
 }
 
 // StoreUpdatedMsg signals that new data or counters are available in Store.
@@ -144,6 +150,8 @@ type Model struct {
 	width         int
 	height        int
 	isDark        bool
+	theme         theme.Theme
+	explicitTheme bool
 	eof           bool
 	ingestErr     string
 	stats         store.Stats
@@ -201,6 +209,22 @@ func NewModel(cfg Config) Model {
 	ti.CharLimit = maxSearchCharLimit
 	ti.SetVirtualCursor(false)
 
+	var th theme.Theme
+	explicitTheme := false
+	isDark := true
+	switch {
+	case cfg.Theme != nil:
+		th = *cfg.Theme
+		explicitTheme = true
+		isDark = th.IsDark()
+	case theme.EnvNoColor():
+		th = theme.NoColor()
+		explicitTheme = true
+		isDark = true
+	default:
+		th = theme.Default(true)
+	}
+
 	keys := DefaultKeyMap()
 	m := Model{
 		ctx:           ctx,
@@ -209,11 +233,13 @@ func NewModel(cfg Config) Model {
 		sources:       sources,
 		doneCh:        cfg.IngestDone,
 		keys:          keys,
-		isDark:        true,
-		table:         table.New(true),
+		isDark:        isDark,
+		theme:         th,
+		explicitTheme: explicitTheme,
+		table:         table.NewWithTheme(th),
 		batchInterval: batchInterval,
 		searchInput:   ti,
-		help:          overlays.NewHelp(true, keys.HelpSections()),
+		help:          overlays.NewHelpWithTheme(th, keys.HelpSections()),
 	}
 	m.applySearchInputStyles()
 	m.syncFromStore()
@@ -336,9 +362,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.BackgroundColorMsg:
 		m.isDark = msg.IsDark()
-		m.table.SetDark(m.isDark)
-		m.help.SetDark(m.isDark)
-		m.applySearchInputStyles()
+		if !m.explicitTheme {
+			m.setTheme(theme.Default(m.isDark))
+		}
 
 	case FilterResultMsg:
 		if m.quitting || msg.Gen != m.filter.gen || !m.filterActive() {
@@ -475,21 +501,9 @@ func (m Model) View() tea.View {
 		return v
 	}
 
-	ld := lipgloss.LightDark(m.isDark)
-	bgBase := ld(lipgloss.Color("#FAF4ED"), lipgloss.Color("#201F26"))
-	fgMoreSubtle := ld(lipgloss.Color("#797593"), lipgloss.Color("#858392"))
-	destructive := ld(lipgloss.Color("#B4637A"), lipgloss.Color("#FF577D"))
-
-	mutedStyle := lipgloss.NewStyle().
-		Foreground(fgMoreSubtle).
-		Background(bgBase)
-	errStyle := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(destructive).
-		Background(bgBase)
-	blankBgLine := lipgloss.NewStyle().
-		Background(bgBase).
-		Render(strings.Repeat(" ", m.width))
+	mutedStyle := m.theme.Chrome.Muted
+	errStyle := m.theme.Chrome.Error
+	blankBgLine := m.theme.Chrome.BaseBG.Render(strings.Repeat(" ", m.width))
 
 	sections := make([]string, 0, 6)
 	lineCount := 0
@@ -648,18 +662,8 @@ func (m Model) renderFooter(width int) string {
 	if width <= 0 {
 		return ""
 	}
-	ld := lipgloss.LightDark(m.isDark)
-	bgBase := ld(lipgloss.Color("#FAF4ED"), lipgloss.Color("#201F26"))
-	fgSubtle := ld(lipgloss.Color("#575279"), lipgloss.Color("#BFBCC8"))
-	fgMoreSubtle := ld(lipgloss.Color("#797593"), lipgloss.Color("#858392"))
-
-	keyStyle := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(fgSubtle).
-		Background(bgBase)
-	descStyle := lipgloss.NewStyle().
-		Foreground(fgMoreSubtle).
-		Background(bgBase)
+	keyStyle := m.theme.Footer.Key
+	descStyle := m.theme.Footer.Desc
 
 	sep := descStyle.Render("  ")
 	const sepW = 2
@@ -777,15 +781,8 @@ func (m Model) renderLevelChip() string {
 	if !m.filter.levels.Active() {
 		return ""
 	}
-	ld := lipgloss.LightDark(m.isDark)
-	bgBase := ld(lipgloss.Color("#FAF4ED"), lipgloss.Color("#201F26"))
-	fgMoreSubtle := ld(lipgloss.Color("#797593"), lipgloss.Color("#858392"))
-	info := ld(lipgloss.Color("#286983"), lipgloss.Color("#00A4FF"))
-	warning := ld(lipgloss.Color("#EA9D34"), lipgloss.Color("#F5EF34"))
-	destructive := ld(lipgloss.Color("#B4637A"), lipgloss.Color("#FF577D"))
-
-	padStyle := lipgloss.NewStyle().Foreground(fgMoreSubtle).Background(bgBase)
-	errStyle := lipgloss.NewStyle().Bold(true).Foreground(destructive).Background(bgBase)
+	padStyle := m.theme.Status.LevelChipPad
+	errStyle := m.theme.Status.LevelChipError
 
 	pad := " "
 	if m.width < 16 {
@@ -827,19 +824,19 @@ func (m Model) renderLevelChip() string {
 		var tok string
 		switch lvl {
 		case parser.LevelDebug:
-			st = lipgloss.NewStyle().Foreground(fgMoreSubtle).Background(bgBase)
+			st = m.theme.Status.LevelChipDebug
 			tok = "DBG"
 			if useSingleLetter {
 				tok = "D"
 			}
 		case parser.LevelInfo:
-			st = lipgloss.NewStyle().Foreground(info).Background(bgBase)
+			st = m.theme.Status.LevelChipInfo
 			tok = "INF"
 			if useSingleLetter {
 				tok = "I"
 			}
 		case parser.LevelWarn:
-			st = lipgloss.NewStyle().Bold(true).Foreground(warning).Background(bgBase)
+			st = m.theme.Status.LevelChipWarn
 			tok = "WRN"
 			if useSingleLetter {
 				tok = "W"
@@ -863,39 +860,19 @@ func (m Model) renderStatusBar() string {
 	if m.width <= 0 {
 		return ""
 	}
-	ld := lipgloss.LightDark(m.isDark)
-	primary := ld(lipgloss.Color("#907AA9"), lipgloss.Color("#6B50FF"))
-	onPrimary := ld(lipgloss.Color("#161219"), lipgloss.Color("#FFFAF1"))
-	accent := ld(lipgloss.Color("#56949F"), lipgloss.Color("#68FFD6"))
-	fgBase := ld(lipgloss.Color("#464261"), lipgloss.Color("#ECEBF0"))
-	fgMoreSubtle := ld(lipgloss.Color("#797593"), lipgloss.Color("#858392"))
-	bgBase := ld(lipgloss.Color("#FAF4ED"), lipgloss.Color("#201F26"))
-	bgLeastVisible := ld(lipgloss.Color("#F2E9E1"), lipgloss.Color("#2D2C36"))
-	warning := ld(lipgloss.Color("#EA9D34"), lipgloss.Color("#F5EF34"))
-	destructive := ld(lipgloss.Color("#B4637A"), lipgloss.Color("#FF577D"))
-	success := ld(lipgloss.Color("#286983"), lipgloss.Color("#00FFB2"))
-
-	baseStyle := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(fgBase).
-		Background(bgLeastVisible)
-	evictedStyle := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(warning).
-		Background(bgLeastVisible)
-	droppedStyle := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(destructive).
-		Background(bgLeastVisible)
+	st := m.theme.Status
+	baseStyle := st.Bar
+	evictedStyle := st.Evicted
+	droppedStyle := st.Dropped
 
 	var stateStyle lipgloss.Style
 	switch {
 	case m.paused:
-		stateStyle = lipgloss.NewStyle().Bold(true).Foreground(warning).Background(bgLeastVisible)
+		stateStyle = st.PausedState
 	case m.eof:
-		stateStyle = lipgloss.NewStyle().Bold(true).Foreground(fgMoreSubtle).Background(bgLeastVisible)
+		stateStyle = st.EOFState
 	default:
-		stateStyle = lipgloss.NewStyle().Bold(true).Foreground(success).Background(bgLeastVisible)
+		stateStyle = st.LiveState
 	}
 
 	var b strings.Builder
@@ -906,12 +883,8 @@ func (m Model) renderStatusBar() string {
 	}
 	b.WriteString(stateStyle.Render("[" + m.stateLabel() + "]"))
 	if m.paused && m.pausedNew > 0 {
-		badgeStyle := lipgloss.NewStyle().
-			Bold(true).
-			Foreground(onPrimary).
-			Background(primary)
 		b.WriteString(baseStyle.Render(" "))
-		b.WriteString(badgeStyle.Render(fmt.Sprintf("+%d new", m.pausedNew)))
+		b.WriteString(st.PausedBadge.Render(fmt.Sprintf("+%d new", m.pausedNew)))
 	}
 	if lvlChip := m.renderLevelChip(); lvlChip != "" {
 		b.WriteString(baseStyle.Render(" "))
@@ -925,12 +898,8 @@ func (m Model) renderStatusBar() string {
 			chipCap = 16
 		}
 		if chip := m.searchChipLabelCapped(chipCap); chip != "" {
-			chipStyle := lipgloss.NewStyle().
-				Bold(true).
-				Foreground(accent).
-				Background(bgBase)
 			b.WriteString(baseStyle.Render(" "))
-			b.WriteString(chipStyle.Render(" " + chip + " "))
+			b.WriteString(st.SearchChip.Render(" " + chip + " "))
 		}
 	}
 
@@ -993,76 +962,42 @@ func (m Model) renderStatusBar() string {
 	return line
 }
 
-func (m *Model) applySearchInputStyles() {
-	ld := lipgloss.LightDark(m.isDark)
-	primary := ld(lipgloss.Color("#907AA9"), lipgloss.Color("#6B50FF"))
-	accent := ld(lipgloss.Color("#56949F"), lipgloss.Color("#68FFD6"))
-	destructive := ld(lipgloss.Color("#B4637A"), lipgloss.Color("#FF577D"))
-	fgBase := ld(lipgloss.Color("#464261"), lipgloss.Color("#ECEBF0"))
-	fgMoreSubtle := ld(lipgloss.Color("#797593"), lipgloss.Color("#858392"))
-	bgLeastVisible := ld(lipgloss.Color("#F2E9E1"), lipgloss.Color("#2D2C36"))
+func (m *Model) setTheme(t theme.Theme) {
+	m.theme = t
+	m.table.SetTheme(t)
+	m.help.SetTheme(t)
+	m.applySearchInputStyles()
+}
 
-	promptFG := primary
-	if m.searchErr != "" {
-		promptFG = destructive
-	} else if m.searchRegex {
-		promptFG = accent
-	}
+// Theme returns the cached theme currently used by the model.
+func (m Model) Theme() theme.Theme {
+	return m.theme
+}
+
+func (m *Model) applySearchInputStyles() {
 	if m.searchRegex {
 		m.searchInput.Prompt = "r/ "
 	} else {
 		m.searchInput.Prompt = "/ "
 	}
-
-	st := textinput.Styles{
-		Focused: textinput.StyleState{
-			Text:        lipgloss.NewStyle().Foreground(fgBase).Background(bgLeastVisible),
-			Placeholder: lipgloss.NewStyle().Foreground(fgMoreSubtle).Background(bgLeastVisible),
-			Suggestion:  lipgloss.NewStyle().Foreground(fgMoreSubtle).Background(bgLeastVisible),
-			Prompt:      lipgloss.NewStyle().Bold(true).Foreground(promptFG).Background(bgLeastVisible),
-		},
-		Blurred: textinput.StyleState{
-			Text:        lipgloss.NewStyle().Foreground(fgBase).Background(bgLeastVisible),
-			Placeholder: lipgloss.NewStyle().Foreground(fgMoreSubtle).Background(bgLeastVisible),
-			Suggestion:  lipgloss.NewStyle().Foreground(fgMoreSubtle).Background(bgLeastVisible),
-			Prompt:      lipgloss.NewStyle().Bold(true).Foreground(promptFG).Background(bgLeastVisible),
-		},
-		Cursor: textinput.CursorStyle{
-			Color: primary,
-			Shape: tea.CursorBar,
-			Blink: false,
-		},
+	switch {
+	case m.searchErr != "":
+		m.searchInput.SetStyles(m.theme.Search.InputError)
+	case m.searchRegex:
+		m.searchInput.SetStyles(m.theme.Search.InputRegex)
+	default:
+		m.searchInput.SetStyles(m.theme.Search.InputNormal)
 	}
-	m.searchInput.SetStyles(st)
 }
 
 func (m Model) renderSearchBar(searchY int) (string, *tea.Cursor) {
-	ld := lipgloss.LightDark(m.isDark)
-	primary := ld(lipgloss.Color("#907AA9"), lipgloss.Color("#6B50FF"))
-	onPrimary := ld(lipgloss.Color("#161219"), lipgloss.Color("#FFFAF1"))
-	fgBase := ld(lipgloss.Color("#464261"), lipgloss.Color("#ECEBF0"))
-	fgMoreSubtle := ld(lipgloss.Color("#797593"), lipgloss.Color("#858392"))
-	bgLeastVisible := ld(lipgloss.Color("#F2E9E1"), lipgloss.Color("#2D2C36"))
-	destructive := ld(lipgloss.Color("#B4637A"), lipgloss.Color("#FF577D"))
-
-	barStyle := lipgloss.NewStyle().
-		Foreground(fgBase).
-		Background(bgLeastVisible)
-	mutedBarStyle := lipgloss.NewStyle().
-		Foreground(fgMoreSubtle).
-		Background(bgLeastVisible)
-	errBarStyle := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(destructive).
-		Background(bgLeastVisible)
-	modeStyle := lipgloss.NewStyle().
-		Foreground(fgMoreSubtle).
-		Background(bgLeastVisible)
+	ss := m.theme.Search
+	barStyle := ss.Bar
+	mutedBarStyle := ss.Muted
+	errBarStyle := ss.Error
+	modeStyle := ss.ModeText
 	if m.searchRegex {
-		modeStyle = lipgloss.NewStyle().
-			Bold(true).
-			Foreground(onPrimary).
-			Background(primary)
+		modeStyle = ss.ModeRegex
 	}
 
 	// Build right-side badge + optional inline error or match count within a

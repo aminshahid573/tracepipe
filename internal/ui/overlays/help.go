@@ -2,12 +2,12 @@ package overlays
 
 import (
 	"fmt"
-	"image/color"
 	"strings"
 
 	"charm.land/lipgloss/v2"
 
 	"github.com/aminshahid573/tracepipe/internal/ingest"
+	"github.com/aminshahid573/tracepipe/internal/theme"
 )
 
 const (
@@ -39,6 +39,48 @@ type helpRow struct {
 	desc    string
 }
 
+type helpStyles struct {
+	bg      lipgloss.Style
+	border  lipgloss.Style
+	title   lipgloss.Style
+	section lipgloss.Style
+	key     lipgloss.Style
+	desc    lipgloss.Style
+	muted   lipgloss.Style
+	rule    lipgloss.Style
+	scroll  lipgloss.Style
+}
+
+func buildHelpStyles(t theme.Theme) helpStyles {
+	if t.IsNoColor() {
+		plain := lipgloss.NewStyle()
+		return helpStyles{
+			bg:      plain,
+			border:  plain,
+			title:   plain,
+			section: plain,
+			key:     plain,
+			desc:    plain,
+			muted:   plain,
+			rule:    plain,
+			scroll:  plain,
+		}
+	}
+	p := t.Palette
+	bg := p.BgLeastVisible
+	return helpStyles{
+		bg:      lipgloss.NewStyle().Background(bg),
+		border:  lipgloss.NewStyle().Foreground(p.Primary).Background(bg),
+		title:   lipgloss.NewStyle().Bold(true).Foreground(p.FgBase).Background(bg),
+		section: lipgloss.NewStyle().Bold(true).Foreground(p.Accent).Background(bg),
+		key:     lipgloss.NewStyle().Bold(true).Foreground(p.Primary).Background(bg),
+		desc:    lipgloss.NewStyle().Foreground(p.FgBase).Background(bg),
+		muted:   lipgloss.NewStyle().Foreground(p.FgMoreSubtle).Background(bg),
+		rule:    lipgloss.NewStyle().Foreground(p.FgMostSubtle).Background(bg),
+		scroll:  lipgloss.NewStyle().Bold(true).Foreground(p.Warning).Background(bg),
+	}
+}
+
 // Help is a standalone, scrollable floating help overlay component.
 //
 // It owns its scroll state and layout sizing, renders solely from cached
@@ -47,12 +89,18 @@ type Help struct {
 	sections []HelpSection
 	termW    int
 	termH    int
-	isDark   bool
+	theme    theme.Theme
+	styles   helpStyles
 	offset   int
 }
 
 // NewHelp creates a Help overlay displaying sections in light or dark mode.
 func NewHelp(isDark bool, sections []HelpSection) Help {
+	return NewHelpWithTheme(theme.Default(isDark), sections)
+}
+
+// NewHelpWithTheme creates a Help overlay displaying sections styled with t.
+func NewHelpWithTheme(t theme.Theme, sections []HelpSection) Help {
 	copied := make([]HelpSection, len(sections))
 	for i, sec := range sections {
 		items := make([]HelpItem, len(sec.Items))
@@ -69,13 +117,20 @@ func NewHelp(isDark bool, sections []HelpSection) Help {
 	}
 	return Help{
 		sections: copied,
-		isDark:   isDark,
+		theme:    t,
+		styles:   buildHelpStyles(t),
 	}
 }
 
 // SetDark updates the overlay's light/dark theme mode.
 func (h *Help) SetDark(isDark bool) {
-	h.isDark = isDark
+	h.SetTheme(theme.Default(isDark))
+}
+
+// SetTheme updates the overlay's cached theme styles.
+func (h *Help) SetTheme(t theme.Theme) {
+	h.theme = t
+	h.styles = buildHelpStyles(t)
 }
 
 // SetSize updates the host terminal dimensions and clamps the scroll offset.
@@ -367,51 +422,23 @@ func (h *Help) clampOffset() {
 	}
 }
 
-type helpPalette struct {
-	bgModal      color.Color
-	border       color.Color
-	title        color.Color
-	section      color.Color
-	keyFG        color.Color
-	descFG       color.Color
-	mutedFG      color.Color
-	ruleFG       color.Color
-	scrollAccent color.Color
-}
-
-func defaultHelpPalette(isDark bool) helpPalette {
-	ld := lipgloss.LightDark(isDark)
-	return helpPalette{
-		bgModal:      ld(lipgloss.Color("#F2E9E1"), lipgloss.Color("#2D2C36")),
-		border:       ld(lipgloss.Color("#907AA9"), lipgloss.Color("#6B50FF")),
-		title:        ld(lipgloss.Color("#464261"), lipgloss.Color("#ECEBF0")),
-		section:      ld(lipgloss.Color("#56949F"), lipgloss.Color("#68FFD6")),
-		keyFG:        ld(lipgloss.Color("#907AA9"), lipgloss.Color("#6B50FF")),
-		descFG:       ld(lipgloss.Color("#464261"), lipgloss.Color("#ECEBF0")),
-		mutedFG:      ld(lipgloss.Color("#797593"), lipgloss.Color("#858392")),
-		ruleFG:       ld(lipgloss.Color("#9893A5"), lipgloss.Color("#605F6B")),
-		scrollAccent: ld(lipgloss.Color("#EA9D34"), lipgloss.Color("#F5EF34")),
-	}
-}
-
 // Render renders the help modal and returns its styled content and top-left
 // (x, y) placement within the terminal grid. Every cell of the returned box
-// carries an explicit background color.
+// carries an explicit background color (unless NO_COLOR is active).
 func (h Help) Render() (content string, x, y int) {
 	lay := h.layout()
 	if lay.boxW <= 0 || lay.boxH <= 0 {
 		return "", 0, 0
 	}
 
-	pal := defaultHelpPalette(h.isDark)
-	bgStyle := lipgloss.NewStyle().Background(pal.bgModal)
-	titleStyle := lipgloss.NewStyle().Bold(true).Foreground(pal.title).Background(pal.bgModal)
-	sectionStyle := lipgloss.NewStyle().Bold(true).Foreground(pal.section).Background(pal.bgModal)
-	keyStyle := lipgloss.NewStyle().Bold(true).Foreground(pal.keyFG).Background(pal.bgModal)
-	descStyle := lipgloss.NewStyle().Foreground(pal.descFG).Background(pal.bgModal)
-	mutedStyle := lipgloss.NewStyle().Foreground(pal.mutedFG).Background(pal.bgModal)
-	ruleStyle := lipgloss.NewStyle().Foreground(pal.ruleFG).Background(pal.bgModal)
-	scrollStyle := lipgloss.NewStyle().Bold(true).Foreground(pal.scrollAccent).Background(pal.bgModal)
+	bgStyle := h.styles.bg
+	titleStyle := h.styles.title
+	sectionStyle := h.styles.section
+	keyStyle := h.styles.key
+	descStyle := h.styles.desc
+	mutedStyle := h.styles.muted
+	ruleStyle := h.styles.rule
+	scrollStyle := h.styles.scroll
 
 	offset := h.offset
 	if maxOff := h.maxOffset(); offset > maxOff {
@@ -524,7 +551,7 @@ func (h Help) Render() (content string, x, y int) {
 	}
 
 	// Draw explicit rounded border with modal background on every border cell.
-	borderStyle := lipgloss.NewStyle().Foreground(pal.border).Background(pal.bgModal)
+	borderStyle := h.styles.border
 	topBorder := borderStyle.Render("╭" + strings.Repeat("─", lay.innerW) + "╮")
 	botBorder := borderStyle.Render("╰" + strings.Repeat("─", lay.innerW) + "╯")
 	side := borderStyle.Render("│")
