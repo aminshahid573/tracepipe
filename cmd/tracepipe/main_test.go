@@ -455,6 +455,67 @@ func TestRunStdinModeCancelUnblocksPollablePipe(t *testing.T) {
 	}
 }
 
+func TestRunStdinModeIdleFlushesPendingRecord(t *testing.T) {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	defer pw.Close()
+
+	// Write a single log line and keep pw open (no second line, no EOF).
+	// The idle flush timer must flush this pending grouped record into Store.
+	if _, err := pw.WriteString(`{"level":"INFO","service":"api","msg":"single-live-line"}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotEntries []store.StoredEntry
+	deps := newTestDeps(t, pr, false, func(m tea.Model, _, _ io.Writer) error {
+		st := m.(ui.Model).Store()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if st.Len() >= 1 {
+				break
+			}
+			time.Sleep(15 * time.Millisecond)
+		}
+		if st.Len() != 1 {
+			t.Fatalf("expected 1 idle-flushed entry while stdin is still open, got %d", st.Len())
+		}
+
+		// Now write a burst with a Go panic and close pw; multiline grouping must still attach the stack.
+		burst := strings.Join([]string{
+			`{"level":"ERROR","service":"api","msg":"crash"}`,
+			`panic: boom`,
+			`goroutine 1 [running]:`,
+			`main.handle()`,
+			"\t/app/main.go:10 +0x1",
+		}, "\n") + "\n"
+		if _, err := pw.WriteString(burst); err != nil {
+			t.Fatalf("write burst: %v", err)
+		}
+		_ = pw.Close()
+
+		final := driveUntilEOF(t, m.(ui.Model))
+		gotEntries = final.Store().Slice(0, final.Store().Len())
+		return nil
+	})
+
+	if code := run(nil, deps); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if len(gotEntries) != 2 {
+		t.Fatalf("got %d entries, want 2 (1 idle-flushed + 1 panic-grouped)", len(gotEntries))
+	}
+	if gotEntries[0].Entry.Message != "single-live-line" {
+		t.Errorf("entry[0].Message = %q, want single-live-line", gotEntries[0].Entry.Message)
+	}
+	if gotEntries[1].Entry.Message != "crash" || gotEntries[1].Entry.Stack == "" {
+		t.Errorf("entry[1] = (msg=%q stack=%q), want crash with grouped stack",
+			gotEntries[1].Entry.Message, gotEntries[1].Entry.Stack)
+	}
+}
+
 type failOnReadReader struct {
 	t *testing.T
 }

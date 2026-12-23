@@ -8,6 +8,13 @@
 - Solve in: task or milestone
 - Risk if ignored: Low / Medium / High, one line -->
 
+## [DEF-004] Zebra striping strobes on fast-scrolling transparent terminals
+- Found during: M2.2
+- Area: internal/ui/components/table/render.go
+- What and why: rows keep a stable stripe per entry, but the pattern shifts on every scroll update, which reads as flicker at high ingest rates, especially with transparent/blurred terminal backgrounds. Also the footer truncates instead of hiding on narrow terminals.
+- Solve in: M4.1 (theme engine) as a configurable/disabled stripe, or M2.3 if it gets in the way of navigation.
+- Risk if ignored: Low, cosmetic eye strain only.
+
 ## [DEF-003] Group generic indented klog continuation lines
 - Found during: DEF-001
 - Area: internal/ingest/multiline.go

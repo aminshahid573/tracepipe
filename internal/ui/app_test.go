@@ -3,12 +3,15 @@ package ui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"image/color"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
 )
@@ -191,11 +194,19 @@ func TestModelStoreUpdatesAndStaysOpenAfterEOF(t *testing.T) {
 }
 
 func TestModelSanitizesUntrustedSourcesAndErrors(t *testing.T) {
+	st := store.New(store.Config{})
+	st.Append(parser.Entry{
+		Service: "api",
+		Level:   parser.LevelError,
+		Raw:     "\x1b[31mraw-boom\x1b]0;title\x07\x1b[0m\nsecond line",
+	})
 	m := NewModel(Config{
-		Store:   store.New(store.Config{}),
+		Store:   st,
 		Mode:    ModeFiles,
 		Sources: []string{"\x1b[31mapp.log\x1b[0m", "evil\x1b]0;title\x07.log"},
 	})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+	m = next.(Model)
 
 	next, cmd := m.Update(IngestDoneMsg{Err: errors.New("\x1b[31mread boom\x07\x1b[0m")})
 	if cmd != nil {
@@ -211,11 +222,19 @@ func TestModelSanitizesUntrustedSourcesAndErrors(t *testing.T) {
 	}
 
 	view := m.View()
-	if strings.Contains(view.Content, "\x1b") || strings.Contains(view.Content, "\x07") {
-		t.Fatalf("View() leaked control sequences: %q", view.Content)
+	for _, injected := range []string{"\x1b[31m", "\x1b]0;", "\x07", "title"} {
+		if strings.Contains(view.Content, injected) {
+			t.Fatalf("View() leaked injected sequence %q in %q", injected, view.Content)
+		}
 	}
-	if !strings.Contains(view.Content, "app.log") || !strings.Contains(view.Content, "evil.log") {
-		t.Errorf("View() missing sanitized source names:\n%s", view.Content)
+	plain := ingest.StripControl(view.Content)
+	for _, want := range []string{"app.log", "evil.log", "read boom", "raw-boom"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("StripControl(View()) missing %q:\n%s", want, plain)
+		}
+	}
+	if strings.Contains(plain, "second line") {
+		t.Errorf("StripControl(View()) leaked second line of Raw:\n%s", plain)
 	}
 }
 
@@ -233,5 +252,186 @@ func TestModelNilStoreAndZeroSizeSafe(t *testing.T) {
 	}
 	if !strings.Contains(v.Content, "Stream ended with no log entries.") {
 		t.Errorf("unexpected view content:\n%s", v.Content)
+	}
+}
+
+func TestModelBatchedTickSingleFlightAndIdleRearm(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	st := store.New(store.Config{})
+	m := NewModel(Config{
+		Ctx:           ctx,
+		Store:         st,
+		Mode:          ModeStdin,
+		BatchInterval: time.Millisecond,
+	})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 12})
+	m = next.(Model)
+
+	// 1. First StoreUpdatedMsg syncs immediately and starts one single-flight tick.
+	st.Append(parser.Entry{Message: "m1"})
+	next, cmd := m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+	if !m.BatchPending() {
+		t.Fatal("expected BatchPending() == true after first StoreUpdatedMsg")
+	}
+	if cmd == nil {
+		t.Fatal("expected batch tick cmd after StoreUpdatedMsg")
+	}
+	if m.Stats().LiveEntries != 1 {
+		t.Fatalf("LiveEntries = %d, want 1", m.Stats().LiveEntries)
+	}
+
+	// 2. Duplicate StoreUpdatedMsg while tick is in flight must be single-flight (nil cmd, no extra sync).
+	st.Append(parser.Entry{Message: "m2"})
+	st.Append(parser.Entry{Message: "m3"})
+	next, dupCmd := m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+	if dupCmd != nil {
+		t.Fatalf("duplicate StoreUpdatedMsg during active tick returned cmd %v, want nil", dupCmd)
+	}
+	if m.Stats().LiveEntries != 1 {
+		t.Fatalf("stats changed before BatchTickMsg fired: got %d, want 1", m.Stats().LiveEntries)
+	}
+
+	// 3. Fire the batch tick -> coalesces m2 & m3 in one refresh and schedules next tick.
+	tickMsg := cmd()
+	btm, ok := tickMsg.(BatchTickMsg)
+	if !ok {
+		t.Fatalf("tick cmd returned %T, want BatchTickMsg", tickMsg)
+	}
+	next, cmd2 := m.Update(btm)
+	m = next.(Model)
+	if m.Stats().LiveEntries != 3 || m.Table().TotalRows() != 3 {
+		t.Fatalf("after batch tick: live=%d tableTotal=%d, want 3/3", m.Stats().LiveEntries, m.Table().TotalRows())
+	}
+	if !m.BatchPending() || cmd2 == nil {
+		t.Fatal("expected continued batch tick cmd while stream had changes")
+	}
+
+	// 4. Stale generation BatchTickMsg is ignored.
+	next, staleCmd := m.Update(btm)
+	m = next.(Model)
+	if staleCmd != nil {
+		t.Fatalf("stale BatchTickMsg returned cmd %v, want nil", staleCmd)
+	}
+
+	// 5. Quiet tick (no new entries) stops ticking and re-arms waitStoreUpdateCmd.
+	tickMsg2 := cmd2()
+	next, rearmCmd := m.Update(tickMsg2)
+	m = next.(Model)
+	if m.BatchPending() {
+		t.Fatal("expected BatchPending() == false after quiet tick")
+	}
+	if rearmCmd == nil {
+		t.Fatal("expected waitStoreUpdateCmd re-arm after quiet tick")
+	}
+
+	// Drain any coalesced token in st.Notify() and append a fresh entry -> rearmCmd fires StoreUpdatedMsg.
+	select {
+	case <-st.Notify():
+	default:
+	}
+	st.Append(parser.Entry{Message: "m4"})
+	if got := rearmCmd(); got != (StoreUpdatedMsg{}) {
+		t.Fatalf("re-armed cmd returned %#v, want StoreUpdatedMsg{}", got)
+	}
+}
+
+func TestModelBatchTickCancelledOnShutdownAndLateTickAfterQuitIgnored(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	// Even with a very long batch interval, cancelling ctx must immediately cancel batchTickCmd.
+	longCmd := batchTickCmd(ctx, 10*time.Second, 1)
+	cancel()
+	done := make(chan tea.Msg, 1)
+	go func() { done <- longCmd() }()
+	select {
+	case msg := <-done:
+		if msg != nil {
+			t.Fatalf("cancelled batchTickCmd returned %#v, want nil", msg)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("batchTickCmd did not cancel promptly on ctx.Done()")
+	}
+
+	// Start a real tick, then quit before the tick is delivered: late BatchTickMsg must be ignored.
+	st := store.New(store.Config{})
+	m := NewModel(Config{
+		Store:         st,
+		BatchInterval: time.Millisecond,
+	})
+	st.Append(parser.Entry{Message: "before-quit"})
+	next, tickCmd := m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+	lateMsg := tickCmd()
+
+	next, quitCmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	m = next.(Model)
+	if !m.Quitting() || m.BatchPending() || quitCmd == nil {
+		t.Fatalf("expected quitting state with cleared batchPending")
+	}
+
+	// Append more data after quit and deliver the late BatchTickMsg.
+	st.Append(parser.Entry{Message: "after-quit"})
+	next, afterCmd := m.Update(lateMsg)
+	m = next.(Model)
+	if afterCmd != nil {
+		t.Fatalf("late BatchTickMsg after quit returned cmd %v, want nil", afterCmd)
+	}
+	if m.BatchPending() {
+		t.Fatal("late BatchTickMsg re-armed BatchPending after quit")
+	}
+	if m.Stats().LiveEntries != 1 {
+		t.Fatalf("late BatchTickMsg mutated stats after quit: LiveEntries=%d, want 1", m.Stats().LiveEntries)
+	}
+}
+
+func TestModelVirtualizedHighVolumeTableAndResize(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 25_000})
+	const total = 20_000
+	base := time.Date(2026, 12, 23, 15, 0, 0, 0, time.UTC)
+	batch := make([]parser.Entry, total)
+	for i := range batch {
+		batch[i] = parser.Entry{
+			Time:    base.Add(time.Duration(i) * time.Millisecond),
+			HasTime: true,
+			Level:   parser.LevelInfo,
+			Service: "api",
+			TraceID: fmt.Sprintf("trace-%06d", i),
+			Message: fmt.Sprintf("entry-%d", i),
+		}
+	}
+	st.AppendBatch(batch)
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = next.(Model)
+
+	tbl := m.Table()
+	if tbl.TotalRows() != total {
+		t.Fatalf("TotalRows = %d, want %d", tbl.TotalRows(), total)
+	}
+	// Layout: 1 status + 1 footer = 2 lines -> table height = 22 -> 1 header + 21 body rows.
+	if tbl.VisibleCount() != tbl.BodyHeight() || tbl.VisibleCount() > 24 {
+		t.Fatalf("VisibleCount = %d (BodyHeight=%d), expected virtualized viewport only",
+			tbl.VisibleCount(), tbl.BodyHeight())
+	}
+
+	plain := ingest.StripControl(m.View().Content)
+	if !strings.Contains(plain, "entry-19999") {
+		t.Errorf("virtualized tail view missing latest entry-19999:\n%s", plain)
+	}
+	if strings.Contains(plain, "entry-0 ") {
+		t.Errorf("virtualized tail view should not contain old entry-0:\n%s", plain)
+	}
+
+	// Resize larger -> immediately materializes more visible rows.
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 180, Height: 50})
+	m = next.(Model)
+	if m.Table().VisibleCount() != m.Table().BodyHeight() || m.Table().VisibleCount() <= tbl.VisibleCount() {
+		t.Fatalf("after resize to 180x50: VisibleCount=%d BodyHeight=%d (was %d)",
+			m.Table().VisibleCount(), m.Table().BodyHeight(), tbl.VisibleCount())
 	}
 }

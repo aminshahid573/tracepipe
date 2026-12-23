@@ -777,3 +777,83 @@ func TestStoreFloodRaceAndBoundedMemory(t *testing.T) {
 			float64(midMem.HeapAlloc)/(1<<20), float64(endMem.HeapAlloc)/(1<<20))
 	}
 }
+
+func TestStoreSnapshotWindowConsistent(t *testing.T) {
+	s := New(Config{MaxEntries: 10, MaxBytes: DefaultMaxBytes})
+
+	// Empty store and nil bounds are safe.
+	st, rows := s.SnapshotWindow(func(st Stats) (int, int) {
+		return 0, st.LiveEntries
+	})
+	if st != (Stats{}) || rows != nil {
+		t.Fatalf("empty SnapshotWindow = (%+v, %v), want zero stats and nil rows", st, rows)
+	}
+	st, rows = s.SnapshotWindow(nil)
+	if st != (Stats{}) || rows != nil {
+		t.Fatalf("nil bounds SnapshotWindow = (%+v, %v), want zero stats and nil rows", st, rows)
+	}
+
+	// Push 15 entries into capacity-10 ring -> live seqs [6..15].
+	for i := 1; i <= 15; i++ {
+		s.Append(parser.Entry{Message: fmt.Sprintf("m%d", i), TraceID: fmt.Sprintf("t%d", i%3)})
+	}
+
+	// Request last 4 entries (indices [6, 10) -> seqs 12..15).
+	st, rows = s.SnapshotWindow(func(st Stats) (int, int) {
+		return st.LiveEntries - 4, st.LiveEntries
+	})
+	if st.LiveEntries != 10 || st.OldestSeq != 6 || st.NewestSeq != 15 {
+		t.Fatalf("unexpected stats: %+v", st)
+	}
+	if len(rows) != 4 || rows[0].Seq != 12 || rows[3].Seq != 15 {
+		t.Fatalf("unexpected rows: %+v", rows)
+	}
+
+	// Concurrent writer causing continuous evictions while readers take snapshots:
+	// every snapshot must have exact consistency between Stats and row Seqs.
+	stop := make(chan struct{})
+	var writerWG sync.WaitGroup
+	writerWG.Add(1)
+	go func() {
+		defer writerWG.Done()
+		for i := 16; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			s.Append(parser.Entry{Message: fmt.Sprintf("m%d", i), TraceID: "tr"})
+		}
+	}()
+
+	for i := 0; i < 500; i++ {
+		var reqStart, reqEnd int
+		gotStats, gotRows := s.SnapshotWindow(func(st Stats) (int, int) {
+			reqEnd = st.LiveEntries
+			reqStart = st.LiveEntries - 5
+			if reqStart < 0 {
+				reqStart = 0
+			}
+			return reqStart, reqEnd
+		})
+		wantLen := reqEnd - reqStart
+		if len(gotRows) != wantLen {
+			close(stop)
+			writerWG.Wait()
+			t.Fatalf("iter %d: len(rows)=%d, want %d (stats=%+v)", i, len(gotRows), wantLen, gotStats)
+		}
+		if wantLen > 0 {
+			wantFirst := gotStats.OldestSeq + uint64(reqStart)
+			wantLast := gotStats.OldestSeq + uint64(reqEnd-1)
+			if gotRows[0].Seq != wantFirst || gotRows[len(gotRows)-1].Seq != wantLast {
+				close(stop)
+				writerWG.Wait()
+				t.Fatalf("iter %d: inconsistent snapshot seqs [%d..%d], want [%d..%d] (stats=%+v)",
+					i, gotRows[0].Seq, gotRows[len(gotRows)-1].Seq, wantFirst, wantLast, gotStats)
+			}
+		}
+	}
+
+	close(stop)
+	writerWG.Wait()
+}

@@ -198,6 +198,38 @@ func (s *Store) Slice(start, end int) []StoredEntry {
 	return out
 }
 
+// SnapshotWindow atomically captures a consistent Stats snapshot and copies
+// the logical range [start, end) computed by bounds(stats) under the same
+// store read lock, preventing skew between Stats and the returned entries
+// under concurrent appends and evictions.
+//
+// If bounds is nil, only Stats is returned with a nil slice.
+//
+// Concurrency contract: bounds executes while the store's read lock is held.
+// Callers must keep bounds fast and pure, and must not block or call methods
+// on the same Store (which can deadlock if a writer is waiting on the lock).
+func (s *Store) SnapshotWindow(bounds func(Stats) (start, end int)) (Stats, []StoredEntry) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	st := Stats{
+		TotalIngested:  s.totalIngested,
+		LiveEntries:    s.ring.Len(),
+		LiveBytes:      s.ring.Bytes(),
+		EvictedByCount: s.evictedByCount,
+		EvictedByBytes: s.evictedByBytes,
+		Dropped:        s.dropped.Load(),
+		OldestSeq:      s.ring.OldestSeq(),
+		NewestSeq:      s.ring.NewestSeq(),
+		ActiveTraces:   s.index.TraceCount(),
+	}
+	if bounds == nil {
+		return st, nil
+	}
+	start, end := bounds(st)
+	return st, s.ring.Slice(start, end)
+}
+
 // Since returns live entries with Seq > afterSeq (up to limit entries, or all
 // matching live entries when limit <= 0) along with evictedGap indicating
 // whether one or more entries between afterSeq and the returned entries were
