@@ -97,7 +97,6 @@ func (m Model) Render() (content string, x, y int) {
 			{Key: "j/k", Desc: "scroll"},
 			{Key: "r", Desc: toggleDesc},
 			{Key: "esc", Desc: "close"},
-			{Key: "q", Desc: "quit"},
 		}
 	} else {
 		if offset < end {
@@ -111,14 +110,12 @@ func (m Model) Render() (content string, x, y int) {
 				{Key: "r", Desc: "raw"},
 				{Key: "esc", Desc: "close"},
 				{Key: "?", Desc: "help"},
-				{Key: "q", Desc: "quit"},
 			}
 		} else {
 			hints = []overlays.Hint{
 				{Key: "r", Desc: "raw"},
 				{Key: "esc", Desc: "close"},
 				{Key: "?", Desc: "help"},
-				{Key: "q", Desc: "quit"},
 			}
 		}
 	}
@@ -138,7 +135,7 @@ func (m Model) Render() (content string, x, y int) {
 // PlainText returns an unstyled summary for zero-size fallback views.
 func (m Model) PlainText() string {
 	if !m.hasEntry {
-		return "Inspector\n\nNo entry selected.\n\nesc close • q quit"
+		return "Inspector\n\nNo entry selected.\n\nesc close"
 	}
 	e := m.entry.Entry
 	var b strings.Builder
@@ -157,7 +154,7 @@ func (m Model) PlainText() string {
 			}
 			b.WriteString(line)
 		}
-		b.WriteString("\n\nr json • esc close • q quit")
+		b.WriteString("\n\nr json • esc close")
 		return b.String()
 	}
 
@@ -193,7 +190,7 @@ func (m Model) PlainText() string {
 		b.WriteString(sanitizeMultiline(e.Stack))
 		b.WriteByte('\n')
 	}
-	b.WriteString("\nr raw • esc close • q quit")
+	b.WriteString("\nr raw • esc close")
 	return b.String()
 }
 

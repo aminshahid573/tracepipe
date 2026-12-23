@@ -183,6 +183,8 @@ type Model struct {
 	inspector          inspector.Model
 	helpOpen           bool
 	help               overlays.Help
+	quitOpen           bool
+	quit               overlays.Quit
 	quitting           bool
 }
 
@@ -244,6 +246,7 @@ func NewModel(cfg Config) Model {
 		searchInput:   ti,
 		inspector:     inspector.NewWithTheme(th),
 		help:          overlays.NewHelpWithTheme(th, keys.HelpSections()),
+		quit:          overlays.NewQuitWithTheme(th),
 	}
 	m.applySearchInputStyles()
 	m.syncFromStore()
@@ -270,6 +273,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.quitting {
 			return m, nil
 		}
+		if m.quitOpen {
+			return m.updateQuitKey(msg)
+		}
+		if key.Matches(msg, m.keys.ForceQuit) {
+			return m.openQuitDialog()
+		}
 		if m.helpOpen {
 			return m.updateHelpKey(msg)
 		}
@@ -280,12 +289,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateSearchKey(msg)
 		}
 		if key.Matches(msg, m.keys.Quit) {
-			m.quitting = true
-			m.batchPending = false
-			m.batchGen++
-			m.filter.pending = false
-			m.filter.gen++
-			return m, tea.Quit
+			return m.openQuitDialog()
 		}
 		if key.Matches(msg, m.keys.Help) {
 			m.helpOpen = true
@@ -323,13 +327,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.PasteMsg:
-		if m.quitting || m.helpOpen || m.inspectorOpen || !m.searchOpen {
+		if m.quitting || m.quitOpen || m.helpOpen || m.inspectorOpen || !m.searchOpen {
 			return m, nil
 		}
 		return m.updateSearchInput(msg)
 
 	case tea.MouseWheelMsg:
-		if m.quitting {
+		if m.quitting || m.quitOpen {
 			return m, nil
 		}
 		if m.helpOpen {
@@ -366,7 +370,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseClickMsg:
-		if m.quitting || m.helpOpen || m.inspectorOpen || msg.Button != tea.MouseLeft {
+		if m.quitting || m.quitOpen || m.helpOpen || m.inspectorOpen || msg.Button != tea.MouseLeft {
 			return m, nil
 		}
 		lay := m.currentLayout()
@@ -384,6 +388,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.width = msg.Width
 		m.height = msg.Height
+		m.quit.SetSize(m.width, m.height)
 		m.inspector.SetSize(m.width, m.height)
 		m.help.SetSize(m.width, m.height)
 		m.resizeTable()
@@ -477,6 +482,10 @@ func (m Model) View() tea.View {
 
 	// Compact fallback before the initial WindowSizeMsg arrives.
 	if m.width <= 0 || m.height <= 0 {
+		if m.quitOpen {
+			v.SetContent(m.quit.PlainText())
+			return v
+		}
 		if m.helpOpen {
 			v.SetContent(m.help.PlainText())
 			return v
@@ -580,7 +589,7 @@ func (m Model) View() tea.View {
 		bar, cursor := m.renderSearchBar(lay.contentW, lay.marginX, lay.searchY)
 		sections = append(sections, frameRow(bar))
 		lineCount++
-		if m.searchOpen && cursor != nil && !m.helpOpen && !m.inspectorOpen {
+		if m.searchOpen && cursor != nil && !m.helpOpen && !m.inspectorOpen && !m.quitOpen {
 			v.Cursor = cursor
 		}
 	}
@@ -606,7 +615,7 @@ func (m Model) View() tea.View {
 	}
 
 	baseContent := strings.Join(sections, "\n")
-	if m.inspectorOpen || m.helpOpen {
+	if m.inspectorOpen || m.helpOpen || m.quitOpen {
 		v.Cursor = nil
 		layers := []*lipgloss.Layer{
 			lipgloss.NewLayer(baseContent).X(0).Y(0).Z(0),
@@ -619,6 +628,11 @@ func (m Model) View() tea.View {
 		if m.helpOpen {
 			if helpBox, hx, hy := m.help.Render(); helpBox != "" {
 				layers = append(layers, lipgloss.NewLayer(helpBox).X(hx).Y(hy).Z(2))
+			}
+		}
+		if m.quitOpen {
+			if quitBox, qx, qy := m.quit.Render(); quitBox != "" {
+				layers = append(layers, lipgloss.NewLayer(quitBox).X(qx).Y(qy).Z(3))
 			}
 		}
 		if len(layers) > 1 {
@@ -672,12 +686,21 @@ type footerHint struct {
 }
 
 func (m Model) footerHints() []footerHint {
+	if m.quitOpen {
+		return []footerHint{
+			{key: "←/→/tab", desc: "switch"},
+			{key: "enter", desc: "select"},
+			{key: "y/n", desc: "confirm"},
+			{key: "esc", desc: "cancel"},
+			{key: "ctrl+c", desc: "force quit"},
+		}
+	}
 	if m.helpOpen {
 		return []footerHint{
 			{key: "j/k", desc: "scroll"},
 			{key: "g/G", desc: "top/bottom"},
 			{key: "?/esc", desc: "close"},
-			{key: "q", desc: "quit"},
+			{key: "ctrl+c", desc: "quit"},
 		}
 	}
 	if m.inspectorOpen {
@@ -689,7 +712,7 @@ func (m Model) footerHints() []footerHint {
 				{key: "r", desc: "json"},
 				{key: "esc", desc: "close"},
 				{key: "?", desc: "help"},
-				{key: "q", desc: "quit"},
+				{key: "ctrl+c", desc: "quit"},
 			}
 		}
 		return []footerHint{
@@ -698,7 +721,7 @@ func (m Model) footerHints() []footerHint {
 			{key: "r", desc: "raw"},
 			{key: "esc", desc: "close"},
 			{key: "?", desc: "help"},
-			{key: "q", desc: "quit"},
+			{key: "ctrl+c", desc: "quit"},
 		}
 	}
 	if m.searchOpen {
@@ -1179,6 +1202,7 @@ func (m *Model) setTheme(t theme.Theme) {
 	m.table.SetTheme(t)
 	m.inspector.SetTheme(t)
 	m.help.SetTheme(t)
+	m.quit.SetTheme(t)
 	m.applySearchInputStyles()
 }
 
@@ -1387,12 +1411,7 @@ func (m *Model) openSearch() tea.Cmd {
 func (m Model) updateSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.ForceQuit):
-		m.quitting = true
-		m.batchPending = false
-		m.batchGen++
-		m.filter.pending = false
-		m.filter.gen++
-		return m, tea.Quit
+		return m.initiateQuit()
 
 	case key.Matches(msg, m.keys.Back):
 		cmd := m.cancelSearchEdit()
@@ -2076,15 +2095,55 @@ func (m Model) Width() int { return m.width }
 // Height returns the last reported terminal height.
 func (m Model) Height() int { return m.height }
 
+func (m Model) openQuitDialog() (tea.Model, tea.Cmd) {
+	m.quitOpen = true
+	m.quit.Reset()
+	m.quit.SetSize(m.width, m.height)
+	return m, nil
+}
+
+func (m Model) initiateQuit() (tea.Model, tea.Cmd) {
+	m.quitting = true
+	m.quitOpen = false
+	m.batchPending = false
+	m.batchGen++
+	m.filter.pending = false
+	m.filter.gen++
+	return m, tea.Quit
+}
+
+func (m Model) updateQuitKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	if key.Matches(msg, m.keys.ForceQuit) {
+		return m.initiateQuit()
+	}
+	if key.Matches(msg, m.keys.Back) {
+		m.quitOpen = false
+		return m, nil
+	}
+	switch msg.String() {
+	case "y", "Y", "shift+y":
+		return m.initiateQuit()
+	case "n", "N", "shift+n":
+		m.quitOpen = false
+		return m, nil
+	case "left", "right", "tab", "shift+tab":
+		m.quit.Toggle()
+		return m, nil
+	case "enter", "space":
+		if m.quit.SelectedYes() {
+			return m.initiateQuit()
+		}
+		m.quitOpen = false
+		return m, nil
+	}
+	// Ignore all other keys (including 'q') while the quit confirmation is open.
+	return m, nil
+}
+
 func (m Model) updateInspectorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
-	case key.Matches(msg, m.keys.Quit):
-		m.quitting = true
-		m.batchPending = false
-		m.batchGen++
-		m.filter.pending = false
-		m.filter.gen++
-		return m, tea.Quit
+	case key.Matches(msg, m.keys.ForceQuit):
+		return m.initiateQuit()
 
 	case key.Matches(msg, m.keys.Back):
 		m.inspectorOpen = false
@@ -2128,13 +2187,8 @@ func (m Model) updateInspectorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 func (m Model) updateHelpKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
-	case key.Matches(msg, m.keys.Quit):
-		m.quitting = true
-		m.batchPending = false
-		m.batchGen++
-		m.filter.pending = false
-		m.filter.gen++
-		return m, tea.Quit
+	case key.Matches(msg, m.keys.ForceQuit):
+		return m.initiateQuit()
 
 	case key.Matches(msg, m.keys.Help), key.Matches(msg, m.keys.Back):
 		m.helpOpen = false
@@ -2162,6 +2216,12 @@ func (m Model) updateHelpKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 // Quitting reports whether the model has initiated a quit.
 func (m Model) Quitting() bool { return m.quitting }
+
+// QuitOpen reports whether the quit confirmation dialog is currently visible.
+func (m Model) QuitOpen() bool { return m.quitOpen }
+
+// QuitSelectedYes reports whether "Yep!" is selected in the quit dialog.
+func (m Model) QuitSelectedYes() bool { return m.quit.SelectedYes() }
 
 // HelpOpen reports whether the floating help overlay is currently visible.
 func (m Model) HelpOpen() bool { return m.helpOpen }

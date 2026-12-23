@@ -150,8 +150,8 @@ func DefaultKeyMap() KeyMap {
 			key.WithHelp("ctrl+c", "quit"),
 		),
 		Quit: key.NewBinding(
-			key.WithKeys("q", "ctrl+c"),
-			key.WithHelp("q/ctrl+c", "quit"),
+			key.WithKeys("q"),
+			key.WithHelp("q", "quit"),
 		),
 	}
 }
@@ -223,6 +223,7 @@ func (k KeyMap) HelpSections() []overlays.HelpSection {
 			Items: collect(
 				k.Help,
 				k.Quit,
+				k.ForceQuit,
 			),
 		},
 	}
