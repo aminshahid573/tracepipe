@@ -1,0 +1,665 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/aminshahid573/tracepipe/internal/store"
+	"github.com/aminshahid573/tracepipe/internal/ui"
+)
+
+func TestParseFlagsDefaultsAndValid(t *testing.T) {
+	cfg, err := parseFlags(nil)
+	if err != nil {
+		t.Fatalf("parseFlags(nil) err = %v", err)
+	}
+	if cfg.Buffer != store.DefaultMaxEntries {
+		t.Errorf("Buffer = %d, want %d", cfg.Buffer, store.DefaultMaxEntries)
+	}
+	if cfg.MaxBytes != store.DefaultMaxBytes {
+		t.Errorf("MaxBytes = %d, want %d", cfg.MaxBytes, store.DefaultMaxBytes)
+	}
+	if len(cfg.Files) != 0 {
+		t.Errorf("Files = %v, want empty", cfg.Files)
+	}
+
+	cfg, err = parseFlags([]string{
+		"--buffer", "500",
+		"--max-bytes", "64MiB",
+		"--file", "first.log",
+		"--file=second.log",
+		"third.log",
+		"fourth.log",
+	})
+	if err != nil {
+		t.Fatalf("parseFlags valid err = %v", err)
+	}
+	if cfg.Buffer != 500 {
+		t.Errorf("Buffer = %d, want 500", cfg.Buffer)
+	}
+	if cfg.MaxBytes != 64<<20 {
+		t.Errorf("MaxBytes = %d, want %d", cfg.MaxBytes, int64(64<<20))
+	}
+	wantFiles := []string{"first.log", "second.log", "third.log", "fourth.log"}
+	if len(cfg.Files) != len(wantFiles) {
+		t.Fatalf("Files = %v, want %v", cfg.Files, wantFiles)
+	}
+	for i := range wantFiles {
+		if cfg.Files[i] != wantFiles[i] {
+			t.Errorf("Files[%d] = %q, want %q", i, cfg.Files[i], wantFiles[i])
+		}
+	}
+}
+
+func TestParseFlagsHelpAndVersion(t *testing.T) {
+	cfg, err := parseFlags([]string{"--help"})
+	if err != nil || !cfg.ShowHelp {
+		t.Fatalf("--help: cfg=%+v err=%v", cfg, err)
+	}
+
+	_, err = parseFlags([]string{"-h"})
+	if !errors.Is(err, flag.ErrHelp) {
+		t.Fatalf("-h: err = %v, want flag.ErrHelp", err)
+	}
+
+	cfg, err = parseFlags([]string{"--version"})
+	if err != nil || !cfg.ShowVersion {
+		t.Fatalf("--version: cfg=%+v err=%v", cfg, err)
+	}
+}
+
+func TestParseFlagsErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{"unknown flag", []string{"--nope"}},
+		{"buffer zero", []string{"--buffer", "0"}},
+		{"buffer negative", []string{"--buffer", "-5"}},
+		{"buffer non-int", []string{"--buffer", "abc"}},
+		{"max-bytes zero", []string{"--max-bytes", "0"}},
+		{"max-bytes negative", []string{"--max-bytes", "-1"}},
+		{"max-bytes bad unit", []string{"--max-bytes", "10XB"}},
+		{"max-bytes empty", []string{"--max-bytes", ""}},
+		{"max-bytes overflow", []string{"--max-bytes", "999999999999999TiB"}},
+		{"empty file flag", []string{"--file", ""}},
+		{"whitespace file flag", []string{"--file", "   "}},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := parseFlags(tc.args); err == nil {
+				t.Fatalf("parseFlags(%v) succeeded, want error", tc.args)
+			}
+		})
+	}
+}
+
+func TestParseByteSize(t *testing.T) {
+	cases := []struct {
+		in   string
+		want int64
+	}{
+		{"1", 1},
+		{"65536", 65536},
+		{"512B", 512},
+		{"64K", 64 << 10},
+		{"64KiB", 64 << 10},
+		{"64KB", 64_000},
+		{"128m", 128 << 20},
+		{"128MiB", 128 << 20},
+		{"128MB", 128_000_000},
+		{"2G", 2 << 30},
+		{"2GiB", 2 << 30},
+		{"2GB", 2_000_000_000},
+		{"1TiB", 1 << 40},
+		{"1TB", 1_000_000_000_000},
+		{"  32 MiB ", 32 << 20},
+	}
+
+	for _, tc := range cases {
+		got, err := parseByteSize(tc.in)
+		if err != nil {
+			t.Errorf("parseByteSize(%q) err = %v", tc.in, err)
+			continue
+		}
+		if got != tc.want {
+			t.Errorf("parseByteSize(%q) = %d, want %d", tc.in, got, tc.want)
+		}
+	}
+
+	// Overflow boundary: MaxInt64 with "B" succeeds, with "K" overflows.
+	if got, err := parseByteSize("9223372036854775807"); err != nil || got != math.MaxInt64 {
+		t.Errorf("MaxInt64: got=%d err=%v", got, err)
+	}
+	if _, err := parseByteSize("9223372036854775807K"); err == nil {
+		t.Error("MaxInt64*K should overflow")
+	}
+}
+
+func TestRunHelpAndVersionWithoutTTY(t *testing.T) {
+	cases := []struct {
+		name         string
+		args         []string
+		wantContains []string
+	}{
+		{
+			name:         "--help",
+			args:         []string{"--help"},
+			wantContains: []string{"Usage:", "--file", "--buffer", "--max-bytes", "--help", "--version"},
+		},
+		{
+			name:         "-h",
+			args:         []string{"-h"},
+			wantContains: []string{"Usage:", "--file", "--buffer", "--max-bytes", "--help", "--version"},
+		},
+		{
+			name:         "--version",
+			args:         []string{"--version"},
+			wantContains: []string{"tracepipe " + version + "\n"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			deps := runtimeDeps{
+				stdin:           strings.NewReader(""),
+				stdinIsTerminal: func() bool { return true },
+				stdout:          &out,
+				stderr:          &errOut,
+				openTTY: func() (*os.File, *os.File, error) {
+					t.Fatal("openTTY must not be called for --help / --version")
+					return nil, nil, errors.New("no tty")
+				},
+				runProgram: func(tea.Model, io.Reader, io.Writer) error {
+					t.Fatal("runProgram must not be called")
+					return nil
+				},
+			}
+
+			code := run(tc.args, deps)
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, errOut.String())
+			}
+			if errOut.Len() != 0 {
+				t.Errorf("unexpected stderr: %q", errOut.String())
+			}
+			for _, sub := range tc.wantContains {
+				if !strings.Contains(out.String(), sub) {
+					t.Errorf("stdout missing %q:\n%s", sub, out.String())
+				}
+			}
+		})
+	}
+}
+
+func TestRunUnknownFlagExits2(t *testing.T) {
+	var out, errOut bytes.Buffer
+	deps := runtimeDeps{
+		stdin:           strings.NewReader(""),
+		stdinIsTerminal: func() bool { return false },
+		stdout:          &out,
+		stderr:          &errOut,
+		openTTY: func() (*os.File, *os.File, error) {
+			t.Fatal("openTTY should not be called on unknown flag")
+			return nil, nil, nil
+		},
+	}
+
+	code := run([]string{"--does-not-exist"}, deps)
+	if code != 2 {
+		t.Fatalf("exit code = %d, want 2", code)
+	}
+	if out.Len() != 0 {
+		t.Errorf("unexpected stdout: %q", out.String())
+	}
+	if !strings.Contains(errOut.String(), "Usage:") || !strings.Contains(errOut.String(), "--max-bytes") {
+		t.Errorf("stderr missing usage:\n%s", errOut.String())
+	}
+}
+
+func TestRunNoFilesStdinIsTerminal(t *testing.T) {
+	var out, errOut bytes.Buffer
+	deps := runtimeDeps{
+		stdin:           strings.NewReader(""),
+		stdinIsTerminal: func() bool { return true },
+		stdout:          &out,
+		stderr:          &errOut,
+		openTTY: func() (*os.File, *os.File, error) {
+			t.Fatal("openTTY should not be called when no files and stdin is a terminal")
+			return nil, nil, nil
+		},
+	}
+
+	code := run(nil, deps)
+	if code == 0 {
+		t.Fatal("expected non-zero exit code when no files and stdin is a terminal")
+	}
+	if !strings.Contains(errOut.String(), "Usage:") {
+		t.Errorf("stderr should contain usage, got:\n%s", errOut.String())
+	}
+}
+
+func TestRunNoTTYError(t *testing.T) {
+	slogFixture := filepath.Join("..", "..", "testdata", "slog.jsonl")
+
+	for _, tc := range []struct {
+		name string
+		args []string
+	}{
+		{"stdin mode", nil},
+		{"file mode", []string{slogFixture}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			deps := runtimeDeps{
+				stdin:           strings.NewReader(`{"msg":"hi"}` + "\n"),
+				stdinIsTerminal: func() bool { return false },
+				stdout:          &out,
+				stderr:          &errOut,
+				openTTY: func() (*os.File, *os.File, error) {
+					return nil, nil, errors.New("open /dev/tty: no such device or address")
+				},
+				runProgram: func(tea.Model, io.Reader, io.Writer) error {
+					t.Fatal("runProgram must not be called when OpenTTY fails")
+					return nil
+				},
+			}
+
+			code := run(tc.args, deps)
+			if code == 0 {
+				t.Fatal("expected non-zero exit code when OpenTTY fails")
+			}
+			if !strings.Contains(errOut.String(), "TTY") {
+				t.Errorf("stderr should clearly mention TTY, got:\n%s", errOut.String())
+			}
+		})
+	}
+}
+
+func TestRunOpenFilesError(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "missing.log")
+
+	for _, arg := range []string{missing, dir} {
+		var errOut bytes.Buffer
+		deps := runtimeDeps{
+			stdin:           strings.NewReader(""),
+			stdinIsTerminal: func() bool { return true },
+			stdout:          io.Discard,
+			stderr:          &errOut,
+			openTTY: func() (*os.File, *os.File, error) {
+				t.Fatal("openTTY should not be called if file open fails")
+				return nil, nil, nil
+			},
+		}
+		code := run([]string{arg}, deps)
+		if code == 0 {
+			t.Fatalf("run(%q) exit code = 0, want non-zero", arg)
+		}
+		if errOut.Len() == 0 {
+			t.Fatalf("run(%q) wrote nothing to stderr", arg)
+		}
+	}
+}
+
+func TestRunClosesTTYFilesOnEveryExitPath(t *testing.T) {
+	cases := []struct {
+		name     string
+		sameFile bool
+		runErr   error
+		wantCode int
+	}{
+		{"normal exit distinct fds", false, nil, 0},
+		{"normal exit shared fd", true, nil, 0},
+		{"interrupted exit", false, tea.ErrInterrupted, 0},
+		{"program error", false, errors.New("render boom"), 1},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			inR, inW, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer inW.Close()
+
+			var outR, outW *os.File
+			ttyIn := inR
+			ttyOut := inR
+			if !tc.sameFile {
+				outR, outW, err = os.Pipe()
+				if err != nil {
+					inR.Close()
+					t.Fatal(err)
+				}
+				defer outR.Close()
+				ttyOut = outW
+			}
+
+			var errOut bytes.Buffer
+			deps := runtimeDeps{
+				stdin:           strings.NewReader(`{"msg":"ok"}` + "\n"),
+				stdinIsTerminal: func() bool { return false },
+				stdout:          io.Discard,
+				stderr:          &errOut,
+				openTTY: func() (*os.File, *os.File, error) {
+					return ttyIn, ttyOut, nil
+				},
+				runProgram: func(tea.Model, io.Reader, io.Writer) error {
+					return tc.runErr
+				},
+			}
+
+			code := run(nil, deps)
+			if code != tc.wantCode {
+				t.Fatalf("exit code = %d, want %d (stderr=%q)", code, tc.wantCode, errOut.String())
+			}
+
+			// Verify run() closed both ttyIn and ttyOut.
+			if err := ttyIn.Close(); !errors.Is(err, os.ErrClosed) {
+				t.Errorf("ttyIn was not closed by run(): Close() err = %v", err)
+			}
+			if !tc.sameFile {
+				if err := ttyOut.Close(); !errors.Is(err, os.ErrClosed) {
+					t.Errorf("ttyOut was not closed by run(): Close() err = %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestRunStdinModeIngestsAndStaysOpenAfterEOF(t *testing.T) {
+	input := strings.Join([]string{
+		`{"time":"2026-12-23T10:00:01Z","level":"INFO","service":"api","msg":"started","trace_id":"tr-1"}`,
+		`{"time":"2026-12-23T10:00:02Z","level":"ERROR","service":"api","msg":"boom","trace_id":"tr-1"}`,
+		`panic: nil pointer`,
+		`goroutine 1 [running]:`,
+		`main.handle()`,
+		"\t/app/main.go:42 +0x10",
+		`raw plain line`,
+	}, "\n") + "\n"
+
+	var finalModel ui.Model
+	var gotEntries []store.StoredEntry
+	deps := newTestDeps(t, strings.NewReader(input), false, func(m tea.Model, _, _ io.Writer) error {
+		finalModel = driveUntilEOF(t, m.(ui.Model))
+		gotEntries = finalModel.Store().Slice(0, finalModel.Store().Len())
+		return nil
+	})
+
+	if code := run(nil, deps); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+	if !finalModel.EOF() {
+		t.Fatal("expected model to observe EOF")
+	}
+	if finalModel.Quitting() {
+		t.Fatal("model must stay open after EOF")
+	}
+	if finalModel.IngestErr() != "" {
+		t.Fatalf("unexpected ingest error: %q", finalModel.IngestErr())
+	}
+	if len(gotEntries) != 3 {
+		t.Fatalf("got %d entries, want 3 (2 JSON + 1 raw, with panic grouped onto second JSON)", len(gotEntries))
+	}
+	if gotEntries[1].Entry.Stack == "" {
+		t.Error("expected Go panic stack trace grouped onto second entry")
+	}
+	if gotEntries[2].Entry.Message != "raw plain line" {
+		t.Errorf("entry[2].Message = %q, want %q", gotEntries[2].Entry.Message, "raw plain line")
+	}
+}
+
+func TestRunStdinModeCancelUnblocksPollablePipe(t *testing.T) {
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	defer pw.Close()
+
+	// Write one line and intentionally keep pw open so stdin blocks in Read.
+	if _, err := pw.WriteString(`{"msg":"live"}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	deps := newTestDeps(t, pr, false, func(m tea.Model, _, _ io.Writer) error {
+		// Simulate immediate user quit while stdin is still open and blocked.
+		return nil
+	})
+
+	done := make(chan int, 1)
+	go func() {
+		done <- run(nil, deps)
+	}()
+
+	select {
+	case code := <-done:
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("run() blocked on open stdin pipe after UI quit")
+	}
+}
+
+type failOnReadReader struct {
+	t *testing.T
+}
+
+func (f failOnReadReader) Read([]byte) (int, error) {
+	f.t.Error("stdin must be ignored when input files are given")
+	return 0, io.EOF
+}
+
+func TestRunFileModeIgnoresStdinAndMergeOrderFlagBeforePositional(t *testing.T) {
+	dir := t.TempDir()
+
+	// Three files testing:
+	// 1. Leading untimestamped entries: tie broken by input order (--file before positional).
+	// 2. Chronological ordering across files.
+	// 3. Equal timestamps: tie broken by input order (--file f1, --file f2, positional f3).
+	f1 := filepath.Join(dir, "f1.jsonl")
+	f2 := filepath.Join(dir, "f2.jsonl")
+	f3 := filepath.Join(dir, "f3.jsonl")
+
+	writeTempFile(t, f1, strings.Join([]string{
+		`untime-f1`,
+		`{"time":"2026-12-23T10:00:02Z","msg":"same-ts-f1"}`,
+		`{"time":"2026-12-23T10:00:05Z","msg":"late-f1"}`,
+	}, "\n")+"\n")
+
+	writeTempFile(t, f2, strings.Join([]string{
+		`untime-f2`,
+		`{"time":"2026-12-23T10:00:01Z","msg":"early-f2"}`,
+		`{"time":"2026-12-23T10:00:02Z","msg":"same-ts-f2"}`,
+	}, "\n")+"\n")
+
+	writeTempFile(t, f3, strings.Join([]string{
+		`untime-f3`,
+		`{"time":"2026-12-23T10:00:02Z","msg":"same-ts-f3"}`,
+		`{"time":"2026-12-23T10:00:03Z","msg":"mid-f3"}`,
+	}, "\n")+"\n")
+
+	var gotEntries []store.StoredEntry
+	// Pass stdinIsTerminal=true AND failOnReadReader to prove stdin is ignored.
+	deps := newTestDeps(t, failOnReadReader{t: t}, true, func(m tea.Model, _, _ io.Writer) error {
+		final := driveUntilEOF(t, m.(ui.Model))
+		gotEntries = final.Store().Slice(0, final.Store().Len())
+		return nil
+	})
+
+	args := []string{"--file", f1, "--file", f2, f3}
+	if code := run(args, deps); code != 0 {
+		t.Fatalf("exit code = %d, want 0", code)
+	}
+
+	wantOrder := []string{
+		"untime-f1",
+		"untime-f2",
+		"untime-f3",
+		"early-f2",
+		"same-ts-f1",
+		"same-ts-f2",
+		"same-ts-f3",
+		"mid-f3",
+		"late-f1",
+	}
+	if len(gotEntries) != len(wantOrder) {
+		t.Fatalf("got %d entries, want %d", len(gotEntries), len(wantOrder))
+	}
+	for i, want := range wantOrder {
+		if got := gotEntries[i].Entry.Message; got != want {
+			t.Errorf("entry[%d].Message = %q, want %q", i, got, want)
+		}
+	}
+}
+
+func TestRunBufferAndMaxBytesFlagsWiredIntoStore(t *testing.T) {
+	t.Run("--buffer caps live entries", func(t *testing.T) {
+		var b strings.Builder
+		for i := 0; i < 10; i++ {
+			b.WriteString(`{"msg":"entry"}` + "\n")
+		}
+
+		var stats store.Stats
+		deps := newTestDeps(t, strings.NewReader(b.String()), false, func(m tea.Model, _, _ io.Writer) error {
+			final := driveUntilEOF(t, m.(ui.Model))
+			stats = final.Store().Stats()
+			return nil
+		})
+
+		if code := run([]string{"--buffer", "3"}, deps); code != 0 {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+		if stats.TotalIngested != 10 {
+			t.Errorf("TotalIngested = %d, want 10", stats.TotalIngested)
+		}
+		if stats.LiveEntries != 3 {
+			t.Errorf("LiveEntries = %d, want 3", stats.LiveEntries)
+		}
+		if stats.EvictedByCount != 7 {
+			t.Errorf("EvictedByCount = %d, want 7", stats.EvictedByCount)
+		}
+	})
+
+	t.Run("--max-bytes caps ring buffer memory", func(t *testing.T) {
+		payload := strings.Repeat("x", 1024)
+		var b strings.Builder
+		for i := 0; i < 10; i++ {
+			b.WriteString(`{"msg":"` + payload + `"}` + "\n")
+		}
+
+		var stats store.Stats
+		deps := newTestDeps(t, strings.NewReader(b.String()), false, func(m tea.Model, _, _ io.Writer) error {
+			final := driveUntilEOF(t, m.(ui.Model))
+			stats = final.Store().Stats()
+			return nil
+		})
+
+		if code := run([]string{"--buffer", "100", "--max-bytes", "4KiB"}, deps); code != 0 {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+		if stats.TotalIngested != 10 {
+			t.Errorf("TotalIngested = %d, want 10", stats.TotalIngested)
+		}
+		if stats.EvictedByBytes == 0 {
+			t.Errorf("expected EvictedByBytes > 0, got stats=%+v", stats)
+		}
+		if stats.LiveBytes > 4<<10 {
+			t.Errorf("LiveBytes = %d, want <= %d", stats.LiveBytes, 4<<10)
+		}
+	})
+}
+
+func TestIsTerminalFileNonTerminals(t *testing.T) {
+	if isTerminalFile(nil) {
+		t.Error("nil file must not be detected as terminal")
+	}
+
+	devNull, err := os.Open(os.DevNull)
+	if err == nil {
+		defer devNull.Close()
+		if isTerminalFile(devNull) {
+			t.Errorf("%s must not be detected as terminal", os.DevNull)
+		}
+	}
+
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	defer pw.Close()
+	if isTerminalFile(pr) || isTerminalFile(pw) {
+		t.Error("pipe fd must not be detected as terminal")
+	}
+}
+
+func newTestDeps(
+	t *testing.T,
+	stdin io.Reader,
+	stdinIsTerm bool,
+	runFn func(m tea.Model, in io.Writer, out io.Writer) error,
+) runtimeDeps {
+	t.Helper()
+	var errOut bytes.Buffer
+	t.Cleanup(func() {
+		if errOut.Len() > 0 && t.Failed() {
+			t.Logf("stderr:\n%s", errOut.String())
+		}
+	})
+	return runtimeDeps{
+		stdin:           stdin,
+		stdinIsTerminal: func() bool { return stdinIsTerm },
+		stdout:          io.Discard,
+		stderr:          &errOut,
+		openTTY: func() (*os.File, *os.File, error) {
+			f, err := os.CreateTemp(t.TempDir(), "fake-tty-*")
+			if err != nil {
+				return nil, nil, err
+			}
+			return f, f, nil
+		},
+		runProgram: func(m tea.Model, _ io.Reader, out io.Writer) error {
+			return runFn(m, out, out)
+		},
+	}
+}
+
+func driveUntilEOF(t *testing.T, m ui.Model) ui.Model {
+	t.Helper()
+	initCmd := m.Init()
+	batch, ok := initCmd().(tea.BatchMsg)
+	if !ok || len(batch) < 3 {
+		t.Fatalf("unexpected Init batch: %#v", initCmd)
+	}
+
+	// Wait directly on the ingest-done cmd (batch[2]), which fires only after
+	// all entries are flushed into Store.
+	doneMsg := batch[2]()
+	next, cmd := m.Update(doneMsg)
+	if cmd != nil {
+		t.Fatalf("IngestDoneMsg returned unexpected cmd: %v", cmd)
+	}
+	return next.(ui.Model)
+}
+
+func writeTempFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("write %s: %v", path, err)
+	}
+}

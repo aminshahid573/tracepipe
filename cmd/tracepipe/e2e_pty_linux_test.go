@@ -1,0 +1,328 @@
+//go:build linux
+
+package main
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"testing"
+	"time"
+	"unsafe"
+)
+
+const (
+	ioctlTIOCGPTN   = 0x80045430
+	ioctlTIOCSPTLCK = 0x40045431
+)
+
+type winsize struct {
+	Row    uint16
+	Col    uint16
+	Xpixel uint16
+	Ypixel uint16
+}
+
+func openPTY(t *testing.T) (master, slave *os.File) {
+	t.Helper()
+
+	ptmx, err := os.OpenFile("/dev/ptmx", os.O_RDWR, 0)
+	if err != nil {
+		t.Skipf("PTY unavailable (open /dev/ptmx): %v", err)
+	}
+
+	var ptyNum uint32
+	if _, _, errno := syscall.Syscall(
+		syscall.SYS_IOCTL,
+		ptmx.Fd(),
+		ioctlTIOCGPTN,
+		uintptr(unsafe.Pointer(&ptyNum)),
+	); errno != 0 {
+		_ = ptmx.Close()
+		t.Skipf("PTY unavailable (TIOCGPTN): %v", errno)
+	}
+
+	var unlock int32
+	if _, _, errno := syscall.Syscall(
+		syscall.SYS_IOCTL,
+		ptmx.Fd(),
+		ioctlTIOCSPTLCK,
+		uintptr(unsafe.Pointer(&unlock)),
+	); errno != 0 {
+		_ = ptmx.Close()
+		t.Skipf("PTY unavailable (TIOCSPTLCK): %v", errno)
+	}
+
+	slavePath := fmt.Sprintf("/dev/pts/%d", ptyNum)
+	pts, err := os.OpenFile(slavePath, os.O_RDWR|syscall.O_NOCTTY, 0)
+	if err != nil {
+		_ = ptmx.Close()
+		t.Skipf("PTY unavailable (open %s): %v", slavePath, err)
+	}
+
+	ws := winsize{Row: 24, Col: 80}
+	_, _, _ = syscall.Syscall(
+		syscall.SYS_IOCTL,
+		pts.Fd(),
+		syscall.TIOCSWINSZ,
+		uintptr(unsafe.Pointer(&ws)),
+	)
+
+	t.Cleanup(func() {
+		_ = pts.Close()
+		_ = ptmx.Close()
+	})
+	return ptmx, pts
+}
+
+func getTermios(t *testing.T, f *os.File) syscall.Termios {
+	t.Helper()
+	var termios syscall.Termios
+	if _, _, errno := syscall.Syscall(
+		syscall.SYS_IOCTL,
+		f.Fd(),
+		syscall.TCGETS,
+		uintptr(unsafe.Pointer(&termios)),
+	); errno != 0 {
+		t.Fatalf("TCGETS failed: %v", errno)
+	}
+	return termios
+}
+
+func waitForRawMode(t *testing.T, slave *os.File, timeout time.Duration) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		termios := getTermios(t, slave)
+		if termios.Lflag&(syscall.ICANON|syscall.ECHO) == 0 {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for TUI to enter raw mode")
+}
+
+func assertTerminalRestored(t *testing.T, slave *os.File, orig syscall.Termios) {
+	t.Helper()
+	got := getTermios(t, slave)
+	if got.Lflag&syscall.ICANON == 0 || got.Lflag&syscall.ECHO == 0 {
+		t.Fatalf("terminal not restored: Lflag=%#x (want ICANON|ECHO set; orig=%#x)", got.Lflag, orig.Lflag)
+	}
+}
+
+type syncedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncedBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncedBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func drainPTYMaster(master *os.File) *syncedBuffer {
+	out := &syncedBuffer{}
+	go func() {
+		_, _ = io.Copy(out, master)
+	}()
+	return out
+}
+
+func TestE2EPTYStdinIsTerminalPrintsUsage(t *testing.T) {
+	master, slave := openPTY(t)
+	_ = drainPTYMaster(master)
+	bin := buildTestBinary(t)
+
+	cmd := exec.Command(bin)
+	cmd.Stdin = slave
+	cmd.Stdout = slave
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Setsid:  true,
+		Setctty: true,
+		Ctty:    0,
+	}
+
+	err := cmd.Run()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() == 0 {
+		t.Fatalf("expected non-zero exit when stdin is a terminal, got err=%v", err)
+	}
+	if !strings.Contains(stderr.String(), "Usage:") {
+		t.Errorf("stderr missing Usage:\n%s", stderr.String())
+	}
+}
+
+func TestE2EPTYPipedStdinEOFThenQuitRestoresTerminal(t *testing.T) {
+	master, slave := openPTY(t)
+	orig := getTermios(t, slave)
+	ptyOut := drainPTYMaster(master)
+	bin := buildTestBinary(t)
+
+	fixtureBytes, err := os.ReadFile(filepath.Join("..", "..", "testdata", "slog.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(bin)
+	cmd.Stdin = bytes.NewReader(fixtureBytes)
+	cmd.Stdout = slave
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Setsid:  true,
+		Setctty: true,
+		Ctty:    1,
+	}
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+
+	waitForRawMode(t, slave, 5*time.Second)
+
+	// Wait briefly for EOF banner and verify process stays open past stdin EOF.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if strings.Contains(ptyOut.String(), "[EOF]") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	select {
+	case err := <-waitCh:
+		t.Fatalf("process exited prematurely after EOF: err=%v stderr=%q", err, stderr.String())
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	if _, err := master.Write([]byte("q")); err != nil {
+		t.Fatalf("write q to PTY: %v", err)
+	}
+
+	select {
+	case err := <-waitCh:
+		if err != nil {
+			t.Fatalf("process exited with error after q: %v (stderr=%q)", err, stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("timed out waiting for process to exit after q")
+	}
+
+	assertTerminalRestored(t, slave, orig)
+}
+
+func TestE2EPTYFileModeCtrlCRestoresTerminal(t *testing.T) {
+	master, slave := openPTY(t)
+	orig := getTermios(t, slave)
+	_ = drainPTYMaster(master)
+	bin := buildTestBinary(t)
+
+	slogPath := filepath.Join("..", "..", "testdata", "slog.jsonl")
+	zapPath := filepath.Join("..", "..", "testdata", "zap.jsonl")
+
+	cmd := exec.Command(bin, "--file", slogPath, zapPath)
+	cmd.Stdin = slave
+	cmd.Stdout = slave
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Setsid:  true,
+		Setctty: true,
+		Ctty:    1,
+	}
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+
+	waitForRawMode(t, slave, 5*time.Second)
+
+	if _, err := master.Write([]byte{0x03}); err != nil {
+		t.Fatalf("write ctrl+c to PTY: %v", err)
+	}
+
+	select {
+	case err := <-waitCh:
+		if err != nil {
+			t.Fatalf("process exited with error after ctrl+c: %v (stderr=%q)", err, stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("timed out waiting for process to exit after ctrl+c")
+	}
+
+	assertTerminalRestored(t, slave, orig)
+}
+
+func TestE2EPTYSIGTERMRestoresTerminal(t *testing.T) {
+	master, slave := openPTY(t)
+	orig := getTermios(t, slave)
+	_ = drainPTYMaster(master)
+	bin := buildTestBinary(t)
+
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	defer pw.Close()
+
+	if _, err := pw.WriteString(`{"msg":"streaming"}` + "\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(bin)
+	cmd.Stdin = pr
+	cmd.Stdout = slave
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Setsid:  true,
+		Setctty: true,
+		Ctty:    1,
+	}
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+
+	waitForRawMode(t, slave, 5*time.Second)
+
+	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+		t.Fatalf("send SIGTERM: %v", err)
+	}
+
+	select {
+	case err := <-waitCh:
+		if err != nil {
+			t.Fatalf("process exited with error on SIGTERM: %v (stderr=%q)", err, stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("timed out waiting for process to exit after SIGTERM")
+	}
+
+	assertTerminalRestored(t, slave, orig)
+}
