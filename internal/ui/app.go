@@ -4,13 +4,19 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/store"
+	"github.com/aminshahid573/tracepipe/internal/ui/components/table"
 )
+
+// DefaultBatchInterval is the default UI batching interval for live store updates.
+const DefaultBatchInterval = 50 * time.Millisecond
 
 // SourceMode identifies where log entries are ingested from.
 type SourceMode uint8
@@ -34,8 +40,9 @@ func (m SourceMode) String() string {
 
 // Config configures the root Bubble Tea model.
 type Config struct {
-	// Ctx cancels background Tea commands waiting on store or ingest signals
-	// when the application shuts down. Defaults to context.Background().
+	// Ctx cancels background Tea commands waiting on store, ingest, or batch
+	// tick signals when the application shuts down. Defaults to
+	// context.Background().
 	Ctx context.Context
 
 	// Store provides log entries and stats snapshots.
@@ -50,10 +57,19 @@ type Config struct {
 	// IngestDone optionally receives one error (or nil on clean EOF) when the
 	// ingestion goroutine finishes.
 	IngestDone <-chan error
+
+	// BatchInterval controls the maximum UI refresh cadence during active
+	// ingestion bursts. Values <= 0 default to DefaultBatchInterval (50ms).
+	BatchInterval time.Duration
 }
 
 // StoreUpdatedMsg signals that new data or counters are available in Store.
 type StoreUpdatedMsg struct{}
+
+// BatchTickMsg triggers a single coalesced UI refresh from Store for generation Gen.
+type BatchTickMsg struct {
+	Gen uint64
+}
 
 // IngestDoneMsg signals that the input stream reached EOF or failed with Err.
 type IngestDoneMsg struct {
@@ -62,19 +78,23 @@ type IngestDoneMsg struct {
 
 // Model is the root Bubble Tea v2 model coordinating TracePipe's TUI.
 type Model struct {
-	ctx       context.Context
-	store     *store.Store
-	mode      SourceMode
-	sources   []string
-	doneCh    <-chan error
-	keys      KeyMap
-	width     int
-	height    int
-	isDark    bool
-	eof       bool
-	ingestErr string
-	stats     store.Stats
-	quitting  bool
+	ctx           context.Context
+	store         *store.Store
+	mode          SourceMode
+	sources       []string
+	doneCh        <-chan error
+	keys          KeyMap
+	width         int
+	height        int
+	isDark        bool
+	eof           bool
+	ingestErr     string
+	stats         store.Stats
+	table         table.Model
+	batchInterval time.Duration
+	batchPending  bool
+	batchGen      uint64
+	quitting      bool
 }
 
 // NewModel constructs a root Model wired to cfg.
@@ -82,6 +102,11 @@ func NewModel(cfg Config) Model {
 	ctx := cfg.Ctx
 	if ctx == nil {
 		ctx = context.Background()
+	}
+
+	batchInterval := cfg.BatchInterval
+	if batchInterval <= 0 {
+		batchInterval = DefaultBatchInterval
 	}
 
 	var sources []string
@@ -92,21 +117,19 @@ func NewModel(cfg Config) Model {
 		}
 	}
 
-	var stats store.Stats
-	if cfg.Store != nil {
-		stats = cfg.Store.Stats()
+	m := Model{
+		ctx:           ctx,
+		store:         cfg.Store,
+		mode:          cfg.Mode,
+		sources:       sources,
+		doneCh:        cfg.IngestDone,
+		keys:          DefaultKeyMap(),
+		isDark:        true,
+		table:         table.New(true),
+		batchInterval: batchInterval,
 	}
-
-	return Model{
-		ctx:     ctx,
-		store:   cfg.Store,
-		mode:    cfg.Mode,
-		sources: sources,
-		doneCh:  cfg.IngestDone,
-		keys:    DefaultKeyMap(),
-		isDark:  true,
-		stats:   stats,
-	}
+	m.syncFromStore()
+	return m
 }
 
 // Init implements tea.Model. It queries the terminal background color once and
@@ -128,30 +151,65 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		if key.Matches(msg, m.keys.Quit) {
 			m.quitting = true
+			m.batchPending = false
+			m.batchGen++
 			return m, tea.Quit
 		}
 
 	case tea.WindowSizeMsg:
+		if m.quitting {
+			return m, nil
+		}
 		m.width = msg.Width
 		m.height = msg.Height
+		m.resizeTable()
+		m.syncFromStore()
 
 	case tea.BackgroundColorMsg:
 		m.isDark = msg.IsDark()
+		m.table.SetDark(m.isDark)
 
 	case StoreUpdatedMsg:
-		if m.store != nil {
-			m.stats = m.store.Stats()
-			return m, waitStoreUpdateCmd(m.ctx, m.store.Notify())
+		if m.quitting || m.store == nil {
+			return m, nil
 		}
+		// Single-flight: if a batch tick is already scheduled, coalesce into it.
+		if m.batchPending {
+			return m, nil
+		}
+		m.syncFromStore()
+		m.batchPending = true
+		m.batchGen++
+		return m, batchTickCmd(m.ctx, m.batchInterval, m.batchGen)
+
+	case BatchTickMsg:
+		if m.quitting || !m.batchPending || msg.Gen != m.batchGen || m.store == nil {
+			return m, nil
+		}
+		changed := m.syncFromStore()
+		if changed {
+			m.batchGen++
+			return m, batchTickCmd(m.ctx, m.batchInterval, m.batchGen)
+		}
+		m.batchPending = false
+		if m.eof {
+			return m, nil
+		}
+		return m, waitStoreUpdateCmd(m.ctx, m.store.Notify())
 
 	case IngestDoneMsg:
-		m.eof = true
-		if m.store != nil {
-			m.stats = m.store.Stats()
+		if m.quitting {
+			return m, nil
 		}
+		m.eof = true
+		m.batchPending = false
+		m.batchGen++
 		if msg.Err != nil {
 			m.ingestErr = ingest.StripControl(msg.Err.Error())
 		}
+		m.table.SetEmptyText("Stream ended with no log entries.")
+		m.resizeTable()
+		m.syncFromStore()
 	}
 
 	return m, nil
@@ -167,47 +225,110 @@ func (m Model) View() tea.View {
 		return v
 	}
 
+	hasSources := m.mode == ModeFiles && len(m.sources) > 0
+	hasErr := m.ingestErr != ""
+	lay := computeLayout(m.width, m.height, hasSources, hasErr)
+
 	state := "LIVE"
 	if m.eof {
 		state = "EOF"
 	}
 
-	var b strings.Builder
-	fmt.Fprintf(&b, "tracepipe [%s]  mode:%s  entries:%d  total:%d  traces:%d",
+	var status strings.Builder
+	fmt.Fprintf(&status, "tracepipe [%s]  mode:%s  entries:%d  total:%d  traces:%d",
 		state, m.mode.String(), m.stats.LiveEntries, m.stats.TotalIngested, m.stats.ActiveTraces)
 	if evicted := m.stats.EvictedByCount + m.stats.EvictedByBytes; evicted > 0 {
-		fmt.Fprintf(&b, "  evicted:%d", evicted)
+		fmt.Fprintf(&status, "  evicted:%d", evicted)
 	}
 	if m.stats.Dropped > 0 {
-		fmt.Fprintf(&b, "  dropped:%d", m.stats.Dropped)
-	}
-	b.WriteByte('\n')
-
-	if m.mode == ModeFiles && len(m.sources) > 0 {
-		fmt.Fprintf(&b, "sources: %s\n", strings.Join(m.sources, ", "))
+		fmt.Fprintf(&status, "  dropped:%d", m.stats.Dropped)
 	}
 
-	if m.ingestErr != "" {
-		fmt.Fprintf(&b, "ingest error: %s\n", m.ingestErr)
-	}
-
-	b.WriteByte('\n')
-	if m.stats.LiveEntries == 0 {
-		if m.eof {
-			b.WriteString("Stream ended with no log entries.\n")
-		} else {
-			b.WriteString("Waiting for log entries...\n")
+	// Compact fallback before the initial WindowSizeMsg arrives.
+	if m.width <= 0 || m.height <= 0 {
+		var b strings.Builder
+		b.WriteString(status.String())
+		b.WriteByte('\n')
+		if hasSources {
+			fmt.Fprintf(&b, "sources: %s\n", strings.Join(m.sources, ", "))
 		}
-	} else if m.eof {
-		fmt.Fprintf(&b, "Loaded %d entries (EOF reached).\n", m.stats.LiveEntries)
-	} else {
-		fmt.Fprintf(&b, "Streaming (%d entries buffered)...\n", m.stats.LiveEntries)
+		if hasErr {
+			fmt.Fprintf(&b, "ingest error: %s\n", m.ingestErr)
+		}
+		b.WriteByte('\n')
+		if m.stats.LiveEntries == 0 {
+			if m.eof {
+				b.WriteString("Stream ended with no log entries.\n")
+			} else {
+				b.WriteString("Waiting for log entries...\n")
+			}
+		} else if m.eof {
+			fmt.Fprintf(&b, "Loaded %d entries (EOF reached).\n", m.stats.LiveEntries)
+		} else {
+			fmt.Fprintf(&b, "Streaming (%d entries buffered)...\n", m.stats.LiveEntries)
+		}
+		b.WriteString("\nq / ctrl+c: quit")
+		v.SetContent(b.String())
+		return v
 	}
 
-	b.WriteString("\nq / ctrl+c: quit")
+	ld := lipgloss.LightDark(m.isDark)
+	headerStyle := lipgloss.NewStyle().
+		Bold(true).
+		Foreground(ld(lipgloss.Color("#4c4f69"), lipgloss.Color("#cdd6f4"))).
+		Background(ld(lipgloss.Color("#dce0e8"), lipgloss.Color("#181825"))).
+		MaxWidth(m.width).
+		Width(m.width)
+	mutedStyle := lipgloss.NewStyle().
+		Foreground(ld(lipgloss.Color("#6c6f85"), lipgloss.Color("#7f849c"))).
+		MaxWidth(m.width).
+		Width(m.width)
+	errStyle := lipgloss.NewStyle().
+		Bold(true).
+		Foreground(ld(lipgloss.Color("#d20f39"), lipgloss.Color("#f38ba8"))).
+		MaxWidth(m.width).
+		Width(m.width)
 
-	v.SetContent(b.String())
+	sections := make([]string, 0, 5)
+	sections = append(sections, headerStyle.Render(status.String()))
+	if lay.showSources {
+		sections = append(sections, mutedStyle.Render("sources: "+strings.Join(m.sources, ", ")))
+	}
+	if lay.showError {
+		sections = append(sections, errStyle.Render("ingest error: "+m.ingestErr))
+	}
+	if lay.tableHeight > 0 {
+		sections = append(sections, m.table.View())
+	}
+	if lay.showFooter {
+		sections = append(sections, mutedStyle.Render("q / ctrl+c: quit"))
+	}
+
+	v.SetContent(strings.Join(sections, "\n"))
 	return v
+}
+
+func (m *Model) resizeTable() {
+	hasSources := m.mode == ModeFiles && len(m.sources) > 0
+	hasErr := m.ingestErr != ""
+	lay := computeLayout(m.width, m.height, hasSources, hasErr)
+	m.table.SetSize(lay.width, lay.tableHeight)
+}
+
+func (m *Model) syncFromStore() bool {
+	if m.store == nil {
+		return false
+	}
+	prev := m.stats
+	var fetchStart, windowStart int
+	st, fetched := m.store.SnapshotWindow(func(s store.Stats) (int, int) {
+		var end int
+		fetchStart, windowStart, end = m.table.FetchBounds(s.LiveEntries, s.OldestSeq)
+		return fetchStart, end
+	})
+	m.stats = st
+	m.table.ApplySnapshot(st.LiveEntries, st.OldestSeq, fetchStart, windowStart, fetched)
+	return st != prev
 }
 
 // Stats returns the model's cached store statistics snapshot.
@@ -215,6 +336,12 @@ func (m Model) Stats() store.Stats { return m.stats }
 
 // Store returns the backing store wired into the model.
 func (m Model) Store() *store.Store { return m.store }
+
+// Table returns a value copy of the table component model.
+func (m Model) Table() table.Model { return m.table }
+
+// BatchPending reports whether a single-flight batch tick is currently active.
+func (m Model) BatchPending() bool { return m.batchPending }
 
 // EOF reports whether the input stream has reached EOF or terminated.
 func (m Model) EOF() bool { return m.eof }
@@ -244,6 +371,22 @@ func waitStoreUpdateCmd(ctx context.Context, notify <-chan struct{}) tea.Cmd {
 				return nil
 			}
 			return StoreUpdatedMsg{}
+		}
+	}
+}
+
+func batchTickCmd(ctx context.Context, d time.Duration, gen uint64) tea.Cmd {
+	if d <= 0 {
+		d = DefaultBatchInterval
+	}
+	return func() tea.Msg {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-timer.C:
+			return BatchTickMsg{Gen: gen}
 		}
 	}
 }

@@ -245,8 +245,18 @@ func ingestFiles(
 	close(doneCh)
 }
 
-// ingestStdin reads records from r using RecordReader (flushing pending
-// multiline groups on EOF) and flushes the queue before signaling doneCh.
+// defaultStdinIdleFlush is how long live stdin waits after the most recent line
+// before flushing a pending grouped record (in case no panic/traceback follows).
+const defaultStdinIdleFlush = 100 * time.Millisecond
+
+type stdinLineResult struct {
+	line ingest.Line
+	err  error
+}
+
+// ingestStdin reads lines from r, groups multiline panics/tracebacks, flushes
+// any pending grouped record when the live stream goes idle or reaches EOF,
+// and flushes the queue before signaling doneCh.
 func ingestStdin(
 	ctx context.Context,
 	r io.Reader,
@@ -254,32 +264,112 @@ func ingestStdin(
 	doneCh chan<- error,
 	exited chan<- struct{},
 ) {
+	ingestStdinWithIdleFlush(ctx, r, q, doneCh, exited, defaultStdinIdleFlush)
+}
+
+func ingestStdinWithIdleFlush(
+	ctx context.Context,
+	r io.Reader,
+	q *store.IngestQueue,
+	doneCh chan<- error,
+	exited chan<- struct{},
+	idleFlush time.Duration,
+) {
 	defer close(exited)
 
-	rr := ingest.NewRecordReader(r)
+	linesCh := make(chan stdinLineResult, 256)
+	readerDone := make(chan struct{})
+	go func() {
+		defer close(readerDone)
+		lr := ingest.NewLineReader(r)
+		for {
+			line, err := lr.Next()
+			select {
+			case linesCh <- stdinLineResult{line: line, err: err}:
+			case <-ctx.Done():
+				return
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	grouper := ingest.NewGrouper()
+	submitRecords := func(recs []ingest.Record) bool {
+		for _, rec := range recs {
+			if _, err := q.Submit(ctx, parser.ParseRecord(rec)); err != nil {
+				return false
+			}
+		}
+		return true
+	}
+
+	var idleTimer *time.Timer
+	var idleCh <-chan time.Time
+	stopIdle := func() {
+		if idleTimer != nil {
+			if !idleTimer.Stop() {
+				select {
+				case <-idleTimer.C:
+				default:
+				}
+			}
+		}
+		idleCh = nil
+	}
+	resetIdle := func() {
+		if idleFlush <= 0 {
+			return
+		}
+		if idleTimer == nil {
+			idleTimer = time.NewTimer(idleFlush)
+		} else {
+			if !idleTimer.Stop() {
+				select {
+				case <-idleTimer.C:
+				default:
+				}
+			}
+			idleTimer.Reset(idleFlush)
+		}
+		idleCh = idleTimer.C
+	}
+	defer stopIdle()
+
 	var readErr error
 	for {
-		if ctx.Err() != nil {
-			break
-		}
-		rec, err := rr.Next()
-		if err != nil {
-			if !errors.Is(err, io.EOF) && ctx.Err() == nil {
-				readErr = err
+		select {
+		case <-ctx.Done():
+			goto finish
+		case <-idleCh:
+			idleCh = nil
+			if !submitRecords(grouper.Flush()) {
+				goto finish
 			}
-			break
-		}
-		entry := parser.ParseRecord(rec)
-		if _, err := q.Submit(ctx, entry); err != nil {
-			break
+		case res := <-linesCh:
+			if res.err != nil {
+				stopIdle()
+				if !errors.Is(res.err, io.EOF) && ctx.Err() == nil {
+					readErr = res.err
+				}
+				submitRecords(grouper.Flush())
+				goto finish
+			}
+			if !submitRecords(grouper.Push(res.line)) {
+				goto finish
+			}
+			resetIdle()
 		}
 	}
 
+finish:
 	_ = q.Close()
 	if ctx.Err() == nil {
 		doneCh <- readErr
 	}
 	close(doneCh)
+	<-readerDone
 }
 
 // parseFlags parses CLI flags and positional file arguments.
