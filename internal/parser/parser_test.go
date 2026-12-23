@@ -870,9 +870,12 @@ func TestFixtures(t *testing.T) {
 		if entries[1].Level != parser.LevelWarn || entries[1].Service != "payments" || entries[1].Message != "provider latency high" || entries[1].Duration != 160*time.Millisecond {
 			t.Errorf("entry 1 fields mismatch: lvl=%v svc=%q msg=%q dur=%v", entries[1].Level, entries[1].Service, entries[1].Message, entries[1].Duration)
 		}
-		// Line 3: raw klog line keeps K8s timestamp fallback.
-		if entries[2].IsJSON || !entries[2].HasTime || !entries[2].Time.Equal(mustRFC3339(t, "2026-12-23T10:00:07.290112233Z")) || !strings.HasPrefix(entries[2].Message, "I1223 ") {
-			t.Errorf("entry 2 mismatch: isJSON=%v time=%v msg=%q", entries[2].IsJSON, entries[2].Time, entries[2].Message)
+		// Line 3: klog line after K8s timestamp extracts INFO level and body after ']'.
+		if entries[2].IsJSON || !entries[2].HasTime || !entries[2].Time.Equal(mustRFC3339(t, "2026-12-23T10:00:07.290112233Z")) ||
+			entries[2].Level != parser.LevelInfo || entries[2].Message != "successfully renewed lease prod/payments" ||
+			entries[2].Service != "" || !strings.Contains(entries[2].Raw, "leaderelection.go:258]") {
+			t.Errorf("entry 2 mismatch: isJSON=%v time=%v level=%v svc=%q msg=%q raw=%q",
+				entries[2].IsJSON, entries[2].Time, entries[2].Level, entries[2].Service, entries[2].Message, entries[2].Raw)
 		}
 		// Line 4: severity + event aliases + K8s fallback timestamp.
 		if !entries[3].IsJSON || entries[3].Level != parser.LevelError || entries[3].Message != "charge failed" || entries[3].Duration != 597*time.Millisecond || !entries[3].Time.Equal(mustRFC3339(t, "2026-12-23T10:00:07.612987654Z")) {
@@ -1198,6 +1201,86 @@ func TestMultiFileFixtureMerge(t *testing.T) {
 	})
 }
 
+func assertValidLevel(t *testing.T, lvl parser.Level) {
+	t.Helper()
+	switch lvl {
+	case parser.LevelUnknown, parser.LevelDebug, parser.LevelInfo, parser.LevelWarn, parser.LevelError:
+	default:
+		t.Fatalf("unexpected Level value %d", lvl)
+	}
+}
+
+func TestKlogSeverityNormalization(t *testing.T) {
+	cases := []struct {
+		name     string
+		line     string
+		wantLvl  parser.Level
+		wantMsg  string
+		wantJSON bool
+	}{
+		{
+			name:    "I maps to INFO",
+			line:    "2026-12-23T10:00:07.290Z I1223 10:00:07.290000 1 leaderelection.go:258] renewed lease",
+			wantLvl: parser.LevelInfo,
+			wantMsg: "renewed lease",
+		},
+		{
+			name:    "W maps to WARN",
+			line:    "2026-12-23T10:00:07.290Z W1223 10:00:07.290000 1 controller.go:42] retrying",
+			wantLvl: parser.LevelWarn,
+			wantMsg: "retrying",
+		},
+		{
+			name:    "E maps to ERROR",
+			line:    "E1223 10:00:07.290000 1 reflector.go:147] watch failed",
+			wantLvl: parser.LevelError,
+			wantMsg: "watch failed",
+		},
+		{
+			name:    "F maps to ERROR",
+			line:    "F1223 10:00:07.290000 1 server.go:99] fatal error",
+			wantLvl: parser.LevelError,
+			wantMsg: "fatal error",
+		},
+		{
+			name:    "header-only klog line preserves level and empty message",
+			line:    "2026-12-23T10:00:07.290Z W1223 10:00:07.290000 1 server.go:99]",
+			wantLvl: parser.LevelWarn,
+			wantMsg: "",
+		},
+		{
+			name:     "JSON payload without level uses klog fallback",
+			line:     `2026-12-23T10:00:07.290Z E1223 10:00:07.290000 1 server.go:99] {"msg":"json body"}`,
+			wantLvl:  parser.LevelError,
+			wantMsg:  "json body",
+			wantJSON: true,
+		},
+		{
+			name:     "JSON payload level overrides klog fallback",
+			line:     `2026-12-23T10:00:07.290Z I1223 10:00:07.290000 1 server.go:99] {"level":"warn","msg":"override"}`,
+			wantLvl:  parser.LevelWarn,
+			wantMsg:  "override",
+			wantJSON: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			e := parser.ParseLine(ingest.Line{
+				Text:    ingest.StripLineControl(tc.line),
+				Raw:     tc.line,
+				LineNum: 1,
+			})
+			assertEntrySanitized(t, e)
+			assertValidLevel(t, e.Level)
+			if e.Level != tc.wantLvl || e.Message != tc.wantMsg || e.IsJSON != tc.wantJSON {
+				t.Errorf("ParseLine(%q) = (level=%v, msg=%q, isJSON=%v), want (%v, %q, %v)",
+					tc.line, e.Level, e.Message, e.IsJSON, tc.wantLvl, tc.wantMsg, tc.wantJSON)
+			}
+		})
+	}
+}
+
 func FuzzParseRecord(f *testing.F) {
 	seeds := []string{
 		`{"time":"2026-12-23T10:00:00Z","level":"info","service":"api","msg":"ok","trace_id":"t1","duration_ms":12}`,
@@ -1211,23 +1294,29 @@ func FuzzParseRecord(f *testing.F) {
 		`{}`,
 		"\x1b[31mraw ansi\x1b[0m\x07\x08\r",
 		"api-1 | 2026-12-23T10:00:00Z plain text",
+		"2026-12-23T10:00:07.290112233Z I1223 10:00:07.290000       1 leaderelection.go:258] successfully renewed lease prod/payments",
+		"W0105 09:12:33.123456 12345 controller.go:42] retrying reconcile",
+		"E1223 10:00:08.000001 1 reflector.go:147]",
+		"F1223 10:00:09.500000 102 server.go:99] {\"msg\":\"fatal\"}",
 	}
 	for _, s := range seeds {
 		f.Add(s)
 	}
 
 	f.Fuzz(func(t *testing.T, input string) {
-		// Direct ParseRecord with untrusted text/stack/source/serviceFallback.
+		// Direct ParseRecord with untrusted text/stack/source/fallbacks.
 		direct := parser.ParseRecord(ingest.Record{
 			Text:            input,
 			Stack:           input,
 			Raw:             input,
 			Source:          input,
 			ServiceFallback: input,
+			LevelFallback:   input,
 			LineNum:         1,
 			LineCount:       1,
 		})
 		assertEntrySanitized(t, direct)
+		assertValidLevel(t, direct.Level)
 
 		// Full ingest -> parser pipeline.
 		rr := ingest.NewRecordReader(strings.NewReader(input))
@@ -1241,6 +1330,7 @@ func FuzzParseRecord(f *testing.F) {
 			}
 			e := parser.ParseRecord(rec)
 			assertEntrySanitized(t, e)
+			assertValidLevel(t, e.Level)
 		}
 	})
 }

@@ -74,10 +74,15 @@ func ParseRecord(rec ingest.Record) Entry {
 
 	serviceFallback := ingest.StripControl(rec.ServiceFallback)
 
+	levelFallback, hasLevelFallback := parseStringLevel(rec.LevelFallback)
+
 	fields, ok := parseJSONObject(rec.Text)
 	if !ok {
 		entry.Message = ingest.StripControl(rec.Text)
 		entry.Service = serviceFallback
+		if hasLevelFallback {
+			entry.Level = levelFallback
+		}
 		if rec.HasTimeFallback {
 			entry.Time = rec.TimeFallback
 			entry.HasTime = true
@@ -97,8 +102,11 @@ func ParseRecord(rec ingest.Record) Entry {
 		entry.HasTime = true
 	}
 
-	// Level: JSON aliases.
+	// Level: JSON aliases first, then klog prefix fallback.
 	entry.Level = extractLevel(fields)
+	if entry.Level == LevelUnknown && hasLevelFallback {
+		entry.Level = levelFallback
+	}
 
 	// Message: first non-empty message alias; remains "" if none match.
 	entry.Message = extractString(fields, messageKeys)
@@ -151,6 +159,7 @@ func ParseLine(line ingest.Line) Entry {
 		ServiceFallback: pref.Service,
 		TimeFallback:    pref.Time,
 		HasTimeFallback: pref.HasTime,
+		LevelFallback:   pref.Level,
 		LineNum:         line.LineNum,
 		LineCount:       1,
 		Truncated:       line.Truncated,

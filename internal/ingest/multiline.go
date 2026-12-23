@@ -31,15 +31,20 @@ type Prefix struct {
 	Time time.Time
 	// HasTime reports whether a Kubernetes timestamp prefix was found.
 	HasTime bool
+	// Level is the canonical uppercase severity ("INFO", "WARN", or "ERROR")
+	// derived from a recognized klog severity header (I/W/E/F). Because it is
+	// mapped to a fixed set of known strings, it is trusted.
+	Level string
 }
 
-// StripPrefix strips a leading Docker Compose prefix ("api-1 | ") and/or a
-// leading Kubernetes RFC 3339 / RFC 3339 Nano timestamp from text.
+// StripPrefix strips a leading Docker Compose prefix ("api-1 | "), a leading
+// Kubernetes RFC 3339 / RFC 3339 Nano timestamp, and/or a klog severity header
+// ("I1223 10:00:07.290000       1 leaderelection.go:258] ") from text.
 //
 // For Docker Compose prefixes, Service keeps the container name verbatim (e.g.
 // "api-1"), not a stripped service base name. Only a single separator space
-// after "|" or after the timestamp is removed so payload indentation (such as
-// Python tracebacks) is preserved.
+// after "|", after the timestamp, or after "]" is removed so payload
+// indentation (such as Python tracebacks) is preserved.
 func StripPrefix(text string) Prefix {
 	var p Prefix
 	body := text
@@ -51,6 +56,10 @@ func StripPrefix(text string) Prefix {
 	if ts, rest, ok := stripK8sTimestamp(body); ok {
 		p.Time = ts
 		p.HasTime = true
+		body = rest
+	}
+	if lvl, rest, ok := stripKlogPrefix(body); ok {
+		p.Level = lvl
 		body = rest
 	}
 
@@ -129,6 +138,124 @@ func stripK8sTimestamp(s string) (ts time.Time, rest string, ok bool) {
 	return parsed, s[end+1:], true
 }
 
+// stripKlogPrefix parses a standard klog/glog header:
+//
+//	Lmmdd hh:mm:ss.uuuuuu <spaces><pid> <file>:<line>] <msg>
+//
+// It maps I->INFO, W->WARN, E->ERROR, F->ERROR and returns everything after
+// "] " (or "" for a header-only line ending at "]").
+func stripKlogPrefix(s string) (level, rest string, ok bool) {
+	// Shortest valid klog header: "I0101 00:00:00.0 1 a:1]" (23 bytes).
+	if len(s) < 23 {
+		return "", "", false
+	}
+
+	switch s[0] {
+	case 'I':
+		level = "INFO"
+	case 'W':
+		level = "WARN"
+	case 'E', 'F':
+		level = "ERROR"
+	default:
+		return "", "", false
+	}
+
+	// mmdd hh:mm:ss.
+	if !isDigit(s[1]) || !isDigit(s[2]) || !isDigit(s[3]) || !isDigit(s[4]) ||
+		s[5] != ' ' ||
+		!isDigit(s[6]) || !isDigit(s[7]) ||
+		s[8] != ':' ||
+		!isDigit(s[9]) || !isDigit(s[10]) ||
+		s[11] != ':' ||
+		!isDigit(s[12]) || !isDigit(s[13]) ||
+		s[14] != '.' {
+		return "", "", false
+	}
+
+	month := int(s[1]-'0')*10 + int(s[2]-'0')
+	day := int(s[3]-'0')*10 + int(s[4]-'0')
+	hour := int(s[6]-'0')*10 + int(s[7]-'0')
+	minute := int(s[9]-'0')*10 + int(s[10]-'0')
+	second := int(s[12]-'0')*10 + int(s[13]-'0')
+	if month < 1 || month > 12 || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59 {
+		return "", "", false
+	}
+
+	// Fractional seconds: 1..9 digits (standard klog uses 6 digits).
+	i := 15
+	fracStart := i
+	for i < len(s) && isDigit(s[i]) {
+		i++
+	}
+	if fracLen := i - fracStart; fracLen < 1 || fracLen > 9 {
+		return "", "", false
+	}
+
+	// One or more spaces before thread/PID.
+	spaceStart := i
+	for i < len(s) && s[i] == ' ' {
+		i++
+	}
+	if i == spaceStart {
+		return "", "", false
+	}
+
+	// Thread/PID: 1+ digits.
+	pidStart := i
+	for i < len(s) && isDigit(s[i]) {
+		i++
+	}
+	if i == pidStart {
+		return "", "", false
+	}
+
+	// One or more spaces before file:line].
+	spaceStart = i
+	for i < len(s) && s[i] == ' ' {
+		i++
+	}
+	if i == spaceStart {
+		return "", "", false
+	}
+
+	// Source file:line] with no internal whitespace.
+	fileStart := i
+	closeIdx := -1
+	colonIdx := -1
+	for i < len(s) {
+		c := s[i]
+		if c == ']' {
+			closeIdx = i
+			break
+		}
+		if c == ' ' || c == '\t' {
+			return "", "", false
+		}
+		if c == ':' {
+			colonIdx = i
+		}
+		i++
+	}
+	if closeIdx < 0 || colonIdx <= fileStart || colonIdx == closeIdx-1 {
+		return "", "", false
+	}
+	for j := colonIdx + 1; j < closeIdx; j++ {
+		if !isDigit(s[j]) {
+			return "", "", false
+		}
+	}
+
+	after := closeIdx + 1
+	if after == len(s) {
+		return level, "", true
+	}
+	if s[after] != ' ' {
+		return "", "", false
+	}
+	return level, s[after+1:], true
+}
+
 func isASCIIAlphaNum(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
 }
@@ -169,6 +296,11 @@ type Record struct {
 	TimeFallback time.Time
 	// HasTimeFallback reports whether TimeFallback was extracted from a prefix.
 	HasTimeFallback bool
+	// LevelFallback is the canonical uppercase severity ("INFO", "WARN", or
+	// "ERROR") derived from a recognized klog header prefix (I/W/E/F). Because
+	// it is mapped to a fixed enum string rather than copied from untrusted
+	// input, it is trusted and free of control sequences.
+	LevelFallback string
 	// LineNum is the 1-based line number of the first line in this record.
 	LineNum int64
 	// LineCount is the total number of input lines grouped into this record.
@@ -203,6 +335,7 @@ type pendingRecord struct {
 	serviceFallback string
 	timeFallback    time.Time
 	hasTimeFallback bool
+	levelFallback   string
 	lineNum         int64
 	lineCount       int
 	storedLines     int
@@ -218,6 +351,7 @@ func (p *pendingRecord) toRecord() Record {
 		ServiceFallback: p.serviceFallback,
 		TimeFallback:    p.timeFallback,
 		HasTimeFallback: p.hasTimeFallback,
+		LevelFallback:   p.levelFallback,
 		LineNum:         p.lineNum,
 		LineCount:       p.lineCount,
 		Truncated:       p.truncated,
@@ -263,13 +397,21 @@ func NewGrouperWithLimits(maxLines, maxBytes int) *Grouper {
 func (g *Grouper) Push(line Line) []Record {
 	pref := StripPrefix(line.Text)
 	body := pref.Body
-	blank := isBlank(body)
+	// Header-only klog lines ("... file.go:10]") carry a derived Level and
+	// must be kept as records rather than skipped as blank lines.
+	blank := isBlank(body) && pref.Level == ""
 
 	var out []Record
 
 	// If a pending record exists from a different Compose container (or one side
 	// has a Compose prefix and the other does not), do not cross-attach lines.
 	if g.pending != nil && g.pending.serviceFallback != pref.Service {
+		out = append(out, g.flushPending())
+	}
+
+	// A recognized klog header always begins a new log entry and never attaches
+	// as a continuation of a previous stack trace.
+	if g.pending != nil && pref.Level != "" {
 		out = append(out, g.flushPending())
 	}
 
@@ -445,6 +587,7 @@ func (g *Grouper) startNormal(pref Prefix, line Line) {
 		serviceFallback: pref.Service,
 		timeFallback:    pref.Time,
 		hasTimeFallback: pref.HasTime,
+		levelFallback:   pref.Level,
 		lineNum:         line.LineNum,
 		lineCount:       1,
 		storedLines:     1,
@@ -461,6 +604,7 @@ func (g *Grouper) startOrphanStack(pref Prefix, line Line, state groupState) {
 		serviceFallback: pref.Service,
 		timeFallback:    pref.Time,
 		hasTimeFallback: pref.HasTime,
+		levelFallback:   pref.Level,
 		lineNum:         line.LineNum,
 		lineCount:       1,
 		storedLines:     1,
