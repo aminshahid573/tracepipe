@@ -18,14 +18,11 @@ type ChromeStyles struct {
 // StatusStyles holds cached styles for the top status bar, state indicators,
 // and filter chips.
 type StatusStyles struct {
-	Bar      lipgloss.Style
-	BarMuted lipgloss.Style
-	Evicted  lipgloss.Style
-	Dropped  lipgloss.Style
-
-	LiveState   lipgloss.Style
-	PausedState lipgloss.Style
-	EOFState    lipgloss.Style
+	Bar       lipgloss.Style
+	BarMetric lipgloss.Style
+	BarMuted  lipgloss.Style
+	Evicted   lipgloss.Style
+	Dropped   lipgloss.Style
 
 	LivePill    lipgloss.Style
 	PausedPill  lipgloss.Style
@@ -165,14 +162,11 @@ func Build(pal Palette) Theme {
 			Error:  styleOn(pal.Destructive, pal.BgBase).Bold(true),
 		},
 		Status: StatusStyles{
-			Bar:      styleOn(pal.FgBase, pal.BgLeastVisible).Bold(true),
-			BarMuted: styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
-			Evicted:  styleOn(pal.Warning, pal.BgLeastVisible).Bold(true),
-			Dropped:  styleOn(pal.Destructive, pal.BgLeastVisible).Bold(true),
-
-			LiveState:   styleOn(pal.Success, pal.BgLeastVisible).Bold(true),
-			PausedState: styleOn(pal.Warning, pal.BgLeastVisible).Bold(true),
-			EOFState:    styleOn(pal.FgMoreSubtle, pal.BgLeastVisible).Bold(true),
+			Bar:       styleOn(pal.FgBase, pal.BgLeastVisible).Bold(true),
+			BarMetric: styleOn(pal.FgSubtle, pal.BgLeastVisible),
+			BarMuted:  styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
+			Evicted:   styleOn(pal.Warning, pal.BgLeastVisible).Bold(true),
+			Dropped:   styleOn(pal.Destructive, pal.BgLeastVisible).Bold(true),
 
 			LivePill:    styleOn(liveInk, pal.Success).Bold(true),
 			PausedPill:  styleOn(pausedInk, pal.Warning).Bold(true),
@@ -199,8 +193,8 @@ func Build(pal Palette) Theme {
 		},
 		Footer: FooterStyles{
 			Base:     lipgloss.NewStyle().Background(pal.BgBase),
-			Key:      styleOn(pal.FgSubtle, pal.BgBase).Bold(true),
-			Desc:     styleOn(pal.FgMoreSubtle, pal.BgBase),
+			Key:      styleOn(pal.FgMoreSubtle, pal.BgBase),
+			Desc:     styleOn(pal.FgMostSubtle, pal.BgBase),
 			Sep:      styleOn(pal.Separator, pal.BgBase),
 			Ellipsis: styleOn(pal.Separator, pal.BgBase),
 		},
@@ -266,12 +260,10 @@ func buildNoColor(pal Palette) Theme {
 		},
 		Status: StatusStyles{
 			Bar:            plain,
+			BarMetric:      plain,
 			BarMuted:       plain,
 			Evicted:        plain,
 			Dropped:        plain,
-			LiveState:      plain,
-			PausedState:    plain,
-			EOFState:       plain,
 			LivePill:       plain,
 			PausedPill:     plain,
 			EOFPill:        plain,

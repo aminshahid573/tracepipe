@@ -170,7 +170,7 @@ func TestModelStoreUpdatesAndStaysOpenAfterEOF(t *testing.T) {
 	if !view.AltScreen {
 		t.Error("expected AltScreen == true")
 	}
-	if !strings.Contains(view.Content, "[LIVE]") || !strings.Contains(view.Content, "entries:2") {
+	if !strings.Contains(view.Content, "LIVE") || strings.Contains(view.Content, "[LIVE]") || !strings.Contains(view.Content, "entries:2") {
 		t.Errorf("unexpected live view:\n%s", view.Content)
 	}
 
@@ -192,7 +192,7 @@ func TestModelStoreUpdatesAndStaysOpenAfterEOF(t *testing.T) {
 	}
 
 	eofView := m.View()
-	if !strings.Contains(eofView.Content, "[EOF]") || !strings.Contains(eofView.Content, "entries:3") {
+	if !strings.Contains(eofView.Content, "EOF") || strings.Contains(eofView.Content, "[EOF]") || !strings.Contains(eofView.Content, "entries:3") {
 		t.Errorf("unexpected EOF view:\n%s", eofView.Content)
 	}
 }
@@ -791,11 +791,11 @@ func TestModelPauseAndResumeWithBadgeAndLosslessIngestion(t *testing.T) {
 			m.Table().TotalRows(), m.Table().SelectedSeq())
 	}
 	pausedZeroPlain := ingest.StripControl(m.View().Content)
-	if !strings.Contains(pausedZeroPlain, "[PAUSED]") || strings.Contains(pausedZeroPlain, "new") {
-		t.Errorf("paused with 0 new should show [PAUSED] without +N badge:\n%s", pausedZeroPlain)
+	if !strings.Contains(pausedZeroPlain, "PAUSED") || strings.Contains(pausedZeroPlain, "[PAUSED]") || strings.Contains(pausedZeroPlain, "new") {
+		t.Errorf("paused with 0 new should show PAUSED pill without +N badge:\n%s", pausedZeroPlain)
 	}
-	if !strings.Contains(pausedZeroPlain, "space: resume") {
-		t.Errorf("paused footer missing 'space: resume':\n%s", pausedZeroPlain)
+	if !strings.Contains(pausedZeroPlain, "space resume") {
+		t.Errorf("paused footer missing 'space resume':\n%s", pausedZeroPlain)
 	}
 
 	// Burst ingest 500 entries while paused (well within MaxEntries=1000).
@@ -814,8 +814,8 @@ func TestModelPauseAndResumeWithBadgeAndLosslessIngestion(t *testing.T) {
 			m.Table().TotalRows(), m.Table().SelectedSeq())
 	}
 	plain12 := ingest.StripControl(m.View().Content)
-	if !strings.Contains(plain12, "[PAUSED] +12 new") {
-		t.Errorf("view missing '[PAUSED] +12 new':\n%s", plain12)
+	if !strings.Contains(plain12, "PAUSED") || !strings.Contains(plain12, "+12 new") {
+		t.Errorf("view missing PAUSED pill or '+12 new':\n%s", plain12)
 	}
 	if strings.Contains(plain12, "msg-26") {
 		t.Errorf("frozen table leaked post-pause entry msg-26:\n%s", plain12)
@@ -836,8 +836,8 @@ func TestModelPauseAndResumeWithBadgeAndLosslessIngestion(t *testing.T) {
 			m.Table().TotalRows(), m.Table().SelectedSeq())
 	}
 	plain500 := ingest.StripControl(m.View().Content)
-	if !strings.Contains(plain500, "[PAUSED] +500 new") {
-		t.Errorf("view missing '[PAUSED] +500 new':\n%s", plain500)
+	if !strings.Contains(plain500, "PAUSED") || !strings.Contains(plain500, "+500 new") {
+		t.Errorf("view missing PAUSED pill or '+500 new':\n%s", plain500)
 	}
 
 	// Press space to resume: badge clears, table immediately jumps to live tail (Seq 525),
@@ -855,11 +855,11 @@ func TestModelPauseAndResumeWithBadgeAndLosslessIngestion(t *testing.T) {
 			m.Table().TotalRows(), m.Table().SelectedSeq(), m.Table().Follow())
 	}
 	resumedPlain := ingest.StripControl(m.View().Content)
-	if !strings.Contains(resumedPlain, "[LIVE]") || strings.Contains(resumedPlain, "[PAUSED]") || strings.Contains(resumedPlain, "+500 new") {
+	if !strings.Contains(resumedPlain, "LIVE") || strings.Contains(resumedPlain, "PAUSED") || strings.Contains(resumedPlain, "+500 new") {
 		t.Errorf("badge did not clear on resume:\n%s", resumedPlain)
 	}
-	if !strings.Contains(resumedPlain, "msg-525") || !strings.Contains(resumedPlain, "space: pause") {
-		t.Errorf("resumed view missing msg-525 or 'space: pause':\n%s", resumedPlain)
+	if !strings.Contains(resumedPlain, "msg-525") || !strings.Contains(resumedPlain, "space pause") {
+		t.Errorf("resumed view missing msg-525 or 'space pause':\n%s", resumedPlain)
 	}
 	// Verify every entry in 1..525 is retained in Store.
 	for seq := uint64(1); seq <= 525; seq++ {
@@ -1008,8 +1008,8 @@ func TestModelPauseDoubleToggleAndBadgeClearing(t *testing.T) {
 	if !m.Paused() || m.PausedNew() != 5 {
 		t.Fatalf("first pause: paused=%v new=%d, want true/5", m.Paused(), m.PausedNew())
 	}
-	if content := m.View().Content; !strings.Contains(content, "[PAUSED] +5 new") {
-		t.Errorf("compact fallback missing '[PAUSED] +5 new':\n%s", content)
+	if content := m.View().Content; !strings.Contains(content, "PAUSED +5 new") {
+		t.Errorf("compact fallback missing 'PAUSED +5 new':\n%s", content)
 	}
 
 	// First resume -> badge clears completely.
@@ -1018,7 +1018,7 @@ func TestModelPauseDoubleToggleAndBadgeClearing(t *testing.T) {
 	if m.Paused() || m.PausedNew() != 0 {
 		t.Fatalf("first resume: paused=%v new=%d, want false/0", m.Paused(), m.PausedNew())
 	}
-	if content := m.View().Content; strings.Contains(content, "+5 new") || strings.Contains(content, "[PAUSED]") {
+	if content := m.View().Content; strings.Contains(content, "+5 new") || strings.Contains(content, "PAUSED") {
 		t.Errorf("compact fallback did not clear badge on resume:\n%s", content)
 	}
 
@@ -1044,8 +1044,8 @@ func TestModelPauseDoubleToggleAndBadgeClearing(t *testing.T) {
 	if m.PausedNew() != 3 || m.Table().TotalRows() != 15 {
 		t.Fatalf("second pause +3: new=%d rows=%d, want 3/15", m.PausedNew(), m.Table().TotalRows())
 	}
-	if plain := ingest.StripControl(m.View().Content); !strings.Contains(plain, "[PAUSED] +3 new") {
-		t.Errorf("second pause view missing '[PAUSED] +3 new':\n%s", plain)
+	if plain := ingest.StripControl(m.View().Content); !strings.Contains(plain, "PAUSED") || !strings.Contains(plain, "+3 new") {
+		t.Errorf("second pause view missing PAUSED or '+3 new':\n%s", plain)
 	}
 
 	// Immediate double-toggle (resume then pause again with no new entries in between):
@@ -1056,7 +1056,7 @@ func TestModelPauseDoubleToggleAndBadgeClearing(t *testing.T) {
 		t.Fatalf("second resume: paused=%v new=%d rows=%d seq=%d, want false/0/18/18",
 			m.Paused(), m.PausedNew(), m.Table().TotalRows(), m.Table().SelectedSeq())
 	}
-	if plain := ingest.StripControl(m.View().Content); strings.Contains(plain, "+3 new") || !strings.Contains(plain, "[LIVE]") {
+	if plain := ingest.StripControl(m.View().Content); strings.Contains(plain, "+3 new") || !strings.Contains(plain, "LIVE") {
 		t.Errorf("second resume did not clear badge:\n%s", plain)
 	}
 
@@ -1066,8 +1066,8 @@ func TestModelPauseDoubleToggleAndBadgeClearing(t *testing.T) {
 		t.Fatalf("third pause: paused=%v new=%d rows=%d seq=%d, want true/0/18/18",
 			m.Paused(), m.PausedNew(), m.Table().TotalRows(), m.Table().SelectedSeq())
 	}
-	if plain := ingest.StripControl(m.View().Content); !strings.Contains(plain, "[PAUSED]") || strings.Contains(plain, "new") {
-		t.Errorf("third pause should show [PAUSED] without stale badge:\n%s", plain)
+	if plain := ingest.StripControl(m.View().Content); !strings.Contains(plain, "PAUSED") || strings.Contains(plain, "new") {
+		t.Errorf("third pause should show PAUSED pill without stale badge:\n%s", plain)
 	}
 }
 
@@ -1220,8 +1220,8 @@ func TestModelPauseMonotonicNewCountAndEvictionHandling(t *testing.T) {
 		t.Fatalf("full eviction TotalRows = %d, want 0", m.Table().TotalRows())
 	}
 	plainEvicted := ingest.StripControl(m.View().Content)
-	if !strings.Contains(plainEvicted, "[PAUSED] +75 new") || !strings.Contains(plainEvicted, "evicted:75") {
-		t.Errorf("full eviction status missing +75 new or evicted:75:\n%s", plainEvicted)
+	if !strings.Contains(plainEvicted, "PAUSED") || !strings.Contains(plainEvicted, "+75 new") || !strings.Contains(plainEvicted, "evicted:75") {
+		t.Errorf("full eviction status missing PAUSED, +75 new, or evicted:75:\n%s", plainEvicted)
 	}
 	if !strings.Contains(plainEvicted, "Pre-pause entries evicted from buffer") {
 		t.Errorf("full eviction empty text missing guidance:\n%s", plainEvicted)
@@ -1255,11 +1255,11 @@ func TestModelPauseFromEmptyAndEOFInteractions(t *testing.T) {
 	if m.PausedNew() != 7 || m.Table().TotalRows() != 0 {
 		t.Fatalf("empty pause +7: new=%d rows=%d, want 7/0", m.PausedNew(), m.Table().TotalRows())
 	}
-	if plain := ingest.StripControl(m.View().Content); !strings.Contains(plain, "[PAUSED] +7 new") {
-		t.Errorf("empty pause view missing '[PAUSED] +7 new':\n%s", plain)
+	if plain := ingest.StripControl(m.View().Content); !strings.Contains(plain, "PAUSED") || !strings.Contains(plain, "+7 new") {
+		t.Errorf("empty pause view missing PAUSED or '+7 new':\n%s", plain)
 	}
 
-	// EOF arrives while paused: stays [PAUSED] with final +10 count and frozen table.
+	// EOF arrives while paused: stays PAUSED with final +10 count and frozen table.
 	appendSequentialEntries(st, 8, 3)
 	next, cmd := m.Update(IngestDoneMsg{Err: nil})
 	if cmd != nil {
@@ -1270,11 +1270,11 @@ func TestModelPauseFromEmptyAndEOFInteractions(t *testing.T) {
 		t.Fatalf("EOF while paused: eof=%v paused=%v new=%d rows=%d, want true/true/10/0",
 			m.EOF(), m.Paused(), m.PausedNew(), m.Table().TotalRows())
 	}
-	if plain := ingest.StripControl(m.View().Content); !strings.Contains(plain, "[PAUSED] +10 new") {
-		t.Errorf("EOF while paused view missing '[PAUSED] +10 new':\n%s", plain)
+	if plain := ingest.StripControl(m.View().Content); !strings.Contains(plain, "PAUSED") || !strings.Contains(plain, "+10 new") {
+		t.Errorf("EOF while paused view missing PAUSED or '+10 new':\n%s", plain)
 	}
 
-	// Resume after EOF: reveals all 10 entries, clears badge, transitions to [EOF].
+	// Resume after EOF: reveals all 10 entries, clears badge, transitions to EOF.
 	next, _ = m.Update(spaceKeyMsg())
 	m = next.(Model)
 	if m.Paused() || m.PausedNew() != 0 || !m.EOF() || m.Table().TotalRows() != 10 || m.Table().SelectedSeq() != 10 {
@@ -1282,19 +1282,19 @@ func TestModelPauseFromEmptyAndEOFInteractions(t *testing.T) {
 			m.Paused(), m.PausedNew(), m.EOF(), m.Table().TotalRows(), m.Table().SelectedSeq())
 	}
 	resumedPlain := ingest.StripControl(m.View().Content)
-	if !strings.Contains(resumedPlain, "[EOF]") || strings.Contains(resumedPlain, "[PAUSED]") || strings.Contains(resumedPlain, "+10 new") {
+	if !strings.Contains(resumedPlain, "EOF") || strings.Contains(resumedPlain, "PAUSED") || strings.Contains(resumedPlain, "+10 new") {
 		t.Errorf("resume after EOF view unexpected:\n%s", resumedPlain)
 	}
 
-	// Toggle pause and resume after EOF: [EOF] -> [PAUSED] -> [EOF].
+	// Toggle pause and resume after EOF: EOF -> PAUSED -> EOF.
 	next, _ = m.Update(spaceKeyMsg())
 	m = next.(Model)
-	if !m.Paused() || !strings.Contains(ingest.StripControl(m.View().Content), "[PAUSED]") {
+	if !m.Paused() || !strings.Contains(ingest.StripControl(m.View().Content), "PAUSED") {
 		t.Fatalf("pause after EOF failed: paused=%v", m.Paused())
 	}
 	next, _ = m.Update(spaceKeyMsg())
 	m = next.(Model)
-	if m.Paused() || !strings.Contains(ingest.StripControl(m.View().Content), "[EOF]") {
+	if m.Paused() || !strings.Contains(ingest.StripControl(m.View().Content), "EOF") {
 		t.Fatalf("resume after post-EOF pause failed: paused=%v", m.Paused())
 	}
 }
@@ -2795,10 +2795,13 @@ func TestModelStatusBarPrioritizationDroppedEvictedAndWideSearch(t *testing.T) {
 	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m = next.(Model)
 
-	// At 180 cols: all prioritized metrics including matches, entries, dropped, evicted, traces, total, mode appear.
+	// At 180 cols: all prioritized metrics including LIVE pill, matches, entries, dropped, evicted, traces, total, mode appear.
 	wideBar := m.renderStatusBar()
 	widePlain := ingest.StripControl(wideBar)
-	for _, want := range []string{"[LIVE]", "matches:0/10", "entries:10", "dropped:7", "evicted:15", "traces:0", "total:25", "mode:stdin"} {
+	if strings.Contains(widePlain, "[LIVE]") {
+		t.Errorf("status bar should use LIVE pill without brackets: %q", widePlain)
+	}
+	for _, want := range []string{" LIVE ", "matches:0/10", "entries:10", "dropped:7", "evicted:15", "traces:0", "total:25", "mode:stdin"} {
 		if !strings.Contains(widePlain, want) {
 			t.Errorf("180-col status bar missing %q: %q", want, widePlain)
 		}
@@ -2895,7 +2898,7 @@ func TestModelContextFooterAndNarrowHideRecomputesLayout(t *testing.T) {
 		t.Fatalf("80x12 table height = %d, want 10", m.Table().Height())
 	}
 	defaultFooter := ingest.StripControl(strings.Split(m.View().Content, "\n")[11])
-	for _, want := range []string{"j/k: move", "/: search", "space: pause", "?: help", "q: quit"} {
+	for _, want := range []string{"j/k move", "/ search", "space pause", "? help", "q quit", "•"} {
 		if !strings.Contains(defaultFooter, want) {
 			t.Errorf("default 80-col footer missing %q: %q", want, defaultFooter)
 		}
@@ -2936,7 +2939,7 @@ func TestModelContextFooterAndNarrowHideRecomputesLayout(t *testing.T) {
 	next, _ = m.Update(spaceKeyMsg())
 	m = next.(Model)
 	pausedFoot := ingest.StripControl(m.renderFooter(80))
-	if !strings.Contains(pausedFoot, "space: resume") || !strings.Contains(pausedFoot, "?: help") {
+	if !strings.Contains(pausedFoot, "space resume") || !strings.Contains(pausedFoot, "? help") {
 		t.Errorf("paused footer missing expected hints: %q", pausedFoot)
 	}
 	next, _ = m.Update(spaceKeyMsg())
@@ -2946,7 +2949,7 @@ func TestModelContextFooterAndNarrowHideRecomputesLayout(t *testing.T) {
 	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
 	m = next.(Model)
 	searchFoot := ingest.StripControl(m.renderFooter(80))
-	for _, want := range []string{"enter: apply", "ctrl+r: toggle regex", "esc: cancel", "ctrl+c: quit"} {
+	for _, want := range []string{"enter apply", "ctrl+r toggle regex", "esc cancel", "ctrl+c quit"} {
 		if !strings.Contains(searchFoot, want) {
 			t.Errorf("search footer missing %q: %q", want, searchFoot)
 		}
@@ -2957,7 +2960,7 @@ func TestModelContextFooterAndNarrowHideRecomputesLayout(t *testing.T) {
 	// Filtered context (levels only):
 	m, _ = pressChar(t, m, 'e', true)
 	lvlFoot := ingest.StripControl(m.renderFooter(80))
-	if !strings.Contains(lvlFoot, "esc: clear levels") || !strings.Contains(lvlFoot, "?: help") {
+	if !strings.Contains(lvlFoot, "esc clear levels") || !strings.Contains(lvlFoot, "? help") {
 		t.Errorf("level-filtered footer missing hints: %q", lvlFoot)
 	}
 

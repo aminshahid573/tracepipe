@@ -491,11 +491,11 @@ func (m Model) View() tea.View {
 			fmt.Fprintf(&b, "Streaming (%d entries buffered)...\n", m.stats.LiveEntries)
 		}
 		if m.searchOpen {
-			b.WriteString("\nenter: apply  ctrl+r: toggle regex  esc: cancel  ctrl+c: quit")
+			b.WriteString("\nenter apply • ctrl+r toggle regex • esc cancel • ctrl+c quit")
 		} else if m.paused {
-			b.WriteString("\n/: search  1-4/e: levels  space: resume  ?: help  q / ctrl+c: quit")
+			b.WriteString("\n/ search • 1-4/e levels • space resume • ? help • q/ctrl+c quit")
 		} else {
-			b.WriteString("\n/: search  1-4/e: levels  space: pause  ?: help  q / ctrl+c: quit")
+			b.WriteString("\n/ search • 1-4/e levels • space pause • ? help • q/ctrl+c quit")
 		}
 		v.SetContent(b.String())
 		return v
@@ -662,17 +662,26 @@ func (m Model) renderFooter(width int) string {
 	if width <= 0 {
 		return ""
 	}
-	keyStyle := m.theme.Footer.Key
-	descStyle := m.theme.Footer.Desc
+	fs := m.theme.Footer
+	baseStyle := fs.Base
+	keyStyle := fs.Key
+	descStyle := fs.Desc
+	sepStyle := fs.Sep
 
-	sep := descStyle.Render("  ")
-	const sepW = 2
+	sep := sepStyle.Render(" • ")
+	const sepW = 3
+	space := baseStyle.Render(" ")
 
 	var b strings.Builder
 	usedW := 0
+	if width >= 24 {
+		b.WriteString(space)
+		usedW = 1
+	}
+
 	count := 0
 	for _, h := range m.footerHints() {
-		itemW := lipgloss.Width(h.key) + 2 + lipgloss.Width(h.desc) // "<key>: <desc>"
+		itemW := lipgloss.Width(h.key) + 1 + lipgloss.Width(h.desc) // "<key> <desc>"
 		needed := itemW
 		if count > 0 {
 			needed += sepW
@@ -685,13 +694,14 @@ func (m Model) renderFooter(width int) string {
 			usedW += sepW
 		}
 		b.WriteString(keyStyle.Render(h.key))
-		b.WriteString(descStyle.Render(": " + h.desc))
+		b.WriteString(space)
+		b.WriteString(descStyle.Render(h.desc))
 		usedW += itemW
 		count++
 	}
 
 	if usedW < width {
-		b.WriteString(descStyle.Render(strings.Repeat(" ", width-usedW)))
+		b.WriteString(baseStyle.Render(strings.Repeat(" ", width-usedW)))
 	}
 	return b.String()
 }
@@ -763,10 +773,11 @@ func (m Model) statusMetrics() string {
 
 func (m Model) plainStatusLine() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "tracepipe [%s]", m.stateLabel())
+	b.WriteString(m.stateLabel())
 	if m.paused && m.pausedNew > 0 {
 		fmt.Fprintf(&b, " +%d new", m.pausedNew)
 	}
+	b.WriteString("  tracepipe")
 	if chip := m.levelChipLabel(); chip != "" {
 		fmt.Fprintf(&b, " %s", chip)
 	}
@@ -862,32 +873,47 @@ func (m Model) renderStatusBar() string {
 	}
 	st := m.theme.Status
 	baseStyle := st.Bar
+	metricStyle := st.BarMetric
 	evictedStyle := st.Evicted
 	droppedStyle := st.Dropped
 
-	var stateStyle lipgloss.Style
+	var pillStyle lipgloss.Style
 	switch {
 	case m.paused:
-		stateStyle = st.PausedState
+		pillStyle = st.PausedPill
 	case m.eof:
-		stateStyle = st.EOFState
+		pillStyle = st.EOFPill
 	default:
-		stateStyle = st.LiveState
+		pillStyle = st.LivePill
 	}
 
 	var b strings.Builder
+	if m.width >= 20 {
+		b.WriteString(metricStyle.Render(" "))
+	}
+	pillLabel := m.stateLabel()
+	if m.width >= 14 {
+		pillLabel = " " + pillLabel + " "
+	}
+	b.WriteString(pillStyle.Render(pillLabel))
+
+	if m.paused && m.pausedNew > 0 {
+		b.WriteString(metricStyle.Render(" "))
+		badgeText := fmt.Sprintf("+%d new", m.pausedNew)
+		if m.width >= 24 {
+			badgeText = " " + badgeText + " "
+		}
+		b.WriteString(st.PausedBadge.Render(badgeText))
+	}
+
 	hasChipsOrBadge := m.filter.levels.Active() || m.filter.search.Active() || (m.paused && m.pausedNew > 0)
 	compactPrefix := m.width < 20 || (m.width < 32 && hasChipsOrBadge)
 	if !compactPrefix {
-		b.WriteString(baseStyle.Render("tracepipe "))
-	}
-	b.WriteString(stateStyle.Render("[" + m.stateLabel() + "]"))
-	if m.paused && m.pausedNew > 0 {
-		b.WriteString(baseStyle.Render(" "))
-		b.WriteString(st.PausedBadge.Render(fmt.Sprintf("+%d new", m.pausedNew)))
+		b.WriteString(metricStyle.Render(" "))
+		b.WriteString(baseStyle.Render("tracepipe"))
 	}
 	if lvlChip := m.renderLevelChip(); lvlChip != "" {
-		b.WriteString(baseStyle.Render(" "))
+		b.WriteString(metricStyle.Render(" "))
 		b.WriteString(lvlChip)
 	}
 	if m.filter.search.Active() {
@@ -898,7 +924,7 @@ func (m Model) renderStatusBar() string {
 			chipCap = 16
 		}
 		if chip := m.searchChipLabelCapped(chipCap); chip != "" {
-			b.WriteString(baseStyle.Render(" "))
+			b.WriteString(metricStyle.Render(" "))
 			b.WriteString(st.SearchChip.Render(" " + chip + " "))
 		}
 	}
@@ -913,12 +939,12 @@ func (m Model) renderStatusBar() string {
 	if m.filterActive() {
 		metrics = append(metrics, statusMetric{
 			text:  fmt.Sprintf("matches:%d/%d", m.table.TotalRows(), m.visibleSourceCount()),
-			style: baseStyle,
+			style: metricStyle,
 		})
 	}
 	metrics = append(metrics, statusMetric{
 		text:  fmt.Sprintf("entries:%d", m.stats.LiveEntries),
-		style: baseStyle,
+		style: metricStyle,
 	})
 	if m.stats.Dropped > 0 {
 		metrics = append(metrics, statusMetric{
@@ -933,13 +959,13 @@ func (m Model) renderStatusBar() string {
 		})
 	}
 	metrics = append(metrics,
-		statusMetric{text: fmt.Sprintf("traces:%d", m.stats.ActiveTraces), style: baseStyle},
-		statusMetric{text: fmt.Sprintf("total:%d", m.stats.TotalIngested), style: baseStyle},
-		statusMetric{text: "mode:" + m.mode.String(), style: baseStyle},
+		statusMetric{text: fmt.Sprintf("traces:%d", m.stats.ActiveTraces), style: metricStyle},
+		statusMetric{text: fmt.Sprintf("total:%d", m.stats.TotalIngested), style: metricStyle},
+		statusMetric{text: "mode:" + m.mode.String(), style: metricStyle},
 	)
 
 	usedW := lipgloss.Width(b.String())
-	sepRendered := baseStyle.Render("  ")
+	sepRendered := metricStyle.Render("  ")
 	for _, mt := range metrics {
 		tw := lipgloss.Width(mt.text)
 		if usedW+2+tw > m.width {
@@ -957,7 +983,7 @@ func (m Model) renderStatusBar() string {
 		w = lipgloss.Width(line)
 	}
 	if w < m.width {
-		line += baseStyle.Render(strings.Repeat(" ", m.width-w))
+		line += metricStyle.Render(strings.Repeat(" ", m.width-w))
 	}
 	return line
 }
