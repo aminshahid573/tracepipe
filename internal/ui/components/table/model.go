@@ -4,6 +4,7 @@ import (
 	"time"
 
 	"github.com/aminshahid573/tracepipe/internal/store"
+	"github.com/aminshahid573/tracepipe/internal/theme"
 )
 
 // Model is a virtualized log table component.
@@ -33,11 +34,16 @@ type Model struct {
 
 // New creates a virtualized table model in follow mode with default styles.
 func New(isDark bool) Model {
+	return NewWithTheme(theme.Default(isDark))
+}
+
+// NewWithTheme creates a virtualized table model using the provided theme.
+func NewWithTheme(t theme.Theme) Model {
 	return Model{
 		follow:     true,
 		contiguous: true,
-		isDark:     isDark,
-		styles:     DefaultStyles(isDark),
+		isDark:     t.IsDark(),
+		styles:     StylesFromTheme(t),
 		emptyText:  "Waiting for log entries...",
 		loc:        time.Local,
 	}
@@ -61,8 +67,13 @@ func (m *Model) SetDark(isDark bool) {
 	if m.isDark == isDark {
 		return
 	}
-	m.isDark = isDark
-	m.styles = DefaultStyles(isDark)
+	m.SetTheme(theme.Default(isDark))
+}
+
+// SetTheme updates the table's cached styles from t.
+func (m *Model) SetTheme(t theme.Theme) {
+	m.isDark = t.IsDark()
+	m.styles = StylesFromTheme(t)
 }
 
 // SetEmptyText sets the message displayed when TotalRows() == 0.

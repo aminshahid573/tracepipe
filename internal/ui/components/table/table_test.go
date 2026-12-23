@@ -11,6 +11,7 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
+	"github.com/aminshahid573/tracepipe/internal/theme"
 )
 
 func TestTableRenderColumnsAndFormatting(t *testing.T) {
@@ -1062,5 +1063,33 @@ func TestTableViewWideCharactersExactRowWidth(t *testing.T) {
 					sz[0], sz[1], i, gotW, sz[0], ingest.StripControl(l))
 			}
 		}
+	}
+}
+
+func TestTableNoColorEmitsZeroANSI(t *testing.T) {
+	base := time.Date(2026, 12, 23, 22, 0, 0, 0, time.UTC)
+	rows := []store.StoredEntry{
+		{Seq: 1, Entry: parser.Entry{Time: base, HasTime: true, Level: parser.LevelInfo, Service: "api", TraceID: "abc123456789", Message: "ok"}},
+		{Seq: 2, Entry: parser.Entry{Time: base.Add(600 * time.Millisecond), HasTime: true, Level: parser.LevelError, Service: "db", TraceID: "abc123456789", Message: "boom", Truncated: true}},
+	}
+
+	m := NewWithTheme(theme.NoColor())
+	m.SetLocation(time.UTC)
+	m.SetSize(80, 6)
+	m.SetWindow(len(rows), 1, 0, rows, time.Time{}, false)
+
+	out := m.View()
+	if strings.Contains(out, "\x1b") {
+		t.Fatalf("NO_COLOR table View() emitted ANSI sequences: %q", out)
+	}
+	lines := strings.Split(out, "\n")
+	if len(lines) != 6 {
+		t.Fatalf("len(lines) = %d, want 6", len(lines))
+	}
+	if !strings.HasPrefix(lines[2], "> ") {
+		t.Errorf("NO_COLOR selected row missing '> ' marker: %q", lines[2])
+	}
+	if !strings.Contains(lines[2], "ERR") || !strings.Contains(lines[2], "600ms") {
+		t.Errorf("NO_COLOR selected row missing content: %q", lines[2])
 	}
 }

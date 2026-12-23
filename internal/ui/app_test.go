@@ -17,6 +17,7 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
+	"github.com/aminshahid573/tracepipe/internal/theme"
 )
 
 func TestModelInitAndWaitCmds(t *testing.T) {
@@ -3241,5 +3242,92 @@ func TestModelResizeTransitionsAndWideCharsAt80x24And180x50(t *testing.T) {
 	if m.Table().Follow() || m.Table().SelectedSeq() != 40 {
 		t.Fatalf("after full resize cycle: follow=%v seq=%d, want false/40",
 			m.Table().Follow(), m.Table().SelectedSeq())
+	}
+}
+
+func TestModelNoColorEnvAndExplicitThemeEmitZeroANSI(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 100})
+	base := time.Date(2026, 12, 23, 22, 30, 0, 0, time.UTC)
+	st.Append(parser.Entry{
+		Time:    base,
+		HasTime: true,
+		Level:   parser.LevelInfo,
+		Service: "gateway",
+		TraceID: "a94f1234567890c2",
+		Message: "request started",
+	})
+	st.Append(parser.Entry{
+		Time:    base.Add(620 * time.Millisecond),
+		HasTime: true,
+		Level:   parser.LevelError,
+		Service: "payments",
+		TraceID: "a94f1234567890c2",
+		Message: "charge failed",
+	})
+
+	t.Setenv("NO_COLOR", "1")
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	if !m.Theme().IsNoColor() {
+		t.Fatal("expected NO_COLOR=1 to select NoColor theme")
+	}
+
+	// BackgroundColorMsg must not re-enable colors when NO_COLOR is active.
+	next, _ := m.Update(tea.BackgroundColorMsg{Color: color.Black})
+	m = next.(Model)
+	if !m.Theme().IsNoColor() {
+		t.Fatal("BackgroundColorMsg overwrote NO_COLOR theme")
+	}
+
+	checkNoANSI := func(label string, v tea.View) {
+		t.Helper()
+		if strings.Contains(v.Content, "\x1b") {
+			t.Fatalf("%s emitted ANSI escape sequence under NO_COLOR: %q", label, v.Content)
+		}
+	}
+
+	// Zero-size fallback.
+	checkNoANSI("zero-size", m.View())
+
+	// Normal 80x24.
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = next.(Model)
+	checkNoANSI("normal-80x24", m.View())
+
+	// Paused + new entries.
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	st.Append(parser.Entry{Time: base.Add(time.Second), HasTime: true, Level: parser.LevelWarn, Service: "auth", Message: "late"})
+	m.syncFromStore()
+	checkNoANSI("paused-80x24", m.View())
+
+	// Errors only.
+	m, _ = pressChar(t, m, 'e', true)
+	checkNoANSI("errors-only-80x24", m.View())
+
+	// Search open with regex error.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+	m = next.(Model)
+	m, _ = typeString(t, m, "[bad", false)
+	checkNoANSI("search-err-80x24", m.View())
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+
+	// Help overlay open.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	m = next.(Model)
+	checkNoANSI("help-80x24", m.View())
+
+	// Explicit named theme stays pinned across BackgroundColorMsg.
+	gruv, err := theme.ByName("gruvbox-dark")
+	if err != nil {
+		t.Fatalf("theme.ByName(gruvbox-dark): %v", err)
+	}
+	m2 := NewModel(Config{Store: st, Mode: ModeStdin, Theme: &gruv})
+	next, _ = m2.Update(tea.BackgroundColorMsg{Color: color.White})
+	m2 = next.(Model)
+	if m2.Theme().Name() != "gruvbox-dark" {
+		t.Fatalf("explicit theme overwritten to %q", m2.Theme().Name())
 	}
 }

@@ -2,7 +2,6 @@ package table
 
 import (
 	"fmt"
-	"image/color"
 	"math"
 	"strings"
 	"time"
@@ -166,11 +165,7 @@ func (m Model) View() string {
 }
 
 func (m Model) renderBlankLine() string {
-	st := lipgloss.NewStyle()
-	if m.styles.NormalBG != nil {
-		st = st.Background(m.styles.NormalBG)
-	}
-	return st.Render(strings.Repeat(" ", m.width))
+	return m.styles.Blank.Render(strings.Repeat(" ", m.width))
 }
 
 func (m Model) renderHeader(cols colLayout) string {
@@ -212,33 +207,22 @@ func (m Model) renderRow(
 	delta time.Duration,
 	hasDelta bool,
 ) string {
-	var bg color.Color
+	var rs rowCellStyles
 	switch {
 	case selected:
-		bg = m.styles.SelectedBG
+		rs = m.styles.selectedRow
 	case zebra:
-		bg = m.styles.ZebraBG
+		rs = m.styles.zebraRow
 	default:
-		bg = m.styles.NormalBG
+		rs = m.styles.normalRow
 	}
-
-	withRowStyle := func(st lipgloss.Style) lipgloss.Style {
-		if bg != nil {
-			st = st.Background(bg)
-		}
-		if selected && m.styles.SelectedFG != nil {
-			st = st.Foreground(m.styles.SelectedFG)
-		}
-		return st
-	}
-	gapStyle := withRowStyle(m.styles.Row)
 
 	var b strings.Builder
 	if cols.showMarker {
 		if selected {
-			b.WriteString(withRowStyle(m.styles.Marker).Render("> "))
+			b.WriteString(rs.marker.Render("> "))
 		} else {
-			b.WriteString(gapStyle.Render("  "))
+			b.WriteString(rs.gap.Render("  "))
 		}
 	}
 
@@ -248,7 +232,7 @@ func (m Model) renderRow(
 			return
 		}
 		if needGap {
-			b.WriteString(gapStyle.Render(" "))
+			b.WriteString(rs.gap.Render(" "))
 		}
 		var fitted string
 		if rightAlign {
@@ -256,7 +240,7 @@ func (m Model) renderRow(
 		} else {
 			fitted = padRight(text, w)
 		}
-		b.WriteString(withRowStyle(st).Render(fitted))
+		b.WriteString(st.Render(fitted))
 		needGap = true
 	}
 
@@ -272,33 +256,33 @@ func (m Model) renderRow(
 			}
 			timeStr = e.Time.In(loc).Format("15:04:05.000")
 		}
-		writeCell(timeStr, cols.timeW, false, m.styles.Time)
+		writeCell(timeStr, cols.timeW, false, rs.time)
 	}
 
 	// SVC (stable per-service color).
 	if cols.svcW > 0 {
 		svc := sanitizeSingleLine(e.Service)
-		writeCell(svc, cols.svcW, false, m.styles.ServiceStyle(svc))
+		writeCell(svc, cols.svcW, false, rs.serviceStyle(svc))
 	}
 
 	// LVL (3-char label + semantic color).
 	if cols.lvlW > 0 {
-		writeCell(e.Level.Short(), cols.lvlW, false, m.styles.LevelStyle(e.Level))
+		writeCell(e.Level.Short(), cols.lvlW, false, rs.levelStyle(e.Level))
 	}
 
 	// TRACE (shortened like #a94f…c2).
 	if cols.traceW > 0 {
 		traceStr := formatTraceID(e.TraceID, cols.traceW)
-		writeCell(traceStr, cols.traceW, false, m.styles.Trace)
+		writeCell(traceStr, cols.traceW, false, rs.trace)
 	}
 
 	// DELTA (difference from previous displayed row; blank when either time is missing).
 	if cols.deltaW > 0 {
 		deltaStr := ""
-		deltaStyle := m.styles.Row
+		deltaStyle := rs.gap
 		if hasDelta {
 			deltaStr = formatDelta(delta)
-			deltaStyle = m.deltaStyle(delta)
+			deltaStyle = rowDeltaStyle(rs, delta)
 		}
 		writeCell(deltaStr, cols.deltaW, true, deltaStyle)
 	}
@@ -306,14 +290,27 @@ func (m Model) renderRow(
 	// MESSAGE (sanitized single-line message or first line of Raw, with [trunc] marker).
 	if cols.msgW > 0 {
 		msg := formatEntryMessage(e)
-		writeCell(msg, cols.msgW, false, m.styles.Message)
+		writeCell(msg, cols.msgW, false, rs.message)
 	}
 
 	rowStr := b.String()
 	if w := lipgloss.Width(rowStr); w < m.width {
-		rowStr += gapStyle.Render(strings.Repeat(" ", m.width-w))
+		rowStr += rs.gap.Render(strings.Repeat(" ", m.width-w))
 	}
 	return rowStr
+}
+
+func rowDeltaStyle(rs rowCellStyles, d time.Duration) lipgloss.Style {
+	switch {
+	case d < 0:
+		return rs.deltaNeg
+	case d < deltaFastThreshold:
+		return rs.deltaFast
+	case d <= deltaSlowThreshold:
+		return rs.deltaMedium
+	default:
+		return rs.deltaSlow
+	}
 }
 
 func (m Model) deltaStyle(d time.Duration) lipgloss.Style {

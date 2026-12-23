@@ -8,6 +8,7 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/aminshahid573/tracepipe/internal/ingest"
+	"github.com/aminshahid573/tracepipe/internal/theme"
 )
 
 func sampleSections() []HelpSection {
@@ -249,6 +250,20 @@ func TestHelpSanitizesControlSequencesAndWideCharacters(t *testing.T) {
 		boxW := lipgloss.Width(lines[0])
 		for i, line := range lines {
 			assertAllCellsHaveExplicitBG(t, fmt.Sprintf("wide %dx%d[%d]", sz[0], sz[1], i), line, boxW)
+		}
+	}
+}
+
+func TestHelpNoColorEmitsZeroANSI(t *testing.T) {
+	m := NewHelpWithTheme(theme.NoColor(), sampleSections())
+	for _, sz := range [][2]int{{80, 24}, {40, 10}, {8, 4}} {
+		m.SetSize(sz[0], sz[1])
+		content, _, _ := m.Render()
+		if content == "" {
+			t.Fatalf("%dx%d: Render() returned empty", sz[0], sz[1])
+		}
+		if strings.Contains(content, "\x1b") {
+			t.Fatalf("%dx%d: NO_COLOR help Render() emitted ANSI: %q", sz[0], sz[1], content)
 		}
 	}
 }

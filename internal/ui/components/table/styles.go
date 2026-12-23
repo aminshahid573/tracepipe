@@ -7,12 +7,56 @@ import (
 	"charm.land/lipgloss/v2"
 
 	"github.com/aminshahid573/tracepipe/internal/parser"
+	"github.com/aminshahid573/tracepipe/internal/theme"
 )
+
+type rowCellStyles struct {
+	gap         lipgloss.Style
+	marker      lipgloss.Style
+	time        lipgloss.Style
+	trace       lipgloss.Style
+	message     lipgloss.Style
+	levelDebug  lipgloss.Style
+	levelInfo   lipgloss.Style
+	levelWarn   lipgloss.Style
+	levelError  lipgloss.Style
+	levelOther  lipgloss.Style
+	deltaFast   lipgloss.Style
+	deltaMedium lipgloss.Style
+	deltaSlow   lipgloss.Style
+	deltaNeg    lipgloss.Style
+	services    []lipgloss.Style
+}
+
+func (r rowCellStyles) levelStyle(lvl parser.Level) lipgloss.Style {
+	switch lvl {
+	case parser.LevelDebug:
+		return r.levelDebug
+	case parser.LevelInfo:
+		return r.levelInfo
+	case parser.LevelWarn:
+		return r.levelWarn
+	case parser.LevelError:
+		return r.levelError
+	default:
+		return r.levelOther
+	}
+}
+
+func (r rowCellStyles) serviceStyle(name string) lipgloss.Style {
+	if name == "" || len(r.services) == 0 {
+		return r.gap
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(name))
+	return r.services[int(h.Sum32())%len(r.services)]
+}
 
 // Styles defines the visual styles for the virtualized log table.
 type Styles struct {
 	Header      lipgloss.Style
 	Row         lipgloss.Style
+	Blank       lipgloss.Style
 	NormalBG    color.Color
 	ZebraBG     color.Color
 	SelectedBG  color.Color
@@ -33,66 +77,144 @@ type Styles struct {
 	DeltaSlow   lipgloss.Style
 	DeltaNeg    lipgloss.Style
 	Services    []lipgloss.Style
+
+	normalRow   rowCellStyles
+	zebraRow    rowCellStyles
+	selectedRow rowCellStyles
 }
 
 // DefaultStyles returns the default table styles using the rose-pine-dawn
 // (light) and charmtone-panther (dark) palettes.
 func DefaultStyles(isDark bool) Styles {
-	ld := lipgloss.LightDark(isDark)
+	return StylesFromTheme(theme.Default(isDark))
+}
 
-	primary := ld(lipgloss.Color("#907AA9"), lipgloss.Color("#6B50FF"))
-	secondary := ld(lipgloss.Color("#D7827E"), lipgloss.Color("#FF60FF"))
-	accent := ld(lipgloss.Color("#56949F"), lipgloss.Color("#68FFD6"))
-	keyword := ld(lipgloss.Color("#B4637A"), lipgloss.Color("#F947E3"))
-	fgBase := ld(lipgloss.Color("#464261"), lipgloss.Color("#ECEBF0"))
-	fgSubtle := ld(lipgloss.Color("#575279"), lipgloss.Color("#BFBCC8"))
-	fgMoreSubtle := ld(lipgloss.Color("#797593"), lipgloss.Color("#858392"))
-	fgMostSubtle := ld(lipgloss.Color("#9893A5"), lipgloss.Color("#605F6B"))
-	bgBase := ld(lipgloss.Color("#FAF4ED"), lipgloss.Color("#201F26"))
-	bgLeastVisible := ld(lipgloss.Color("#F2E9E1"), lipgloss.Color("#2D2C36"))
-	onPrimary := ld(lipgloss.Color("#161219"), lipgloss.Color("#FFFAF1"))
-	destructive := ld(lipgloss.Color("#B4637A"), lipgloss.Color("#FF577D"))
-	warning := ld(lipgloss.Color("#EA9D34"), lipgloss.Color("#F5EF34"))
-	success := ld(lipgloss.Color("#286983"), lipgloss.Color("#00FFB2"))
-	info := ld(lipgloss.Color("#286983"), lipgloss.Color("#00A4FF"))
+// StylesFromTheme builds cached table styles from t with zero inline hex
+// colors. When t.IsNoColor() is true, all styles emit zero ANSI sequences.
+func StylesFromTheme(t theme.Theme) Styles {
+	if t.IsNoColor() {
+		plain := lipgloss.NewStyle()
+		plainServices := []lipgloss.Style{plain}
+		plainRow := rowCellStyles{
+			gap:         plain,
+			marker:      plain,
+			time:        plain,
+			trace:       plain,
+			message:     plain,
+			levelDebug:  plain,
+			levelInfo:   plain,
+			levelWarn:   plain,
+			levelError:  plain,
+			levelOther:  plain,
+			deltaFast:   plain,
+			deltaMedium: plain,
+			deltaSlow:   plain,
+			deltaNeg:    plain,
+			services:    plainServices,
+		}
+		return Styles{
+			Header:      plain,
+			Row:         plain,
+			Blank:       plain,
+			Marker:      plain,
+			Time:        plain,
+			Trace:       plain,
+			Message:     plain,
+			Truncated:   plain,
+			Empty:       plain,
+			LevelDebug:  plain,
+			LevelInfo:   plain,
+			LevelWarn:   plain,
+			LevelError:  plain,
+			LevelOther:  plain,
+			DeltaFast:   plain,
+			DeltaMedium: plain,
+			DeltaSlow:   plain,
+			DeltaNeg:    plain,
+			Services:    plainServices,
+			normalRow:   plainRow,
+			zebraRow:    plainRow,
+			selectedRow: plainRow,
+		}
+	}
 
+	p := t.Palette
 	svcPalette := []color.Color{
-		primary,
-		accent,
-		secondary,
-		keyword,
-		info,
-		success,
-		warning,
+		p.Primary,
+		p.Accent,
+		p.Secondary,
+		p.Keyword,
+		p.Info,
+		p.Success,
+		p.Warning,
 	}
 	services := make([]lipgloss.Style, len(svcPalette))
 	for i, c := range svcPalette {
 		services[i] = lipgloss.NewStyle().Foreground(c)
 	}
 
-	return Styles{
-		Header:      lipgloss.NewStyle().Bold(true).Foreground(fgSubtle).Background(bgLeastVisible),
-		Row:         lipgloss.NewStyle().Foreground(fgBase).Background(bgBase),
-		NormalBG:    bgBase,
-		ZebraBG:     bgLeastVisible,
-		SelectedBG:  primary,
-		SelectedFG:  onPrimary,
-		Marker:      lipgloss.NewStyle().Bold(true).Foreground(primary),
-		Time:        lipgloss.NewStyle().Foreground(fgMoreSubtle),
-		Trace:       lipgloss.NewStyle().Foreground(accent),
-		Message:     lipgloss.NewStyle().Foreground(fgBase),
-		Truncated:   lipgloss.NewStyle().Foreground(warning),
-		Empty:       lipgloss.NewStyle().Foreground(fgMoreSubtle).Background(bgBase),
-		LevelDebug:  lipgloss.NewStyle().Foreground(fgMoreSubtle),
-		LevelInfo:   lipgloss.NewStyle().Foreground(info),
-		LevelWarn:   lipgloss.NewStyle().Bold(true).Foreground(warning),
-		LevelError:  lipgloss.NewStyle().Bold(true).Foreground(destructive),
-		LevelOther:  lipgloss.NewStyle().Foreground(fgMostSubtle),
-		DeltaFast:   lipgloss.NewStyle().Foreground(success),
-		DeltaMedium: lipgloss.NewStyle().Foreground(warning),
-		DeltaSlow:   lipgloss.NewStyle().Foreground(destructive),
-		DeltaNeg:    lipgloss.NewStyle().Foreground(fgMostSubtle),
+	s := Styles{
+		Header:      lipgloss.NewStyle().Bold(true).Foreground(p.FgSubtle).Background(p.BgLeastVisible),
+		Row:         lipgloss.NewStyle().Foreground(p.FgBase).Background(p.BgBase),
+		Blank:       lipgloss.NewStyle().Background(p.BgBase),
+		NormalBG:    p.BgBase,
+		ZebraBG:     p.BgLeastVisible,
+		SelectedBG:  p.Primary,
+		SelectedFG:  p.OnPrimary,
+		Marker:      lipgloss.NewStyle().Bold(true).Foreground(p.Primary),
+		Time:        lipgloss.NewStyle().Foreground(p.FgMoreSubtle),
+		Trace:       lipgloss.NewStyle().Foreground(p.Accent),
+		Message:     lipgloss.NewStyle().Foreground(p.FgBase),
+		Truncated:   lipgloss.NewStyle().Foreground(p.Warning),
+		Empty:       lipgloss.NewStyle().Foreground(p.FgMoreSubtle).Background(p.BgBase),
+		LevelDebug:  lipgloss.NewStyle().Foreground(p.FgMoreSubtle),
+		LevelInfo:   lipgloss.NewStyle().Foreground(p.Info),
+		LevelWarn:   lipgloss.NewStyle().Bold(true).Foreground(p.Warning),
+		LevelError:  lipgloss.NewStyle().Bold(true).Foreground(p.Destructive),
+		LevelOther:  lipgloss.NewStyle().Foreground(p.FgMostSubtle),
+		DeltaFast:   lipgloss.NewStyle().Foreground(p.Success),
+		DeltaMedium: lipgloss.NewStyle().Foreground(p.Warning),
+		DeltaSlow:   lipgloss.NewStyle().Foreground(p.Destructive),
+		DeltaNeg:    lipgloss.NewStyle().Foreground(p.FgMostSubtle),
 		Services:    services,
+	}
+
+	s.normalRow = buildRowCellStyles(s, p.BgBase, nil)
+	s.zebraRow = buildRowCellStyles(s, p.BgLeastVisible, nil)
+	s.selectedRow = buildRowCellStyles(s, p.Primary, p.OnPrimary)
+	return s
+}
+
+func buildRowCellStyles(s Styles, bg, fgOverride color.Color) rowCellStyles {
+	apply := func(st lipgloss.Style) lipgloss.Style {
+		if bg != nil {
+			st = st.Background(bg)
+		}
+		if fgOverride != nil {
+			st = st.Foreground(fgOverride)
+		}
+		return st
+	}
+	svcs := make([]lipgloss.Style, len(s.Services))
+	for i, st := range s.Services {
+		svcs[i] = apply(st)
+	}
+	return rowCellStyles{
+		gap:         apply(s.Row),
+		marker:      apply(s.Marker),
+		time:        apply(s.Time),
+		trace:       apply(s.Trace),
+		message:     apply(s.Message),
+		levelDebug:  apply(s.LevelDebug),
+		levelInfo:   apply(s.LevelInfo),
+		levelWarn:   apply(s.LevelWarn),
+		levelError:  apply(s.LevelError),
+		levelOther:  apply(s.LevelOther),
+		deltaFast:   apply(s.DeltaFast),
+		deltaMedium: apply(s.DeltaMedium),
+		deltaSlow:   apply(s.DeltaSlow),
+		deltaNeg:    apply(s.DeltaNeg),
+		services:    svcs,
 	}
 }
 
