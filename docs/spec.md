@@ -91,7 +91,8 @@ Search: plain search is case-insensitive and matches anywhere in the line. Regex
 
 ## Visual design
 - Restraint: rounded borders, subtle selection and zebra rows.
-- Themes: Catppuccin Mocha and Latte, Tokyo Night, Gruvbox, NO_COLOR.
+- Themes: charmtone-panther (default dark), rose-pine-dawn (light), gruvbox-dark, keanu, rose-pine, rose-pine-moon, kitt, NO_COLOR.
+- Fill the screen with the theme's bgBase background; every foreground and background color comes from a theme role.
 - Query terminal background once; pass an explicit theme struct.
 - Levels: DEBUG slate, INFO sky, WARN amber, ERROR rose.
 - Deltas: under 50ms teal, 50 to 500ms amber, over 500ms rose.
