@@ -867,3 +867,200 @@ func TestTableOptInFilteredAnchoringEvictionsClicksAndUnfilteredRegression(t *te
 		t.Fatalf("unfiltered contiguous after sync: cursor=%d seq=%d, want 19/120", m.Cursor(), m.SelectedSeq())
 	}
 }
+
+// assertValidGraphemePrefix verifies that truncated is either the full input
+// (when it fits) or an exact prefix of complete clusters from clusters plus "…",
+// proving no multi-rune grapheme cluster was split.
+func assertValidGraphemePrefix(t *testing.T, name string, clusters []string, maxW int, got string) {
+	t.Helper()
+	full := strings.Join(clusters, "")
+	if gotW := lipgloss.Width(got); gotW > maxW {
+		t.Fatalf("%s (maxW=%d): width %d > %d (got=%q)", name, maxW, gotW, maxW, got)
+	}
+	if maxW <= 0 {
+		if got != "" {
+			t.Fatalf("%s (maxW=%d): got %q, want empty", name, maxW, got)
+		}
+		return
+	}
+	if lipgloss.Width(full) <= maxW {
+		if got != full {
+			t.Fatalf("%s (maxW=%d): full fits (w=%d), got %q, want %q", name, maxW, lipgloss.Width(full), got, full)
+		}
+		return
+	}
+	if !strings.HasSuffix(got, "…") {
+		t.Fatalf("%s (maxW=%d): truncated output %q missing trailing ellipsis", name, maxW, got)
+	}
+	prefix := strings.TrimSuffix(got, "…")
+	// Check prefix equals concat(clusters[:k]) for some valid cluster boundary k.
+	var built strings.Builder
+	matchedBoundary := prefix == ""
+	for _, c := range clusters {
+		built.WriteString(c)
+		if built.String() == prefix {
+			matchedBoundary = true
+			break
+		}
+	}
+	if !matchedBoundary {
+		t.Fatalf("%s (maxW=%d): prefix %q split a grapheme cluster (clusters=%q, got=%q)",
+			name, maxW, prefix, clusters, got)
+	}
+}
+
+func TestTruncateWidthAndPadGraphemeClusters(t *testing.T) {
+	cases := []struct {
+		name     string
+		clusters []string
+	}{
+		{
+			name:     "zwj-family",
+			clusters: []string{"👨\u200d👩\u200d👧\u200d👦", " ", "f", "a", "m", "i", "l", "y"},
+		},
+		{
+			name:     "zwj-mixed-emojis",
+			clusters: []string{"👩\u200d💻", "🏳\ufe0f\u200d🌈", "o", "k"},
+		},
+		{
+			name:     "regional-indicator-flags",
+			clusters: []string{"🇺🇸", "🇯🇵", "🇫🇷"},
+		},
+		{
+			name:     "skin-tone-modifiers",
+			clusters: []string{"👍🏽", "👋🏿", "👌🏻"},
+		},
+		{
+			name:     "combining-diacritics",
+			clusters: []string{"C", "a", "f", "e\u0301", " ", "n", "a\u0308\u0323", "i", "v", "e"},
+		},
+		{
+			name:     "variation-selectors",
+			clusters: []string{"⚠\ufe0f", "❤\ufe0f", "o", "k"},
+		},
+		{
+			name:     "cjk-double-width",
+			clusters: []string{"日", "本", "語", "ロ", "グ", "한", "글"},
+		},
+		{
+			name:     "mixed-wide-and-ascii",
+			clusters: []string{"a", "日", "👨\u200d👩\u200d👧\u200d👦", "🇺🇸", "👍🏽", "e\u0301", "z"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			full := strings.Join(tc.clusters, "")
+			fullW := lipgloss.Width(full)
+			for w := 0; w <= fullW+2; w++ {
+				got := truncateWidth(full, w)
+				assertValidGraphemePrefix(t, tc.name, tc.clusters, w, got)
+
+				pr := padRight(full, w)
+				if pw := lipgloss.Width(pr); pw != w {
+					t.Errorf("%s padRight(%d): width = %d, want %d (got=%q)", tc.name, w, pw, w, pr)
+				}
+				pl := padLeft(full, w)
+				if pw := lipgloss.Width(pl); pw != w {
+					t.Errorf("%s padLeft(%d): width = %d, want %d (got=%q)", tc.name, w, pw, w, pl)
+				}
+			}
+		})
+	}
+
+	// Explicit regression checks on exact boundary expectations:
+	// ZWJ family (width 2): at maxW=2 (limit=1) cannot fit the width-2 cluster, emits "…";
+	// at maxW=3 (limit=2) keeps the entire family cluster + "…".
+	fam := "👨‍👩‍👧‍👦ok"
+	if got := truncateWidth(fam, 2); got != "…" {
+		t.Errorf("truncateWidth(family, 2) = %q, want %q", got, "…")
+	}
+	if got := truncateWidth(fam, 3); got != "👨‍👩‍👧‍👦…" {
+		t.Errorf("truncateWidth(family, 3) = %q, want %q", got, "👨‍👩‍👧‍👦…")
+	}
+
+	// Flags (2 cells each, total width 6): maxW=4 (limit=3) must keep full 🇺🇸 + "…" (width 3), never a lone 🇺.
+	flags := "🇺🇸🇯🇵🇫🇷"
+	if got := truncateWidth(flags, 4); got != "🇺🇸…" {
+		t.Errorf("truncateWidth(flags, 4) = %q, want %q", got, "🇺🇸…")
+	}
+	if got := padRight(flags, 4); lipgloss.Width(got) != 4 || got != "🇺🇸… " {
+		t.Errorf("padRight(flags, 4) = %q (w=%d), want %q", got, lipgloss.Width(got), "🇺🇸… ")
+	}
+
+	// Skin tones (2 cells each): maxW=3 keeps full 👍🏽 + "…".
+	if got := truncateWidth("👍🏽👋🏿", 3); got != "👍🏽…" {
+		t.Errorf("truncateWidth(skin tones, 3) = %q, want %q", got, "👍🏽…")
+	}
+
+	// Combining mark: "Cafe\u0301!" (width 5); maxW=5 fits whole; maxW=4 (limit=3) -> "Caf…";
+	// "e\u0301xy" (width 3); maxW=2 (limit=1) -> keeps e\u0301 intact + "…".
+	if got := truncateWidth("Cafe\u0301!", 4); got != "Caf…" {
+		t.Errorf("truncateWidth(Cafe+acute!, 4) = %q, want %q", got, "Caf…")
+	}
+	if got := truncateWidth("e\u0301xy", 2); got != "e\u0301…" {
+		t.Errorf("truncateWidth(e+acute+xy, 2) = %q, want %q", got, "e\u0301…")
+	}
+
+	// CJK odd/even truncation.
+	if got := truncateWidth("日本語", 5); got != "日本…" {
+		t.Errorf("truncateWidth(日本語, 5) = %q, want %q", got, "日本…")
+	}
+	if got := truncateWidth("日本語", 4); got != "日…" {
+		t.Errorf("truncateWidth(日本語, 4) = %q, want %q", got, "日…")
+	}
+
+	// Non-ASCII trace IDs never split grapheme clusters and fit strictly within width.
+	wideTraceClusters := []string{"#", "👨\u200d👩\u200d👧\u200d👦", "🇺🇸", "👍🏽", "日", "本"}
+	wideTraceRaw := strings.Join(wideTraceClusters[1:], "")
+	for w := 1; w <= 12; w++ {
+		got := formatTraceID(wideTraceRaw, w)
+		assertValidGraphemePrefix(t, "wide-trace", wideTraceClusters, w, got)
+	}
+}
+
+func TestTableViewWideCharactersExactRowWidth(t *testing.T) {
+	base := time.Date(2026, 12, 23, 21, 0, 0, 0, time.UTC)
+	rows := []store.StoredEntry{
+		{
+			Seq: 1,
+			Entry: parser.Entry{
+				Time:    base,
+				HasTime: true,
+				Level:   parser.LevelInfo,
+				Service: "日本語サービス",
+				TraceID: "👨‍👩‍👧‍👦🇺🇸👍🏽",
+				Message: "Family 👨‍👩‍👧‍👦 flag 🇺🇸🇯🇵 skin 👍🏽👋🏿 Cafe\u0301 ⚠️ 日本語ログ",
+			},
+		},
+		{
+			Seq: 2,
+			Entry: parser.Entry{
+				Time:    base.Add(42 * time.Millisecond),
+				HasTime: true,
+				Level:   parser.LevelError,
+				Service: "🇺🇸-edge-👍🏽",
+				TraceID: "a94f1234567890abcdef1234567890c2",
+				Message: "한글テスト a\u0308\u0323 👩‍💻 🏳️‍🌈 done",
+			},
+		},
+	}
+
+	for _, sz := range [][2]int{{180, 50}, {80, 24}, {45, 10}, {25, 8}, {12, 6}, {5, 4}} {
+		m := New(true)
+		m.SetLocation(time.UTC)
+		m.SetSize(sz[0], sz[1])
+		m.SetWindow(len(rows), 1, 0, rows, time.Time{}, false)
+		out := m.View()
+		lines := strings.Split(out, "\n")
+		if len(lines) != sz[1] {
+			t.Fatalf("%dx%d: rendered %d lines, want %d", sz[0], sz[1], len(lines), sz[1])
+		}
+		for i, l := range lines {
+			if gotW := lipgloss.Width(l); gotW != sz[0] {
+				t.Errorf("%dx%d line %d width = %d, want %d (plain=%q)",
+					sz[0], sz[1], i, gotW, sz[0], ingest.StripControl(l))
+			}
+		}
+	}
+}
