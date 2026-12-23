@@ -461,8 +461,8 @@ func TestModelKeyboardNavigationAndFollowTransitions(t *testing.T) {
 	appendSequentialEntries(st, 1, 60)
 
 	m := NewModel(Config{Store: st, Mode: ModeStdin})
-	// Height 13: 1 status + 1 footer = 2 -> tableHeight = 11 -> 1 header + 10 body rows.
-	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 13})
+	// Height 16: 2 outer margins + 1 header + 1 separator rule + 1 footer = 5 -> tableHeight = 11 -> 1 header + 10 body rows.
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 16})
 	m = next.(Model)
 
 	if v := m.View(); v.MouseMode != tea.MouseModeCellMotion {
@@ -582,8 +582,8 @@ func TestModelMouseWheelAndClickRowMapping(t *testing.T) {
 	appendSequentialEntries(st, 1, 30)
 
 	m := NewModel(Config{Store: st, Mode: ModeStdin})
-	// Height 12: status (Y=0), table (Y=1..10: header at Y=1, 9 body rows at Y=2..10), footer (Y=11).
-	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
+	// Height 15: top margin (Y=0), header (Y=1), rule (Y=2), table (Y=3..12: header Y=3, 9 body rows Y=4..12), footer (Y=13), bottom margin (Y=14).
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 15})
 	m = next.(Model)
 
 	// Wheel up scrolls 3 rows up and disables follow.
@@ -602,13 +602,14 @@ func TestModelMouseWheelAndClickRowMapping(t *testing.T) {
 			m.Table().Follow(), m.Table().Cursor(), m.Table().Offset(), m.Table().SelectedSeq())
 	}
 
-	// Left-click mapping with status (Y=0) + sources (Y=1) + error (Y=2) -> table starts at Y=3:
-	//   Y=3: table header (ignored)
-	//   Y=4: body row 0
-	//   Y=5: body row 1
-	//   Y=6: body row 2
-	//   Y=7..10: blank padding (only 3 entries in store)
-	//   Y=11: footer (ignored)
+	// Left-click mapping with top margin (Y=0) + header (Y=1) + rule (Y=2) + error (Y=3) + sources (Y=4) -> table starts at Y=5:
+	//   Y=5: table header (ignored)
+	//   Y=6: body row 0
+	//   Y=7: body row 1
+	//   Y=8: body row 2
+	//   Y=9..12: blank padding (only 3 entries in store)
+	//   Y=13: footer (ignored)
+	//   Y=14: bottom margin (ignored)
 	shortSt := store.New(store.Config{MaxEntries: 100})
 	appendSequentialEntries(shortSt, 1, 3)
 	mf := NewModel(Config{
@@ -616,28 +617,33 @@ func TestModelMouseWheelAndClickRowMapping(t *testing.T) {
 		Mode:    ModeFiles,
 		Sources: []string{"app.log"},
 	})
-	next, _ = mf.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
+	next, _ = mf.Update(tea.WindowSizeMsg{Width: 80, Height: 15})
 	mf = next.(Model)
 	next, _ = mf.Update(IngestDoneMsg{Err: errors.New("partial read")})
 	mf = next.(Model)
 
 	lay := mf.currentLayout()
-	if !lay.showSources || !lay.showError || lay.tableY != 3 || lay.tableHeight != 8 {
-		t.Fatalf("unexpected layout = %+v, want showSources=true showError=true tableY=3 tableHeight=8", lay)
+	if lay.marginX != 1 || lay.marginY != 1 || !lay.showHeaderRule || !lay.showSources || !lay.showError || lay.tableY != 5 || lay.tableHeight != 8 {
+		t.Fatalf("unexpected layout = %+v, want margins=1 showHeaderRule/showSources/showError=true tableY=5 tableHeight=8", lay)
 	}
 
-	// Clicks outside valid body rows must leave selection/follow untouched.
+	// Clicks outside valid body rows (including the 1-cell outer margin) must leave selection/follow untouched.
 	ignoredClicks := []tea.MouseClickMsg{
-		{X: 5, Y: 0, Button: tea.MouseLeft},  // status bar
-		{X: 5, Y: 1, Button: tea.MouseLeft},  // sources line
-		{X: 5, Y: 2, Button: tea.MouseLeft},  // error line
-		{X: 5, Y: 3, Button: tea.MouseLeft},  // table header
-		{X: 5, Y: 7, Button: tea.MouseLeft},  // blank padding below 3 rows
-		{X: 5, Y: 10, Button: tea.MouseLeft}, // last blank padding line
-		{X: 5, Y: 11, Button: tea.MouseLeft}, // footer
-		{X: -1, Y: 4, Button: tea.MouseLeft}, // negative X
-		{X: 80, Y: 4, Button: tea.MouseLeft}, // X == width (out of bounds)
-		{X: 5, Y: 4, Button: tea.MouseRight}, // right click ignored
+		{X: 5, Y: 0, Button: tea.MouseLeft},  // top outer margin
+		{X: 5, Y: 1, Button: tea.MouseLeft},  // header bar
+		{X: 5, Y: 2, Button: tea.MouseLeft},  // header separator rule
+		{X: 5, Y: 3, Button: tea.MouseLeft},  // error line
+		{X: 5, Y: 4, Button: tea.MouseLeft},  // sources line
+		{X: 5, Y: 5, Button: tea.MouseLeft},  // table header
+		{X: 5, Y: 9, Button: tea.MouseLeft},  // blank padding below 3 rows
+		{X: 5, Y: 12, Button: tea.MouseLeft}, // last blank padding line
+		{X: 5, Y: 13, Button: tea.MouseLeft}, // footer
+		{X: 5, Y: 14, Button: tea.MouseLeft}, // bottom outer margin
+		{X: 0, Y: 6, Button: tea.MouseLeft},  // left outer margin
+		{X: 79, Y: 6, Button: tea.MouseLeft}, // right outer margin
+		{X: -1, Y: 6, Button: tea.MouseLeft}, // negative X
+		{X: 80, Y: 6, Button: tea.MouseLeft}, // X == width (out of bounds)
+		{X: 5, Y: 6, Button: tea.MouseRight}, // right click ignored
 	}
 	for _, click := range ignoredClicks {
 		next, _ = mf.Update(click)
@@ -648,19 +654,19 @@ func TestModelMouseWheelAndClickRowMapping(t *testing.T) {
 		}
 	}
 
-	// Click Y=4 -> body row 0 (Seq 1), disables follow.
-	next, _ = mf.Update(tea.MouseClickMsg{X: 10, Y: 4, Button: tea.MouseLeft})
+	// Click Y=6 -> body row 0 (Seq 1), disables follow.
+	next, _ = mf.Update(tea.MouseClickMsg{X: 10, Y: 6, Button: tea.MouseLeft})
 	mf = next.(Model)
 	if mf.Table().Follow() || mf.Table().Cursor() != 0 || mf.Table().SelectedSeq() != 1 {
-		t.Fatalf("click Y=4: follow=%v cursor=%d seq=%d, want false/0/1",
+		t.Fatalf("click Y=6: follow=%v cursor=%d seq=%d, want false/0/1",
 			mf.Table().Follow(), mf.Table().Cursor(), mf.Table().SelectedSeq())
 	}
 
-	// Click Y=5 -> body row 1 (Seq 2).
-	next, _ = mf.Update(tea.MouseClickMsg{X: 10, Y: 5, Button: tea.MouseLeft})
+	// Click Y=7 -> body row 1 (Seq 2).
+	next, _ = mf.Update(tea.MouseClickMsg{X: 10, Y: 7, Button: tea.MouseLeft})
 	mf = next.(Model)
 	if mf.Table().Follow() || mf.Table().Cursor() != 1 || mf.Table().SelectedSeq() != 2 {
-		t.Fatalf("click Y=5: follow=%v cursor=%d seq=%d, want false/1/2",
+		t.Fatalf("click Y=7: follow=%v cursor=%d seq=%d, want false/1/2",
 			mf.Table().Follow(), mf.Table().Cursor(), mf.Table().SelectedSeq())
 	}
 }
@@ -679,8 +685,8 @@ func TestModelScrollUpAnchoredAcrossBurstAppendsAndEvictions(t *testing.T) {
 		Mode:          ModeStdin,
 		BatchInterval: time.Millisecond,
 	})
-	// Height 12: 1 status + 1 footer -> tableHeight = 10 -> 1 header + 9 body rows.
-	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 12})
+	// Height 15: 2 outer margins + 1 header + 1 separator rule + 1 footer -> tableHeight = 10 -> 1 header + 9 body rows.
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 15})
 	m = next.(Model)
 
 	if !m.Table().Follow() || m.Table().SelectedSeq() != 40 {
@@ -1520,19 +1526,27 @@ func TestModelRenderExplicitBackgroundsAndNoUnstyledPadding(t *testing.T) {
 					for idx, line := range lines {
 						assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("populated[%d]", idx), line, d.w)
 					}
-					// Status bar uses bgLeastVisible (and primary/+N badge when wide enough to fit it).
-					if !strings.Contains(lines[0], th.wantBgLeast) {
-						t.Errorf("status bar missing bgLeastVisible %q: %q", th.wantBgLeast, lines[0])
+					// Row 0 & Row h-1 are 1-cell bgBase outer margins.
+					if !strings.Contains(lines[0], th.wantBgBase) || !strings.Contains(lines[len(lines)-1], th.wantBgBase) {
+						t.Errorf("outer top/bottom margins missing bgBase %q", th.wantBgBase)
+					}
+					// Row 1 header sits on bgBase (no grey bar background) with primary/+N badge when wide enough.
+					if !strings.Contains(lines[1], th.wantBgBase) || strings.Contains(lines[1], th.wantBgLeast) {
+						t.Errorf("header should use bgBase (%q) without bgLeastVisible (%q): %q", th.wantBgBase, th.wantBgLeast, lines[1])
 					}
 					if d.w >= 40 {
-						if !strings.Contains(lines[0], th.wantPrimaryBG) || !strings.Contains(lines[0], th.wantOnPrimaryF) {
+						if !strings.Contains(lines[1], th.wantPrimaryBG) || !strings.Contains(lines[1], th.wantOnPrimaryF) {
 							t.Errorf("paused +N badge missing primary/onPrimary (%q/%q): %q",
-								th.wantPrimaryBG, th.wantOnPrimaryF, lines[0])
+								th.wantPrimaryBG, th.wantOnPrimaryF, lines[1])
 						}
 					}
-					// Footer uses bgBase.
-					if !strings.Contains(lines[len(lines)-1], th.wantBgBase) {
-						t.Errorf("footer missing bgBase %q: %q", th.wantBgBase, lines[len(lines)-1])
+					// Row 2 separator rule uses bgBase.
+					if !strings.Contains(lines[2], th.wantBgBase) {
+						t.Errorf("header rule missing bgBase %q: %q", th.wantBgBase, lines[2])
+					}
+					// Footer (row h-2 when visible at width >= minFooterWidth) uses bgBase.
+					if d.w >= minFooterWidth && !strings.Contains(lines[len(lines)-2], th.wantBgBase) {
+						t.Errorf("footer missing bgBase %q: %q", th.wantBgBase, lines[len(lines)-2])
 					}
 
 					// Scenario B: Empty store (renders empty-state message + blank body rows).
@@ -1653,11 +1667,19 @@ func TestModelSearchInputKeyRoutingAndCursor(t *testing.T) {
 	}
 	v := m.View()
 	lay := m.currentLayout()
-	if !lay.showSearch || lay.searchY != 1 {
+	if lay.marginX != 1 || lay.marginY != 1 || !lay.showHeaderRule || !lay.showSearch || lay.searchY != 3 || lay.tableY != 4 {
 		t.Fatalf("unexpected search layout: %+v", lay)
 	}
-	if v.Cursor == nil || v.Cursor.Y != lay.searchY || v.Cursor.X != 2 {
-		t.Fatalf("unexpected search cursor = %+v, want X=2 Y=%d", v.Cursor, lay.searchY)
+	if v.Cursor == nil || v.Cursor.Y != lay.searchY || v.Cursor.X != 4 {
+		t.Fatalf("unexpected search cursor = %+v, want X=4 Y=%d", v.Cursor, lay.searchY)
+	}
+	// Verify search bar sits directly under the ─ header rule and directly above the table header.
+	viewLines := strings.Split(v.Content, "\n")
+	if !strings.Contains(ingest.StripControl(viewLines[lay.searchY-1]), "───") {
+		t.Errorf("expected header rule directly above search bar, got %q", ingest.StripControl(viewLines[lay.searchY-1]))
+	}
+	if !strings.Contains(ingest.StripControl(viewLines[lay.searchY+1]), "TIME") {
+		t.Errorf("expected table header directly below search bar, got %q", ingest.StripControl(viewLines[lay.searchY+1]))
 	}
 
 	// While search is open, 'q', 'space', 'j', 'k' type into input instead of quitting/pausing/scrolling.
@@ -1709,8 +1731,12 @@ func TestModelSearchPlainRegexToggleAndInvalidRegexKeepsLastValid(t *testing.T) 
 		t.Fatalf("plain 'charge failed' rows = %d, want 2", m.Table().TotalRows())
 	}
 	plainView := ingest.StripControl(m.View().Content)
-	if !strings.Contains(plainView, "[TEXT]") || !strings.Contains(plainView, "/charge failed") || !strings.Contains(plainView, "matches:2/5") {
+	plainHeader := strings.Split(plainView, "\n")[1]
+	if !strings.Contains(plainView, "[TEXT]") || !strings.Contains(plainHeader, "matches:2/5") {
 		t.Errorf("plain search view missing expected indicators:\n%s", plainView)
+	}
+	if strings.Contains(plainHeader, "charge failed") || strings.Contains(plainHeader, "filtered") || strings.Contains(plainHeader, "FLT") {
+		t.Errorf("header must not display search query or filter indicator: %q", plainHeader)
 	}
 
 	// Search also matches unrendered JSON fields present in sanitized Raw (not shown in table columns).
@@ -1732,8 +1758,12 @@ func TestModelSearchPlainRegexToggleAndInvalidRegexKeepsLastValid(t *testing.T) 
 			m.SearchRegex(), m.Table().TotalRows(), m.Table().SelectedSeq())
 	}
 	regexView := ingest.StripControl(m.View().Content)
-	if !strings.Contains(regexView, "[REGEX]") || !strings.Contains(regexView, "r/charge failed/") {
-		t.Errorf("regex view missing [REGEX] or chip:\n%s", regexView)
+	regexHeader := strings.Split(regexView, "\n")[1]
+	if !strings.Contains(regexView, "[REGEX]") || !strings.Contains(regexHeader, "matches:1/5") {
+		t.Errorf("regex view missing [REGEX] or matches:\n%s", regexView)
+	}
+	if strings.Contains(regexHeader, "charge failed") || strings.Contains(regexHeader, "filtered") || strings.Contains(regexHeader, "FLT") {
+		t.Errorf("header must not display regex query or filter indicator: %q", regexHeader)
 	}
 
 	// Regex with (?i) matches both lowercase and uppercase.
@@ -1999,8 +2029,10 @@ func TestModelSearchLiveEvictionsClickAndPauseInterop(t *testing.T) {
 	pushEntries(1, 20) // Seq 1..20 -> 10 even "needle" matches: 2,4,6,8,10,12,14,16,18,20.
 
 	m := NewModel(Config{Store: st, Mode: ModeStdin, BatchInterval: time.Millisecond})
-	// Height 12: status(Y=0) + search(Y=1 when open) + table(Y=2..10: header Y=2, 8 body rows Y=3..10) + footer(Y=11).
-	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 12})
+	// Height 15:
+	//   search open:   margin(Y=0)+header(Y=1)+rule(Y=2)+search(Y=3)+table(Y=4..12: header+8 body)+footer(Y=13)+margin(Y=14)
+	//   search closed: margin(Y=0)+header(Y=1)+rule(Y=2)+table(Y=3..12: header+9 body)+footer(Y=13)+margin(Y=14)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 90, Height: 15})
 	m = next.(Model)
 
 	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
@@ -2010,11 +2042,11 @@ func TestModelSearchLiveEvictionsClickAndPauseInterop(t *testing.T) {
 		t.Fatalf("initial needle rows = %d, want 10", m.Table().TotalRows())
 	}
 
-	// Click body row 2 while search bar is open (Y = tableY + 1 + 2 = 2 + 1 + 2 = 5).
+	// Click body row 2 while search bar is open (Y = tableY + 1 + 2 = 4 + 3 = 7).
 	// Offset is 2 (showing indices 2..9 = Seqs 6,8,10,12,14,16,18,20), so body row 2 = Seq 10!
 	lay := m.currentLayout()
-	if !lay.showSearch || lay.tableY != 2 {
-		t.Fatalf("layout with search open = %+v, want showSearch=true tableY=2", lay)
+	if !lay.showHeaderRule || !lay.showSearch || lay.searchY != 3 || lay.tableY != 4 {
+		t.Fatalf("layout with search open = %+v, want showHeaderRule/showSearch=true searchY=3 tableY=4", lay)
 	}
 	next, _ = m.Update(tea.MouseClickMsg{X: 10, Y: lay.tableY + 3, Button: tea.MouseLeft})
 	m = next.(Model)
@@ -2485,8 +2517,12 @@ func TestModelLevelAndSearchCompositionAndPreFilterScrollPreservation(t *testing
 			m.ErrorsOnly(), m.ActiveSearch().Query(), m.Table().TotalRows())
 	}
 	plain := ingest.StripControl(m.View().Content)
-	if !strings.Contains(plain, "ERR ONLY") || !strings.Contains(plain, "/timeout") || !strings.Contains(plain, "matches:4/40") {
-		t.Errorf("combined status bar missing chips/matches:\n%s", plain)
+	headerLine := strings.Split(plain, "\n")[1]
+	if !strings.Contains(headerLine, "ERR ONLY") || !strings.Contains(headerLine, "matches:4/40") {
+		t.Errorf("combined status bar missing level chip or matches:\n%s", plain)
+	}
+	if strings.Contains(headerLine, "timeout") || strings.Contains(headerLine, "filtered") || strings.Contains(headerLine, "FLT") {
+		t.Errorf("header must not display search query or filter indicator: %q", headerLine)
 	}
 
 	// 5. Press esc with search bar closed -> clears BOTH search and level filter, and restores ORIGINAL preFilterScroll (Seq 22, origOffset)!
@@ -2699,7 +2735,7 @@ func TestModelLevelChipNarrowWidthsExplicitBackgroundsAndNilStore(t *testing.T) 
 							assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("%s-%dx%d[%d]", tc.name, d.w, d.h, idx), line, d.w)
 						}
 						if want, ok := tc.wantByWid[d.w]; ok {
-							statusPlain := ingest.StripControl(lines[0])
+							statusPlain := ingest.StripControl(lines[m.currentLayout().marginY])
 							if !strings.Contains(statusPlain, want) {
 								t.Errorf("%dx%d: status bar %q missing readable level chip %q", d.w, d.h, statusPlain, want)
 							}
@@ -2857,36 +2893,42 @@ func TestModelContextFooterAndNarrowHideRecomputesLayout(t *testing.T) {
 	appendSequentialEntries(st, 1, 20)
 
 	// Narrow width (< minFooterWidth=20) hides footer and gives +1 row to tableHeight,
-	// while keeping tableY accurate and status bar strictly 1 line.
+	// while keeping 1-cell outer margins and tableY accurate (below margin + header + rule).
 	narrowLay := computeLayout(19, 12, false, false, false)
 	wideLay := computeLayout(20, 12, false, false, false)
+	if narrowLay.marginX != 1 || narrowLay.marginY != 1 || wideLay.marginX != 1 || wideLay.marginY != 1 {
+		t.Fatalf("expected 1-cell outer margins at 19x12 and 20x12: narrow=%+v wide=%+v", narrowLay, wideLay)
+	}
+	if !narrowLay.showHeaderRule || !wideLay.showHeaderRule {
+		t.Fatal("expected showHeaderRule == true at height 12")
+	}
 	if narrowLay.showFooter {
 		t.Fatal("expected showFooter == false at width 19")
 	}
 	if !wideLay.showFooter {
 		t.Fatal("expected showFooter == true at width 20")
 	}
-	if narrowLay.tableY != 1 || wideLay.tableY != 1 {
-		t.Fatalf("tableY: narrow=%d wide=%d, want 1/1", narrowLay.tableY, wideLay.tableY)
+	if narrowLay.tableY != 3 || wideLay.tableY != 3 {
+		t.Fatalf("tableY: narrow=%d wide=%d, want 3/3", narrowLay.tableY, wideLay.tableY)
 	}
-	if narrowLay.tableHeight != wideLay.tableHeight+1 || narrowLay.tableHeight != 11 {
-		t.Fatalf("tableHeight: narrow=%d wide=%d, want 11/10", narrowLay.tableHeight, wideLay.tableHeight)
+	if narrowLay.tableHeight != wideLay.tableHeight+1 || narrowLay.tableHeight != 8 {
+		t.Fatalf("tableHeight: narrow=%d wide=%d, want 8/7", narrowLay.tableHeight, wideLay.tableHeight)
 	}
 
-	// With search + error open at narrow width: tableY and tableHeight still recompute cleanly.
+	// With search + error open at narrow width: search sits directly under header rule; tableY and tableHeight recompute cleanly.
 	narrowSearchLay := computeLayout(18, 10, true, false, true)
-	if narrowSearchLay.showFooter || narrowSearchLay.tableY != 3 || narrowSearchLay.tableHeight != 7 {
-		t.Fatalf("narrow search+error layout = %+v, want showFooter=false tableY=3 tableHeight=7", narrowSearchLay)
+	if !narrowSearchLay.showHeaderRule || !narrowSearchLay.showSearch || narrowSearchLay.showFooter || narrowSearchLay.searchY != 3 || narrowSearchLay.tableY != 5 || narrowSearchLay.tableHeight != 4 {
+		t.Fatalf("narrow search+error layout = %+v, want showHeaderRule/showSearch=true showFooter=false searchY=3 tableY=5 tableHeight=4", narrowSearchLay)
 	}
 
-	// Very short heights (1 and 2) hide footer and keep status bar 1 line.
+	// Very short heights (1 and 2) omit margins, separator rule, and footer.
 	h1 := computeLayout(80, 1, false, false, false)
-	if h1.showFooter || h1.tableHeight != 0 {
-		t.Fatalf("80x1 layout = %+v, want showFooter=false tableHeight=0", h1)
+	if h1.marginY != 0 || h1.showHeaderRule || h1.showFooter || h1.tableHeight != 0 {
+		t.Fatalf("80x1 layout = %+v, want marginY=0 showHeaderRule=false showFooter=false tableHeight=0", h1)
 	}
 	h2 := computeLayout(80, 2, false, false, false)
-	if h2.showFooter || h2.tableY != 1 || h2.tableHeight != 1 {
-		t.Fatalf("80x2 layout = %+v, want showFooter=false tableY=1 tableHeight=1", h2)
+	if h2.marginY != 0 || h2.showHeaderRule || h2.showFooter || h2.tableY != 1 || h2.tableHeight != 1 {
+		t.Fatalf("80x2 layout = %+v, want marginY=0 showHeaderRule=false showFooter=false tableY=1 tableHeight=1", h2)
 	}
 
 	// Verify live model table height gains +1 row when shrinking below minFooterWidth,
@@ -2894,10 +2936,10 @@ func TestModelContextFooterAndNarrowHideRecomputesLayout(t *testing.T) {
 	m := NewModel(Config{Store: st, Mode: ModeStdin})
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 12})
 	m = next.(Model)
-	if m.Table().Height() != 10 {
-		t.Fatalf("80x12 table height = %d, want 10", m.Table().Height())
+	if m.Table().Height() != 7 {
+		t.Fatalf("80x12 table height = %d, want 7", m.Table().Height())
 	}
-	defaultFooter := ingest.StripControl(strings.Split(m.View().Content, "\n")[11])
+	defaultFooter := ingest.StripControl(strings.Split(m.View().Content, "\n")[10])
 	for _, want := range []string{"j/k move", "/ search", "space pause", "? help", "q quit", "•"} {
 		if !strings.Contains(defaultFooter, want) {
 			t.Errorf("default 80-col footer missing %q: %q", want, defaultFooter)
@@ -2907,12 +2949,12 @@ func TestModelContextFooterAndNarrowHideRecomputesLayout(t *testing.T) {
 		t.Errorf("80-col footer should fit whole items without ellipsis: %q", defaultFooter)
 	}
 
-	// Narrow to 18x12 -> footer hidden, table height becomes 11 (1 header + 10 body rows),
+	// Narrow to 18x12 -> footer hidden, table height becomes 8 (1 header + 7 body rows),
 	// and every line has explicit background.
 	next, _ = m.Update(tea.WindowSizeMsg{Width: 18, Height: 12})
 	m = next.(Model)
-	if m.Table().Height() != 11 {
-		t.Fatalf("18x12 table height = %d, want 11 (recomputed without footer)", m.Table().Height())
+	if m.Table().Height() != 8 {
+		t.Fatalf("18x12 table height = %d, want 8 (recomputed without footer)", m.Table().Height())
 	}
 	narrowLines := strings.Split(m.View().Content, "\n")
 	if len(narrowLines) != 12 {
@@ -2921,11 +2963,11 @@ func TestModelContextFooterAndNarrowHideRecomputesLayout(t *testing.T) {
 	for i, line := range narrowLines {
 		assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("18x12[%d]", i), line, 18)
 	}
-	if strings.Contains(ingest.StripControl(narrowLines[11]), "help") {
-		t.Errorf("18x12 bottom line should be table row, not footer: %q", ingest.StripControl(narrowLines[11]))
+	if strings.Contains(ingest.StripControl(narrowLines[10]), "help") {
+		t.Errorf("18x12 row 10 should be table row, not footer: %q", ingest.StripControl(narrowLines[10]))
 	}
-	// Clicking row at Y=11 (relY=10, the 10th body row) selects the bottom row (disabling follow).
-	next, _ = m.Update(tea.MouseClickMsg{X: 2, Y: 11, Button: tea.MouseLeft})
+	// Clicking row at Y=10 (tableY=3 + header + 6 = last body row) selects the bottom row (disabling follow).
+	next, _ = m.Update(tea.MouseClickMsg{X: 2, Y: 10, Button: tea.MouseLeft})
 	m = next.(Model)
 	if m.Table().Follow() || m.Table().SelectedSeq() != 20 {
 		t.Fatalf("click on reclaimed row Y=11: follow=%v seq=%d, want false/20",
@@ -3063,9 +3105,10 @@ func TestModelHelpOverlayOverActiveSearchAndCursorState(t *testing.T) {
 				if !strings.Contains(plain, "Help ╱") || !strings.Contains(plain, "Navigation ─") || !strings.Contains(plain, "Stream & Filters ─") {
 					t.Errorf("%dx%d: help overlay missing expected Crush headings:\n%s", sz[0], sz[1], plain)
 				}
-				// Underlying status bar with active search chip remains visible above the floating card.
-				if !strings.Contains(ingest.StripControl(lines[0]), "/charge failed") {
-					t.Errorf("%dx%d: status bar missing active search chip behind help: %q", sz[0], sz[1], ingest.StripControl(lines[0]))
+				// Underlying header (row 1, below top outer margin) shows match count without query text or filter chip.
+				headerLine := ingest.StripControl(lines[1])
+				if !strings.Contains(headerLine, "matches:10/30") || strings.Contains(headerLine, "charge failed") || strings.Contains(headerLine, "filtered") || strings.Contains(headerLine, "FLT") {
+					t.Errorf("%dx%d: header behind help unexpected: %q", sz[0], sz[1], headerLine)
 				}
 			}
 		}
@@ -3332,5 +3375,146 @@ func TestModelNoColorEnvAndExplicitThemeEmitZeroANSI(t *testing.T) {
 	m2 = next.(Model)
 	if m2.Theme().Name() != "gruvbox-dark" {
 		t.Fatalf("explicit theme overwritten to %q", m2.Theme().Name())
+	}
+}
+
+func TestModelCrushHeaderWordmarkDiagonalsRuleAndNarrowDrop(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 100})
+	appendSequentialEntries(st, 1, 15)
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = next.(Model)
+
+	lines := strings.Split(m.View().Content, "\n")
+	if len(lines) != 24 {
+		t.Fatalf("80x24 rendered %d lines, want 24", len(lines))
+	}
+	for i, l := range lines {
+		assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("header-80x24[%d]", i), l, 80)
+	}
+
+	// Row 0 & Row 23: 1-cell outer bgBase margins.
+	if ingest.StripControl(lines[0]) != strings.Repeat(" ", 80) {
+		t.Errorf("row 0 should be 80-cell blank top margin, got: %q", ingest.StripControl(lines[0]))
+	}
+	if ingest.StripControl(lines[23]) != strings.Repeat(" ", 80) {
+		t.Errorf("row 23 should be 80-cell blank bottom margin, got: %q", ingest.StripControl(lines[23]))
+	}
+
+	// Row 1: 1-cell outer margin + 1-cell inner inset, LIVE pill, bold gradient wordmark, >=3 ╱ diagonals, right-aligned metrics.
+	headerPlain := ingest.StripControl(lines[1])
+	if !strings.HasPrefix(headerPlain, "   LIVE  tracepipe ") || !strings.HasSuffix(headerPlain, "mode:stdin  ") {
+		t.Errorf("unexpected 80-col header layout: %q", headerPlain)
+	}
+	if !strings.Contains(headerPlain, "╱╱╱") {
+		t.Errorf("80-col header missing >=3 diagonal filler glyphs: %q", headerPlain)
+	}
+	// Verify diagonal filler renders with Primary -> Secondary gradient foreground stops on bgBase (no grey bgLeastVisible).
+	if !strings.Contains(lines[1], "38;2;107;80;255") || !strings.Contains(lines[1], "38;2;255;96;255") {
+		t.Errorf("80-col header missing Primary->Secondary gradient foreground stops: %q", lines[1])
+	}
+	if strings.Contains(lines[1], "48;2;45;44;54") {
+		t.Errorf("80-col header should sit on bgBase with no grey bgLeastVisible fill: %q", lines[1])
+	}
+	// Level chip sits AFTER tracepipe and the ╱ diagonal filler.
+	m, _ = pressChar(t, m, '1', true)
+	lvlHeader := ingest.StripControl(m.renderStatusBar())
+	wmIdx := strings.Index(lvlHeader, "tracepipe")
+	diagIdx := strings.Index(lvlHeader, "╱╱╱")
+	lvlIdx := strings.Index(lvlHeader, "lvl:INF,WRN,ERR")
+	if wmIdx < 0 || diagIdx < 0 || lvlIdx < 0 || !(wmIdx < diagIdx && diagIdx < lvlIdx) {
+		t.Errorf("expected level chip after tracepipe and diagonals (wm=%d diag=%d lvl=%d): %q",
+			wmIdx, diagIdx, lvlIdx, lvlHeader)
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+
+	// When paused with new entries, +N new appears BEFORE tracepipe and the ╱ diagonals.
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+	appendSequentialEntries(st, 16, 4)
+	next, _ = m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+	pausedHeader := ingest.StripControl(m.renderStatusBar())
+	pIdx := strings.Index(pausedHeader, "PAUSED")
+	bIdx := strings.Index(pausedHeader, "+4 new")
+	wIdx := strings.Index(pausedHeader, "tracepipe")
+	dIdx := strings.Index(pausedHeader, "╱╱╱")
+	if pIdx < 0 || bIdx < 0 || wIdx < 0 || dIdx < 0 || !(pIdx < bIdx && bIdx < wIdx && wIdx < dIdx) {
+		t.Errorf("expected PAUSED < +4 new < tracepipe < ╱╱╱ (p=%d b=%d w=%d d=%d): %q",
+			pIdx, bIdx, wIdx, dIdx, pausedHeader)
+	}
+	next, _ = m.Update(spaceKeyMsg())
+	m = next.(Model)
+
+	// Confirming a search with Enter keeps the search bar visible in a non-editable
+	// (read-only) state with nil cursor so the user sees what is filtering; Esc clears and hides it.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+	m = next.(Model)
+	m, _ = typeString(t, m, "msg-10", true)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	if m.SearchOpen() || !m.ActiveSearch().Active() {
+		t.Fatalf("after enter confirm: open=%v active=%v, want false/true", m.SearchOpen(), m.ActiveSearch().Active())
+	}
+	lockedLay := m.currentLayout()
+	if !lockedLay.showSearch || lockedLay.searchY != 3 {
+		t.Fatalf("expected locked search bar visible at Y=3, got layout %+v", lockedLay)
+	}
+	lockedView := m.View()
+	if lockedView.Cursor != nil {
+		t.Fatalf("locked search bar must not expose a text cursor, got %+v", lockedView.Cursor)
+	}
+	lockedLines := strings.Split(lockedView.Content, "\n")
+	for i, l := range lockedLines {
+		assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("locked-search[%d]", i), l, 80)
+	}
+	lockedBarPlain := ingest.StripControl(lockedLines[lockedLay.searchY])
+	if !strings.Contains(lockedBarPlain, "/ msg-10") || !strings.Contains(lockedBarPlain, "[TEXT]") {
+		t.Errorf("locked search bar missing query or mode badge: %q", lockedBarPlain)
+	}
+	// Typing while locked does not edit the filter query.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	m = next.(Model)
+	if m.ActiveSearch().Query() != "msg-10" || m.SearchOpen() {
+		t.Fatalf("keystroke mutated locked search bar: query=%q open=%v", m.ActiveSearch().Query(), m.SearchOpen())
+	}
+	// Esc clears the filter and hides the search bar again.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+	if m.ActiveSearch().Active() || m.currentLayout().showSearch {
+		t.Fatalf("esc should clear filter and hide search bar: active=%v showSearch=%v",
+			m.ActiveSearch().Active(), m.currentLayout().showSearch)
+	}
+	// Row 2: 1-cell outer margin + 78-cell ─ separator rule + 1-cell outer margin; Row 3: table column header.
+	rulePlain := ingest.StripControl(lines[2])
+	if rulePlain != " "+strings.Repeat("─", 78)+" " {
+		t.Errorf("row 2 should be 78-cell ─ rule inside 1-cell outer margins, got: %q", rulePlain)
+	}
+	if !strings.Contains(ingest.StripControl(lines[3]), "TIME") || !strings.Contains(ingest.StripControl(lines[3]), "MESSAGE") {
+		t.Errorf("row 3 should be table header below separator rule, got: %q", ingest.StripControl(lines[3]))
+	}
+
+	// Very narrow width (14 cols): wordmark drops before the LIVE state pill.
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 14, Height: 10})
+	m = next.(Model)
+	narrowHeader := ingest.StripControl(m.renderStatusBar())
+	if !strings.Contains(narrowHeader, "LIVE") || strings.Contains(narrowHeader, "tracepipe") {
+		t.Errorf("14-col header should drop wordmark before LIVE pill: %q", narrowHeader)
+	}
+	if strings.Contains(narrowHeader, "╱") {
+		t.Errorf("14-col header should not show diagonal filler when no room: %q", narrowHeader)
+	}
+
+	// Never emit fewer than 3 diagonal glyphs at any width.
+	for w := 1; w <= 120; w++ {
+		next, _ = m.Update(tea.WindowSizeMsg{Width: w, Height: 10})
+		m = next.(Model)
+		plain := ingest.StripControl(m.renderStatusBar())
+		diags := strings.Count(plain, "╱")
+		if diags > 0 && diags < minHeaderDiags {
+			t.Errorf("width=%d: emitted %d diagonal glyphs (< %d): %q", w, diags, minHeaderDiags, plain)
+		}
 	}
 }

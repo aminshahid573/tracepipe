@@ -15,21 +15,23 @@ type ChromeStyles struct {
 	Error  lipgloss.Style
 }
 
-// StatusStyles holds cached styles for the top status bar, state indicators,
-// and filter chips.
+// StatusStyles holds cached styles for the top header bar, state pills,
+// separator rule, and filter chips.
 type StatusStyles struct {
-	Bar       lipgloss.Style
-	BarMetric lipgloss.Style
-	BarMuted  lipgloss.Style
-	Evicted   lipgloss.Style
-	Dropped   lipgloss.Style
+	Bar        lipgloss.Style
+	BarFill    lipgloss.Style
+	BarMetric  lipgloss.Style
+	BarMuted   lipgloss.Style
+	HeaderRule lipgloss.Style
+	Wordmark   string
+	Evicted    lipgloss.Style
+	Dropped    lipgloss.Style
 
 	LivePill    lipgloss.Style
 	PausedPill  lipgloss.Style
 	EOFPill     lipgloss.Style
 	PausedBadge lipgloss.Style
 
-	SearchChip     lipgloss.Style
 	LevelChipPad   lipgloss.Style
 	LevelChipDebug lipgloss.Style
 	LevelChipInfo  lipgloss.Style
@@ -38,13 +40,17 @@ type StatusStyles struct {
 }
 
 // SearchStyles holds cached styles for the incremental search bar and its
-// textinput states.
+// textinput states (both editable and locked/applied read-only display).
 type SearchStyles struct {
-	Bar       lipgloss.Style
-	Muted     lipgloss.Style
-	Error     lipgloss.Style
-	ModeText  lipgloss.Style
-	ModeRegex lipgloss.Style
+	Bar          lipgloss.Style
+	Muted        lipgloss.Style
+	Error        lipgloss.Style
+	ModeText     lipgloss.Style
+	ModeRegex    lipgloss.Style
+	LockedBar    lipgloss.Style
+	LockedPrompt lipgloss.Style
+	LockedMuted  lipgloss.Style
+	LockedMode   lipgloss.Style
 
 	InputNormal textinput.Styles
 	InputRegex  textinput.Styles
@@ -62,6 +68,7 @@ type FooterStyles struct {
 
 // DialogStyles holds cached styles for floating modal dialogs and overlays.
 type DialogStyles struct {
+	Frame         lipgloss.Style
 	Surface       lipgloss.Style
 	Border        lipgloss.Style
 	Title         lipgloss.Style
@@ -154,7 +161,7 @@ func Build(pal Palette) Theme {
 	pausedInk := ContrastInk(pal.Warning, pal.BgBase, pal.FgBase)
 	eofInk := ContrastInk(pal.BgLessVisible, pal.FgSubtle, pal.BgBase)
 
-	return Theme{
+	th := Theme{
 		Palette: pal,
 		Chrome: ChromeStyles{
 			BaseBG: lipgloss.NewStyle().Background(pal.BgBase),
@@ -162,18 +169,19 @@ func Build(pal Palette) Theme {
 			Error:  styleOn(pal.Destructive, pal.BgBase).Bold(true),
 		},
 		Status: StatusStyles{
-			Bar:       styleOn(pal.FgBase, pal.BgLeastVisible).Bold(true),
-			BarMetric: styleOn(pal.FgSubtle, pal.BgLeastVisible),
-			BarMuted:  styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
-			Evicted:   styleOn(pal.Warning, pal.BgLeastVisible).Bold(true),
-			Dropped:   styleOn(pal.Destructive, pal.BgLeastVisible).Bold(true),
+			Bar:        styleOn(pal.FgBase, pal.BgBase).Bold(true),
+			BarFill:    lipgloss.NewStyle().Background(pal.BgBase),
+			BarMetric:  styleOn(pal.FgSubtle, pal.BgBase),
+			BarMuted:   styleOn(pal.FgMoreSubtle, pal.BgBase),
+			HeaderRule: styleOn(pal.Separator, pal.BgBase),
+			Evicted:    styleOn(pal.Warning, pal.BgBase).Bold(true),
+			Dropped:    styleOn(pal.Destructive, pal.BgBase).Bold(true),
 
 			LivePill:    styleOn(liveInk, pal.Success).Bold(true),
 			PausedPill:  styleOn(pausedInk, pal.Warning).Bold(true),
 			EOFPill:     styleOn(eofInk, pal.BgLessVisible).Bold(true),
 			PausedBadge: styleOn(pal.OnPrimary, pal.Primary).Bold(true),
 
-			SearchChip:     styleOn(pal.Accent, pal.BgBase).Bold(true),
 			LevelChipPad:   styleOn(pal.FgMoreSubtle, pal.BgBase),
 			LevelChipDebug: styleOn(pal.FgMoreSubtle, pal.BgBase),
 			LevelChipInfo:  styleOn(pal.Info, pal.BgBase),
@@ -181,11 +189,15 @@ func Build(pal Palette) Theme {
 			LevelChipError: styleOn(pal.Destructive, pal.BgBase).Bold(true),
 		},
 		Search: SearchStyles{
-			Bar:       styleOn(pal.FgBase, pal.BgLeastVisible),
-			Muted:     styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
-			Error:     styleOn(pal.Destructive, pal.BgLeastVisible).Bold(true),
-			ModeText:  styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
-			ModeRegex: styleOn(pal.OnPrimary, pal.Primary).Bold(true),
+			Bar:          styleOn(pal.FgBase, pal.BgLeastVisible),
+			Muted:        styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
+			Error:        styleOn(pal.Destructive, pal.BgLeastVisible).Bold(true),
+			ModeText:     styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
+			ModeRegex:    styleOn(pal.OnPrimary, pal.Primary).Bold(true),
+			LockedBar:    styleOn(pal.FgSubtle, pal.BgBase),
+			LockedPrompt: styleOn(pal.FgMoreSubtle, pal.BgBase),
+			LockedMuted:  styleOn(pal.FgMoreSubtle, pal.BgBase),
+			LockedMode:   styleOn(pal.FgMostSubtle, pal.BgBase),
 
 			InputNormal: makeSearchInput(pal.Primary),
 			InputRegex:  makeSearchInput(pal.Accent),
@@ -199,6 +211,11 @@ func Build(pal Palette) Theme {
 			Ellipsis: styleOn(pal.Separator, pal.BgBase),
 		},
 		Dialog: DialogStyles{
+			Frame: lipgloss.NewStyle().
+				Border(lipgloss.RoundedBorder()).
+				BorderForeground(pal.Primary).
+				BorderBackground(pal.BgBase).
+				Background(pal.BgBase),
 			Surface:       lipgloss.NewStyle().Background(pal.BgBase),
 			Border:        styleOn(pal.Primary, pal.BgBase),
 			Title:         styleOn(pal.Primary, pal.BgBase),
@@ -228,6 +245,8 @@ func Build(pal Palette) Theme {
 			SurfaceBG:     pal.BgBase,
 		},
 	}
+	th.Status.Wordmark = th.RenderBoldGradientText("tracepipe", pal.Primary, pal.Secondary, pal.BgBase)
+	return th
 }
 
 func buildNoColor(pal Palette) Theme {
@@ -260,15 +279,17 @@ func buildNoColor(pal Palette) Theme {
 		},
 		Status: StatusStyles{
 			Bar:            plain,
+			BarFill:        plain,
 			BarMetric:      plain,
 			BarMuted:       plain,
+			HeaderRule:     plain,
+			Wordmark:       "tracepipe",
 			Evicted:        plain,
 			Dropped:        plain,
 			LivePill:       plain,
 			PausedPill:     plain,
 			EOFPill:        plain,
 			PausedBadge:    plain,
-			SearchChip:     plain,
 			LevelChipPad:   plain,
 			LevelChipDebug: plain,
 			LevelChipInfo:  plain,
@@ -276,14 +297,18 @@ func buildNoColor(pal Palette) Theme {
 			LevelChipError: plain,
 		},
 		Search: SearchStyles{
-			Bar:         plain,
-			Muted:       plain,
-			Error:       plain,
-			ModeText:    plain,
-			ModeRegex:   plain,
-			InputNormal: plainInput,
-			InputRegex:  plainInput,
-			InputError:  plainInput,
+			Bar:          plain,
+			Muted:        plain,
+			Error:        plain,
+			ModeText:     plain,
+			ModeRegex:    plain,
+			LockedBar:    plain,
+			LockedPrompt: plain,
+			LockedMuted:  plain,
+			LockedMode:   plain,
+			InputNormal:  plainInput,
+			InputRegex:   plainInput,
+			InputError:   plainInput,
 		},
 		Footer: FooterStyles{
 			Base:     plain,
@@ -293,6 +318,7 @@ func buildNoColor(pal Palette) Theme {
 			Ellipsis: plain,
 		},
 		Dialog: DialogStyles{
+			Frame:           lipgloss.NewStyle().Border(lipgloss.RoundedBorder()),
 			Surface:         plain,
 			Border:          plain,
 			Title:           plain,

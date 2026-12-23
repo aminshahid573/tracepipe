@@ -325,7 +325,7 @@ func TestTableServiceColorDeterministicAndLightDarkSwitch(t *testing.T) {
 	}
 }
 
-func TestTableZebraStripeStableAcrossEviction(t *testing.T) {
+func TestTableZebraStripeFixedByScreenRowAcrossUpdates(t *testing.T) {
 	base := time.Date(2026, 12, 23, 14, 0, 0, 0, time.UTC)
 	entryAt := func(seq uint64) store.StoredEntry {
 		return store.StoredEntry{
@@ -340,50 +340,69 @@ func TestTableZebraStripeStableAcrossEviction(t *testing.T) {
 		}
 	}
 
+	const (
+		wantNormalBG   = "48;2;32;31;38"   // #201F26 bgBase
+		wantZebraBG    = "48;2;45;44;54"   // #2D2C36 bgLeastVisible
+		wantSelectedBG = "48;2;107;80;255" // #6B50FF primary
+	)
+
 	m := New(true)
 	m.SetLocation(time.UTC)
 	m.SetSize(80, 5) // 1 header + 4 body rows
 
-	// Before eviction: live seqs [1, 2, 3, 4], cursor at last row (seq 4).
-	// Seq 2 is at logical index 1; Seq 3 is at logical index 2.
-	beforeRows := []store.StoredEntry{entryAt(1), entryAt(2), entryAt(3), entryAt(4)}
-	m.SetWindow(4, 1, 0, beforeRows, time.Time{}, false)
-	beforeLines := strings.Split(m.View(), "\n")
-	seq2Before := beforeLines[2] // logical index 1, Seq 2
-	seq3Before := beforeLines[3] // logical index 2, Seq 3
-
-	// Confirm Seq 2 (even) and Seq 3 (odd) actually have different zebra styling.
-	if strings.ReplaceAll(seq2Before, "msg-2", "msg-X") == strings.ReplaceAll(seq3Before, "msg-3", "msg-X") {
-		t.Fatal("expected distinct zebra styling between adjacent even/odd Seq rows")
+	// Frame 1: live seqs [1, 2, 3, 4], cursor on last row (i=3, Seq 4).
+	// Screen row i=0 (lines[1], Seq 1) -> normal (BgBase).
+	// Screen row i=1 (lines[2], Seq 2) -> zebra (BgLeastVisible).
+	// Screen row i=2 (lines[3], Seq 3) -> normal (BgBase).
+	// Screen row i=3 (lines[4], Seq 4) -> selected (Primary).
+	m.SetWindow(4, 1, 0, []store.StoredEntry{entryAt(1), entryAt(2), entryAt(3), entryAt(4)}, time.Time{}, false)
+	frame1 := strings.Split(m.View(), "\n")
+	if !strings.Contains(frame1[1], wantNormalBG) || strings.Contains(frame1[1], wantZebraBG) {
+		t.Fatalf("frame1 screen row 0 should use bgBase: %q", frame1[1])
+	}
+	if !strings.Contains(frame1[2], wantZebraBG) || strings.Contains(frame1[2], wantNormalBG) {
+		t.Fatalf("frame1 screen row 1 should use bgLeastVisible: %q", frame1[2])
+	}
+	if !strings.Contains(frame1[3], wantNormalBG) || strings.Contains(frame1[3], wantZebraBG) {
+		t.Fatalf("frame1 screen row 2 should use bgBase: %q", frame1[3])
+	}
+	if !strings.Contains(frame1[4], wantSelectedBG) {
+		t.Fatalf("frame1 screen row 3 (selected) should use Primary: %q", frame1[4])
 	}
 
-	// Evict oldest entry (seq 1) and append seq 5: live seqs [2, 3, 4, 5], cursor at seq 5.
-	// Seq 2 shifts from logical index 1 -> 0; Seq 3 shifts from logical index 2 -> 1.
-	// Neither is selected, and both have identical deltas (10ms) except seq 2 now has no prev row,
-	// so compare seq 3 whose delta (10ms from seq 2) AND content are identical before/after eviction.
-	afterRows := []store.StoredEntry{entryAt(2), entryAt(3), entryAt(4), entryAt(5)}
-	m.SetWindow(4, 2, 0, afterRows, time.Time{}, false)
-	afterLines := strings.Split(m.View(), "\n")
-	seq3After := afterLines[2] // logical index 1, Seq 3
-
-	if seq3After != seq3Before {
-		t.Fatalf("Seq 3 styling/zebra changed after eviction:\nbefore: %q\nafter:  %q", seq3Before, seq3After)
+	// Frame 2: evict Seq 1 and append Seq 5 -> live seqs [2, 3, 4, 5], cursor on i=3 (Seq 5).
+	// Every screen row now displays a different entry parity, yet fixed screen
+	// rows keep their exact same stripe (no strobing while scrolling!).
+	m.SetWindow(4, 2, 0, []store.StoredEntry{entryAt(2), entryAt(3), entryAt(4), entryAt(5)}, time.Time{}, false)
+	frame2 := strings.Split(m.View(), "\n")
+	if !strings.Contains(frame2[1], wantNormalBG) || strings.Contains(frame2[1], wantZebraBG) {
+		t.Fatalf("frame2 screen row 0 changed stripe after scroll/eviction: %q", frame2[1])
+	}
+	if !strings.Contains(frame2[2], wantZebraBG) || strings.Contains(frame2[2], wantNormalBG) {
+		t.Fatalf("frame2 screen row 1 changed stripe after scroll/eviction: %q", frame2[2])
+	}
+	if !strings.Contains(frame2[3], wantNormalBG) || strings.Contains(frame2[3], wantZebraBG) {
+		t.Fatalf("frame2 screen row 2 changed stripe after scroll/eviction: %q", frame2[3])
+	}
+	if !strings.Contains(frame2[4], wantSelectedBG) {
+		t.Fatalf("frame2 screen row 3 (selected) should use Primary: %q", frame2[4])
 	}
 
-	// Also verify an even Seq (seq 4) keeps its non-zebra style when shifted from odd to even index.
-	// Before: seqs [1..5] with height 5 -> window [1, 5) = seqs [2, 3, 4, 5], prev=seq 1; seq 4 is at logical index 3 (odd).
-	m2 := New(true)
-	m2.SetLocation(time.UTC)
-	m2.SetSize(80, 5)
-	m2.SetWindow(5, 1, 1, []store.StoredEntry{entryAt(2), entryAt(3), entryAt(4), entryAt(5)}, entryAt(1).Entry.Time, true)
-	seq4OddIdx := strings.Split(m2.View(), "\n")[3]
-
-	// After 1 eviction + 1 append: seqs [2..6] -> window [1, 5) = seqs [3, 4, 5, 6], prev=seq 2; seq 4 is at logical index 2 (even).
-	m2.SetWindow(5, 2, 1, []store.StoredEntry{entryAt(3), entryAt(4), entryAt(5), entryAt(6)}, entryAt(2).Entry.Time, true)
-	seq4EvenIdx := strings.Split(m2.View(), "\n")[2]
-
-	if seq4EvenIdx != seq4OddIdx {
-		t.Fatalf("Seq 4 styling/zebra changed after eviction:\nbefore: %q\nafter:  %q", seq4OddIdx, seq4EvenIdx)
+	// Frame 3: move selection up onto zebra screen row i=1 (Seq 3) -> selected
+	// overrides zebra on row 1, while row 3 (previously selected) reveals zebra!
+	m.MoveUp(2)
+	frame3 := strings.Split(m.View(), "\n")
+	if !strings.Contains(frame3[1], wantNormalBG) {
+		t.Fatalf("frame3 screen row 0 should keep bgBase: %q", frame3[1])
+	}
+	if !strings.Contains(frame3[2], wantSelectedBG) || strings.Contains(frame3[2], wantZebraBG) {
+		t.Fatalf("frame3 screen row 1 (selected) should override zebra with Primary: %q", frame3[2])
+	}
+	if !strings.Contains(frame3[3], wantNormalBG) {
+		t.Fatalf("frame3 screen row 2 should keep bgBase: %q", frame3[3])
+	}
+	if !strings.Contains(frame3[4], wantZebraBG) {
+		t.Fatalf("frame3 screen row 3 (unselected odd row) should use zebra bgLeastVisible: %q", frame3[4])
 	}
 }
 

@@ -148,11 +148,25 @@ func TestHelpRenderSizesThemesAndExplicitBackgrounds(t *testing.T) {
 				assertAllCellsHaveExplicitBG(t, fmt.Sprintf("dark=%v %dx%d[%d]", isDark, w, h, i), line, boxW)
 			}
 
+			if w == 80 && h == 24 && boxW != DefaultDialogMaxWidth {
+				t.Errorf("80x24 help boxW = %d, want %d", boxW, DefaultDialogMaxWidth)
+			}
 			if w >= 80 && h >= 24 {
 				plain := ingest.StripControl(content)
-				for _, want := range []string{"Help ╱", "Navigation ─", "Stream & Filters ─", "General ─", "╭", "╯", "pause/resume", "errors only", "esc close"} {
+				for _, want := range []string{"Help ╱", "Navigation ─", "Stream & Filters ─", "╭", "╯", "pause/resume", "errors only", "esc close"} {
 					if !strings.Contains(plain, want) {
 						t.Errorf("%dx%d: help content missing %q:\n%s", w, h, want, plain)
+					}
+				}
+				if h >= 28 {
+					if !strings.Contains(plain, "General ─") {
+						t.Errorf("%dx%d: tall help content missing %q:\n%s", w, h, "General ─", plain)
+					}
+				} else {
+					m.GotoBottom()
+					botContent, _, _ := m.Render()
+					if !strings.Contains(ingest.StripControl(botContent), "General ─") {
+						t.Errorf("%dx%d: scrolled-to-bottom help missing %q:\n%s", w, h, "General ─", ingest.StripControl(botContent))
 					}
 				}
 			}

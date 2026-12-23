@@ -63,10 +63,28 @@ func TestDialogFramePickerChromeCursorAndScrollbar(t *testing.T) {
 		if outCur == nil {
 			t.Fatal("expected translated InputCursor, got nil")
 		}
-		wantX := x + 1 + lay.PadX + 2
+		wantX := x + 1 + lay.FramePadX + 2
 		wantY := y + lay.InputRowY
 		if outCur.X != wantX || outCur.Y != wantY {
 			t.Fatalf("cursor = (%d,%d), want (%d,%d)", outCur.X, outCur.Y, wantX, wantY)
+		}
+
+		// Verify RoundedBorder + Padding(1, 1) frame edges: top and bottom
+		// padding rows inside the border, and 1-cell horizontal padding on sides.
+		if lay.FramePadY != 1 || lay.FramePadX != 1 {
+			t.Fatalf("dark=%v expected Padding(1, 1) at 80x14, got (%d, %d)", isDark, lay.FramePadY, lay.FramePadX)
+		}
+		if strings.TrimSpace(ingest.StripControl(lines[1])) != "│" && strings.Trim(ingest.StripControl(lines[1]), "│ ") != "" {
+			t.Errorf("dark=%v expected blank top padding row inside border: %q", isDark, ingest.StripControl(lines[1]))
+		}
+		if strings.Trim(ingest.StripControl(lines[len(lines)-2]), "│ ") != "" {
+			t.Errorf("dark=%v expected blank bottom padding row inside border: %q", isDark, ingest.StripControl(lines[len(lines)-2]))
+		}
+		if !strings.HasPrefix(ingest.StripControl(lines[2]), "│ Commands ") {
+			t.Errorf("dark=%v title row missing left frame padding: %q", isDark, ingest.StripControl(lines[2]))
+		}
+		if !strings.HasPrefix(ingest.StripControl(lines[len(lines)-3]), "│ enter confirm") {
+			t.Errorf("dark=%v hints row missing left frame padding: %q", isDark, ingest.StripControl(lines[len(lines)-3]))
 		}
 
 		plain := ingest.StripControl(content)

@@ -12,7 +12,7 @@ import (
 
 const (
 	// DefaultDialogMaxWidth is the default outer width cap for Crush-style dialogs.
-	DefaultDialogMaxWidth = 72
+	DefaultDialogMaxWidth = 70
 
 	minBorderedDialogW = 10
 	minBorderedDialogH = 5
@@ -31,18 +31,20 @@ type Hint struct {
 }
 
 // DialogSpec describes the content and sizing parameters of a centered modal
-// dialog rendered with TracePipe's Crush-inspired dialog chrome.
+// dialog framed with a rounded Primary border and Padding(1, 1) (shedding
+// padding cleanly on cramped terminals, modeled on Crush's quit dialog frame).
 type DialogSpec struct {
 	// Title is rendered in Primary on the top row, followed by a Primary->Secondary
-	// diagonal rule filling the remaining inner width.
+	// diagonal rule filling the remaining content width.
 	Title string
 
 	// TitleInfo is optional right-aligned status text beside the title rule
 	// (for example, a scroll range "1-14/22"). It is omitted cleanly when the
-	// inner width is too narrow to keep a gap after Title.
+	// content width is too narrow to keep a gap after Title.
 	TitleInfo string
 
-	// InputLine is an optional single-line pre-rendered filter input row.
+	// InputLine is an optional single-line pre-rendered filter input row
+	// (sized to ContentW).
 	InputLine string
 
 	// InputCursor is an optional cursor relative to InputLine (X, Y=0). When
@@ -69,20 +71,22 @@ type DialogSpec struct {
 	MaxHeight int
 }
 
-// DialogLayout holds the computed pixel-exact cell geometry for a dialog.
+// DialogLayout holds the computed cell geometry for a dialog.
 type DialogLayout struct {
 	Bordered      bool
 	BoxW          int
 	BoxH          int
 	InnerW        int
-	PadX          int
+	FramePadX     int
+	FramePadY     int
 	ContentW      int
+	InputW        int
 	BodyW         int
 	BodyH         int
-	ShowTopGap    bool
+	ShowTitleGap  bool
 	ShowInput     bool
 	ShowInputGap  bool
-	ShowBottomGap bool
+	ShowHintsGap  bool
 	ShowHints     bool
 	ShowScrollbar bool
 	X             int
@@ -90,8 +94,8 @@ type DialogLayout struct {
 	InputRowY     int
 }
 
-// ComputeDialogLayout calculates responsive modal dimensions and shedding
-// behavior for a dialog with naturalBodyH body rows inside a termW x termH
+// ComputeDialogLayout calculates responsive modal dimensions and padding
+// shedding for a dialog with naturalBodyH body rows inside a termW x termH
 // terminal.
 func ComputeDialogLayout(
 	termW, termH int,
@@ -131,6 +135,7 @@ func ComputeDialogLayout(
 			BoxH:          termH,
 			InnerW:        termW,
 			ContentW:      termW,
+			InputW:        termW,
 			BodyW:         bodyW,
 			BodyH:         bodyH,
 			ShowInput:     showInput,
@@ -158,15 +163,18 @@ func ComputeDialogLayout(
 	}
 
 	innerW := boxW - 2
-	padX := 0
+	framePadX := 0
 	if innerW >= 14 {
-		padX = 1
+		framePadX = 1
 	}
-	contentW := innerW - 2*padX
+	contentW := innerW - 2*framePadX
 
-	maxBoxH := termH - 2
-	if termH < 8 {
-		maxBoxH = termH
+	maxBoxH := termH
+	if termH >= 10 {
+		// Leave room for the app's 1-cell outer margins + header and footer.
+		maxBoxH = termH - 4
+	} else if termH >= 8 {
+		maxBoxH = termH - 2
 	}
 	if maxH > 0 && maxH < maxBoxH {
 		maxBoxH = maxH
@@ -178,15 +186,10 @@ func ComputeDialogLayout(
 		maxBoxH = termH
 	}
 
-	// Shed optional breathing room gracefully on short terminals so body rows
-	// remain readable:
-	//   full chrome = 2 borders + title + topGap + (input + inputGap) + bottomGap + hints.
-	availInner := maxBoxH - 2 // exclude top/bottom borders
+	availInner := maxBoxH - 2 // exclude top & bottom borders
+
 	showInput := hasInput && availInner >= 3
 	showHints := hasHints && availInner >= 4
-	showTopGap := false
-	showInputGap := false
-	showBottomGap := false
 
 	fixed := 1 // title line
 	if showInput {
@@ -196,22 +199,32 @@ func ComputeDialogLayout(
 		fixed++
 	}
 
-	// Reserve breathing-room blank lines when at least 3 body rows fit (or all
-	// natural body rows fit alongside the gaps).
-	minBodyForGaps := min(naturalBodyH, 3)
-	if minBodyForGaps < 1 {
-		minBodyForGaps = 1
+	minBody := min(naturalBodyH, 3)
+	if minBody < 1 {
+		minBody = 1
 	}
-	if availInner-fixed >= minBodyForGaps+1 {
-		showTopGap = true
+
+	// Prefer Padding(1, 1) on the rounded frame (1 row top & bottom), shedding
+	// vertical frame padding and internal gaps cleanly on short terminals.
+	framePadY := 0
+	if availInner-fixed >= minBody+2 {
+		framePadY = 1
+		fixed += 2
+	}
+
+	showTitleGap := false
+	showInputGap := false
+	showHintsGap := false
+	if availInner-fixed >= minBody+1 {
+		showTitleGap = true
 		fixed++
 	}
-	if showInput && availInner-fixed >= minBodyForGaps+1 {
+	if showInput && availInner-fixed >= minBody+1 {
 		showInputGap = true
 		fixed++
 	}
-	if showHints && availInner-fixed >= minBodyForGaps+1 {
-		showBottomGap = true
+	if showHints && availInner-fixed >= minBody+1 {
+		showHintsGap = true
 		fixed++
 	}
 
@@ -244,7 +257,9 @@ func ComputeDialogLayout(
 
 	x := (termW - boxW) / 2
 	y := (termH - boxH) / 2
-	if termH >= 8 && y < 1 {
+	if termH >= 10 && y < 2 {
+		y = 2
+	} else if termH >= 8 && y < 1 {
 		y = 1
 	}
 	if y+boxH > termH {
@@ -254,8 +269,8 @@ func ComputeDialogLayout(
 		y = 0
 	}
 
-	inputRowY := 1 + 1 // top border + title
-	if showTopGap {
+	inputRowY := 1 + framePadY + 1 // top border + top padding + title
+	if showTitleGap {
 		inputRowY++
 	}
 
@@ -264,14 +279,16 @@ func ComputeDialogLayout(
 		BoxW:          boxW,
 		BoxH:          boxH,
 		InnerW:        innerW,
-		PadX:          padX,
+		FramePadX:     framePadX,
+		FramePadY:     framePadY,
 		ContentW:      contentW,
+		InputW:        contentW,
 		BodyW:         bodyW,
 		BodyH:         bodyH,
-		ShowTopGap:    showTopGap,
+		ShowTitleGap:  showTitleGap,
 		ShowInput:     showInput,
 		ShowInputGap:  showInputGap,
-		ShowBottomGap: showBottomGap,
+		ShowHintsGap:  showHintsGap,
 		ShowHints:     showHints,
 		ShowScrollbar: showScroll,
 		X:             x,
@@ -326,32 +343,25 @@ func RenderDialog(t theme.Theme, lay DialogLayout, spec DialogSpec) (content str
 		return strings.Join(lines, "\n"), lay.X, lay.Y, cursor
 	}
 
-	padStr := ""
-	if lay.PadX > 0 {
-		padStr = ds.Surface.Render(strings.Repeat(" ", lay.PadX))
-	}
-	wrap := func(line string) string {
-		return padStr + line + padStr
-	}
-
-	inner := make([]string, 0, lay.BoxH-2)
-	inner = append(inner, wrap(renderDialogTitleLine(t, spec.Title, spec.TitleInfo, lay.ContentW)))
-	if lay.ShowTopGap {
-		inner = append(inner, wrap(blankContent))
+	rows := make([]string, 0, lay.BoxH-2-2*lay.FramePadY)
+	rows = append(rows, renderDialogTitleLine(t, spec.Title, spec.TitleInfo, lay.ContentW))
+	if lay.ShowTitleGap {
+		rows = append(rows, blankContent)
 	}
 	if lay.ShowInput {
-		inner = append(inner, wrap(fitLineToSurface(spec.InputLine, lay.ContentW, ds.Surface)))
+		rows = append(rows, fitLineToSurface(spec.InputLine, lay.InputW, ds.Surface))
 		if spec.InputCursor != nil {
 			c := *spec.InputCursor
-			c.X += lay.X + 1 + lay.PadX
+			c.X += lay.X + 1 + lay.FramePadX
 			c.Y += lay.Y + lay.InputRowY
-			maxX := lay.X + 1 + lay.PadX + lay.ContentW
-			if c.X >= lay.X+1+lay.PadX && c.X < maxX && c.Y >= lay.Y+1 && c.Y < lay.Y+lay.BoxH-1 {
+			minX := lay.X + 1 + lay.FramePadX
+			maxX := minX + lay.InputW
+			if c.X >= minX && c.X < maxX && c.Y >= lay.Y+1+lay.FramePadY && c.Y < lay.Y+lay.BoxH-1-lay.FramePadY {
 				cursor = &c
 			}
 		}
 		if lay.ShowInputGap {
-			inner = append(inner, wrap(blankContent))
+			rows = append(rows, blankContent)
 		}
 	}
 
@@ -365,28 +375,20 @@ func RenderDialog(t theme.Theme, lay DialogLayout, spec DialogSpec) (content str
 		if lay.ShowScrollbar && i < len(sbCols) {
 			row += sbCols[i]
 		}
-		inner = append(inner, wrap(row))
+		rows = append(rows, row)
 	}
-
-	if lay.ShowBottomGap {
-		inner = append(inner, wrap(blankContent))
+	if lay.ShowHintsGap {
+		rows = append(rows, blankContent)
 	}
 	if lay.ShowHints {
-		inner = append(inner, wrap(RenderHintLine(t, spec.Hints, lay.ContentW)))
+		rows = append(rows, RenderHintLine(t, spec.Hints, lay.ContentW))
 	}
 
-	topBorder := ds.Border.Render("╭" + strings.Repeat("─", lay.InnerW) + "╮")
-	botBorder := ds.Border.Render("╰" + strings.Repeat("─", lay.InnerW) + "╯")
-	side := ds.Border.Render("│")
-
-	out := make([]string, 0, lay.BoxH)
-	out = append(out, topBorder)
-	for _, line := range inner {
-		out = append(out, side+line+side)
-	}
-	out = append(out, botBorder)
-
-	return strings.Join(out, "\n"), lay.X, lay.Y, cursor
+	// Render with Lip Gloss RoundedBorder + Padding(framePadY, framePadX) from
+	// cached theme.Dialog.Frame, matching Crush's quit dialog frame edges.
+	frame := ds.Frame.Padding(lay.FramePadY, lay.FramePadX)
+	rendered := frame.Render(strings.Join(rows, "\n"))
+	return rendered, lay.X, lay.Y, cursor
 }
 
 func renderDialogTitleLine(t theme.Theme, title, titleInfo string, width int) string {
