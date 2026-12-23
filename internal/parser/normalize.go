@@ -288,6 +288,45 @@ func parseNumericLevel(v any) (Level, bool) {
 	}
 }
 
+// RawTimeField returns the first valid timestamp field key and raw literal
+// value from Entry.Fields (matching the alias precedence used during parsing),
+// along with whether the raw value was a Unix numeric timestamp (including
+// stringified Unix numbers).
+//
+// When Entry.HasTime is true and RawTimeField returns ok == false, the
+// entry's timestamp came from a prefix fallback (such as a Kubernetes RFC 3339
+// prefix) rather than a JSON field.
+func (e Entry) RawTimeField() (key, raw string, isNumeric, ok bool) {
+	if len(e.Fields) == 0 {
+		return "", "", false, false
+	}
+	for _, k := range timeKeys {
+		v, exists := LookupField(e.Fields, k)
+		if !exists {
+			continue
+		}
+		switch val := v.(type) {
+		case string:
+			trimmed := strings.TrimSpace(val)
+			if trimmed == "" {
+				continue
+			}
+			if _, valid := parseISOTimeString(trimmed); valid {
+				return k, trimmed, false, true
+			}
+			if _, valid := parseUnixNumber(trimmed); valid {
+				return k, trimmed, true, true
+			}
+		case json.Number:
+			s := strings.TrimSpace(val.String())
+			if _, valid := parseUnixNumber(s); valid {
+				return k, s, true, true
+			}
+		}
+	}
+	return "", "", false, false
+}
+
 func extractTime(fields map[string]any, keys []string) (time.Time, bool) {
 	for _, k := range keys {
 		v, ok := LookupField(fields, k)
@@ -333,8 +372,7 @@ func parseRFC3339String(s string) (time.Time, bool) {
 	return ts, true
 }
 
-func parseTimeString(s string) (time.Time, bool) {
-	trimmed := strings.TrimSpace(s)
+func parseISOTimeString(trimmed string) (time.Time, bool) {
 	if trimmed == "" {
 		return time.Time{}, false
 	}
@@ -349,6 +387,17 @@ func parseTimeString(s string) (time.Time, bool) {
 		if ts, err := time.Parse(layout, candidate); err == nil {
 			return ts, true
 		}
+	}
+	return time.Time{}, false
+}
+
+func parseTimeString(s string) (time.Time, bool) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return time.Time{}, false
+	}
+	if ts, ok := parseISOTimeString(trimmed); ok {
+		return ts, true
 	}
 
 	// Fallback for stringified Unix seconds or milliseconds.

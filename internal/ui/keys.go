@@ -8,29 +8,34 @@ import (
 
 // KeyMap holds root-level key bindings for the TracePipe TUI.
 type KeyMap struct {
-	Up           key.Binding
-	Down         key.Binding
-	HalfPageUp   key.Binding
-	HalfPageDown key.Binding
-	PageUp       key.Binding
-	PageDown     key.Binding
-	GotoTop      key.Binding
-	GotoBottom   key.Binding
-	MouseScroll  key.Binding
-	MouseSelect  key.Binding
-	Pause        key.Binding
-	Search       key.Binding
-	ToggleRegex  key.Binding
-	ToggleDebug  key.Binding
-	ToggleInfo   key.Binding
-	ToggleWarn   key.Binding
-	ToggleError  key.Binding
-	ErrorsOnly   key.Binding
-	Confirm      key.Binding
-	Back         key.Binding
-	Help         key.Binding
-	ForceQuit    key.Binding
-	Quit         key.Binding
+	Up              key.Binding
+	Down            key.Binding
+	HalfPageUp      key.Binding
+	HalfPageDown    key.Binding
+	PageUp          key.Binding
+	PageDown        key.Binding
+	GotoTop         key.Binding
+	GotoBottom      key.Binding
+	MouseScroll     key.Binding
+	MouseSelect     key.Binding
+	Pause           key.Binding
+	Search          key.Binding
+	ToggleRegex     key.Binding
+	ToggleDebug     key.Binding
+	ToggleInfo      key.Binding
+	ToggleWarn      key.Binding
+	ToggleError     key.Binding
+	ErrorsOnly      key.Binding
+	Confirm         key.Binding
+	ToggleRaw       key.Binding
+	ScrollLeft      key.Binding
+	ScrollRight     key.Binding
+	ScrollLineStart key.Binding
+	ScrollLineEnd   key.Binding
+	Back            key.Binding
+	Help            key.Binding
+	ForceQuit       key.Binding
+	Quit            key.Binding
 }
 
 // DefaultKeyMap returns the default root key bindings.
@@ -110,7 +115,27 @@ func DefaultKeyMap() KeyMap {
 		),
 		Confirm: key.NewBinding(
 			key.WithKeys("enter"),
-			key.WithHelp("enter", "apply search"),
+			key.WithHelp("enter", "inspect / apply"),
+		),
+		ToggleRaw: key.NewBinding(
+			key.WithKeys("r", "tab"),
+			key.WithHelp("r/tab", "raw / JSON"),
+		),
+		ScrollLeft: key.NewBinding(
+			key.WithKeys("h", "left"),
+			key.WithHelp("h/←", "scroll left"),
+		),
+		ScrollRight: key.NewBinding(
+			key.WithKeys("l", "right"),
+			key.WithHelp("l/→", "scroll right"),
+		),
+		ScrollLineStart: key.NewBinding(
+			key.WithKeys("0"),
+			key.WithHelp("0", "line start"),
+		),
+		ScrollLineEnd: key.NewBinding(
+			key.WithKeys("$"),
+			key.WithHelp("$", "line end"),
 		),
 		Back: key.NewBinding(
 			key.WithKeys("esc"),
@@ -181,6 +206,16 @@ func (k KeyMap) HelpSections() []overlays.HelpSection {
 				k.ToggleError,
 				k.ErrorsOnly,
 				k.Back,
+			),
+		},
+		{
+			Title: "Inspector",
+			Items: collect(
+				k.ToggleRaw,
+				k.ScrollLeft,
+				k.ScrollRight,
+				k.ScrollLineStart,
+				k.ScrollLineEnd,
 			),
 		},
 		{

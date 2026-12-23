@@ -3518,3 +3518,381 @@ func TestModelCrushHeaderWordmarkDiagonalsRuleAndNarrowDrop(t *testing.T) {
 		}
 	}
 }
+
+func TestModelInspectorOpenCloseAndEscLayering(t *testing.T) {
+	// Empty table: pressing enter is a safe no-op.
+	emptyStore := store.New(store.Config{MaxEntries: 10})
+	emptyM := NewModel(Config{Store: emptyStore, Mode: ModeStdin})
+	next, _ := emptyM.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	emptyM = next.(Model)
+	next, _ = emptyM.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	emptyM = next.(Model)
+	if emptyM.InspectorOpen() {
+		t.Fatal("enter on empty table should not open inspector")
+	}
+
+	// Populated table with mixed levels and JSON entries.
+	st := store.New(store.Config{MaxEntries: 100})
+	for i := 1; i <= 25; i++ {
+		lvl := "INFO"
+		if i%2 == 0 {
+			lvl = "ERROR"
+		}
+		raw := fmt.Sprintf(
+			`{"time":"2026-12-23T15:45:%02d.125+05:45","level":%q,"service":"orders","msg":"order-%02d","trace_id":"tr-%02d","amount":%d}`,
+			i, lvl, i, i, i*10,
+		)
+		st.Append(parser.ParseLine(ingest.Line{Text: raw, Raw: raw, LineNum: int64(i)}))
+	}
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = next.(Model)
+
+	// Scroll to row 5 before filtering so we can verify full pre-filter scroll restore on final esc.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m = next.(Model)
+	for range 4 {
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+		m = next.(Model)
+	}
+	preFilterSeq := m.Table().SelectedSeq()
+	preFilterCursor := m.Table().Cursor()
+	preFilterOffset := m.Table().Offset()
+
+	// Apply errors-only filter and move to a specific filtered row.
+	m, _ = pressChar(t, m, 'e', true)
+	if !m.ErrorsOnly() {
+		t.Fatal("expected errors-only filter active")
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m = next.(Model)
+	filteredSeq := m.Table().SelectedSeq()
+	filteredCursor := m.Table().Cursor()
+	filteredOffset := m.Table().Offset()
+
+	// Layer 1: enter opens JSON inspector on the selected row.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	if !m.InspectorOpen() || m.HelpOpen() {
+		t.Fatalf("after enter: inspector=%v help=%v, want true/false", m.InspectorOpen(), m.HelpOpen())
+	}
+	if m.Inspector().Entry().Seq != filteredSeq {
+		t.Fatalf("inspector entry seq = %d, want %d", m.Inspector().Entry().Seq, filteredSeq)
+	}
+	inspView := m.View()
+	if inspView.Cursor != nil {
+		t.Fatalf("inspector view should not expose text cursor, got %+v", inspView.Cursor)
+	}
+	inspLines := strings.Split(inspView.Content, "\n")
+	if len(inspLines) != 24 {
+		t.Fatalf("inspector view height = %d, want 24", len(inspLines))
+	}
+	for i, line := range inspLines {
+		assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("inspector[%d]", i), line, 80)
+	}
+	inspPlain := ingest.StripControl(inspView.Content)
+	for _, want := range []string{"Inspector", "[JSON]", "+05:45", fmt.Sprintf("order-%02d", filteredSeq)} {
+		if !strings.Contains(inspPlain, want) {
+			t.Errorf("inspector view missing %q:\n%s", want, inspPlain)
+		}
+	}
+
+	// Layer 2: '?' opens Help on top of Inspector.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+	m = next.(Model)
+	if !m.HelpOpen() || !m.InspectorOpen() {
+		t.Fatalf("after '?' over inspector: help=%v inspector=%v, want true/true", m.HelpOpen(), m.InspectorOpen())
+	}
+	layeredPlain := ingest.StripControl(m.View().Content)
+	if !strings.Contains(layeredPlain, "Help ╱") {
+		t.Errorf("layered view missing Help overlay:\n%s", layeredPlain)
+	}
+
+	// Unwind Esc #1: help -> inspector (only help closes).
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+	if m.HelpOpen() || !m.InspectorOpen() || !m.ErrorsOnly() {
+		t.Fatalf("esc #1 (help->inspector): help=%v inspector=%v errorsOnly=%v, want false/true/true",
+			m.HelpOpen(), m.InspectorOpen(), m.ErrorsOnly())
+	}
+
+	// Unwind Esc #2: inspector -> table (only inspector closes; filter & scroll stay intact).
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+	if m.InspectorOpen() || !m.ErrorsOnly() {
+		t.Fatalf("esc #2 (inspector->table): inspector=%v errorsOnly=%v, want false/true",
+			m.InspectorOpen(), m.ErrorsOnly())
+	}
+	if m.Table().SelectedSeq() != filteredSeq || m.Table().Cursor() != filteredCursor || m.Table().Offset() != filteredOffset {
+		t.Fatalf("table state mutated across inspector open/close: got seq=%d cur=%d off=%d, want %d/%d/%d",
+			m.Table().SelectedSeq(), m.Table().Cursor(), m.Table().Offset(),
+			filteredSeq, filteredCursor, filteredOffset)
+	}
+
+	// Unwind Esc #3: table filter -> unfiltered table with pre-filter scroll restored.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = next.(Model)
+	if m.ErrorsOnly() {
+		t.Fatal("esc #3 should clear active level filter")
+	}
+	if m.Table().SelectedSeq() != preFilterSeq || m.Table().Cursor() != preFilterCursor || m.Table().Offset() != preFilterOffset {
+		t.Fatalf("esc #3 scroll restore: got seq=%d cur=%d off=%d, want %d/%d/%d",
+			m.Table().SelectedSeq(), m.Table().Cursor(), m.Table().Offset(),
+			preFilterSeq, preFilterCursor, preFilterOffset)
+	}
+}
+
+func TestModelInspectorBlocksTableClicksAndRoutesKeysAndWheel(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 50})
+	// Build a tall JSON object with a long raw line so both vertical and horizontal scroll move.
+	var sb strings.Builder
+	sb.WriteString(`{"time":"2026-12-23T10:00:00Z","level":"INFO","service":"api","msg":"` + strings.Repeat("long-segment-", 12) + `"`)
+	for i := 0; i < 30; i++ {
+		fmt.Fprintf(&sb, `,"f%02d":"val-%02d"`, i, i)
+	}
+	sb.WriteByte('}')
+	longJSON := sb.String()
+
+	for i := 1; i <= 15; i++ {
+		st.Append(parser.ParseLine(ingest.Line{Text: longJSON, Raw: longJSON, LineNum: int64(i)}))
+	}
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 18})
+	m = next.(Model)
+
+	// Select row 3 (non-follow).
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m = next.(Model)
+	wantSeq := m.Table().SelectedSeq()
+	wantCursor := m.Table().Cursor()
+	wantOffset := m.Table().Offset()
+	wantFollow := m.Table().Follow()
+
+	// Open inspector.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	if !m.InspectorOpen() {
+		t.Fatal("expected inspector open")
+	}
+
+	// Table clicks must be blocked while inspector is open.
+	lay := m.currentLayout()
+	next, _ = m.Update(tea.MouseClickMsg{X: lay.marginX + 2, Y: lay.tableY + 1, Button: tea.MouseLeft})
+	m = next.(Model)
+	next, _ = m.Update(tea.MouseClickMsg{X: lay.marginX + 2, Y: lay.tableY + 5, Button: tea.MouseLeft})
+	m = next.(Model)
+
+	// Non-inspector keys (space, /, 1-4, e, paste) must be swallowed without mutating app state.
+	for _, msg := range []tea.Msg{
+		spaceKeyMsg(),
+		tea.KeyPressMsg{Code: '/', Text: "/"},
+		tea.KeyPressMsg{Code: '1', Text: "1"},
+		tea.KeyPressMsg{Code: '2', Text: "2"},
+		tea.KeyPressMsg{Code: '3', Text: "3"},
+		tea.KeyPressMsg{Code: '4', Text: "4"},
+		tea.KeyPressMsg{Code: 'e', Text: "e"},
+		tea.PasteMsg{Content: "ignored"},
+	} {
+		next, _ = m.Update(msg)
+		m = next.(Model)
+	}
+	if m.Paused() || m.SearchOpen() || m.ActiveLevels().Active() || m.ActiveSearch().Active() {
+		t.Fatalf("swallowed keys mutated root state: paused=%v searchOpen=%v levels=%v search=%v",
+			m.Paused(), m.SearchOpen(), m.ActiveLevels().Active(), m.ActiveSearch().Active())
+	}
+
+	// Vertical keys and mouse wheel scroll the inspector, NOT the table.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'j', Text: "j"})
+	m = next.(Model)
+	if m.Inspector().Offset() != 1 {
+		t.Fatalf("after j in inspector: offset=%d, want 1", m.Inspector().Offset())
+	}
+	next, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	m = next.(Model)
+	if m.Inspector().Offset() != 4 {
+		t.Fatalf("after wheel down in inspector: offset=%d, want 4", m.Inspector().Offset())
+	}
+	next, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	m = next.(Model)
+	if m.Inspector().Offset() != 1 {
+		t.Fatalf("after wheel up in inspector: offset=%d, want 1", m.Inspector().Offset())
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'G', Text: "G"})
+	m = next.(Model)
+	if m.Inspector().Offset() <= 1 {
+		t.Fatalf("after G in inspector: offset=%d, want > 1", m.Inspector().Offset())
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m = next.(Model)
+	if m.Inspector().Offset() != 0 {
+		t.Fatalf("after g in inspector: offset=%d, want 0", m.Inspector().Offset())
+	}
+
+	// Toggle raw mode via 'r' and scroll horizontally via keys & wheel.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	m = next.(Model)
+	if m.Inspector().Mode().String() != "RAW" {
+		t.Fatalf("after r: mode=%s, want RAW", m.Inspector().Mode())
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'l', Text: "l"})
+	m = next.(Model)
+	if m.Inspector().HorizOffset() <= 0 {
+		t.Fatalf("after l in raw mode: hOffset=%d, want > 0", m.Inspector().HorizOffset())
+	}
+	next, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelRight})
+	m = next.(Model)
+	afterWheelR := m.Inspector().HorizOffset()
+	next, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelLeft})
+	m = next.(Model)
+	if m.Inspector().HorizOffset() >= afterWheelR {
+		t.Fatalf("wheel left did not scroll left: before=%d after=%d", afterWheelR, m.Inspector().HorizOffset())
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: '$', Text: "$"})
+	m = next.(Model)
+	if m.Inspector().HorizOffset() == 0 {
+		t.Fatal("expected $ to scroll to right edge of long raw line")
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: '0', Text: "0"})
+	m = next.(Model)
+	if m.Inspector().HorizOffset() != 0 {
+		t.Fatalf("after 0: hOffset=%d, want 0", m.Inspector().HorizOffset())
+	}
+	// Tab toggles back to JSON mode.
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m = next.(Model)
+	if m.Inspector().Mode().String() != "JSON" {
+		t.Fatalf("after tab: mode=%s, want JSON", m.Inspector().Mode())
+	}
+
+	// Verify table selection & scroll were completely untouched throughout.
+	if m.Table().SelectedSeq() != wantSeq || m.Table().Cursor() != wantCursor ||
+		m.Table().Offset() != wantOffset || m.Table().Follow() != wantFollow {
+		t.Fatalf("table mutated while inspector was open: got seq=%d cur=%d off=%d follow=%v, want %d/%d/%d/%v",
+			m.Table().SelectedSeq(), m.Table().Cursor(), m.Table().Offset(), m.Table().Follow(),
+			wantSeq, wantCursor, wantOffset, wantFollow)
+	}
+
+	// q still quits cleanly from inspector.
+	next, cmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	m = next.(Model)
+	if !m.Quitting() || cmd == nil {
+		t.Fatalf("q inside inspector did not quit cleanly: quitting=%v cmd=%v", m.Quitting(), cmd != nil)
+	}
+}
+
+func TestModelInspectorSnapshotSurvivesRingEviction(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 5})
+	for i := 1; i <= 5; i++ {
+		raw := fmt.Sprintf(`{"time":"2026-12-23T10:00:%02dZ","level":"INFO","service":"auth","msg":"entry-%02d","seq_tag":"keep-me-%02d"}`, i, i, i)
+		st.Append(parser.ParseLine(ingest.Line{Text: raw, Raw: raw, LineNum: int64(i)}))
+	}
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = next.(Model)
+
+	// Select seq 1 and open inspector.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m = next.(Model)
+	if m.Table().SelectedSeq() != 1 {
+		t.Fatalf("selected seq = %d, want 1", m.Table().SelectedSeq())
+	}
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	if !m.InspectorOpen() || m.Inspector().Entry().Seq != 1 {
+		t.Fatalf("inspector not opened on seq 1: open=%v seq=%d", m.InspectorOpen(), m.Inspector().Entry().Seq)
+	}
+
+	// Flood ring buffer so seq 1 is completely evicted.
+	for i := 6; i <= 30; i++ {
+		raw := fmt.Sprintf(`{"time":"2026-12-23T10:00:%02dZ","level":"INFO","service":"auth","msg":"entry-%02d"}`, i, i)
+		st.Append(parser.ParseLine(ingest.Line{Text: raw, Raw: raw, LineNum: int64(i)}))
+	}
+	if _, live := st.Get(1); live {
+		t.Fatal("expected seq 1 to be evicted from ring buffer")
+	}
+
+	// Pump store update + batch tick so root model syncs live table while inspector remains open.
+	next, _ = m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+	next, _ = m.Update(BatchTickMsg{Gen: m.batchGen})
+	m = next.(Model)
+
+	if !m.InspectorOpen() {
+		t.Fatal("inspector closed unexpectedly on ring eviction")
+	}
+	// Formatted view still renders seq 1's snapshot cleanly.
+	plain := ingest.StripControl(m.View().Content)
+	if !strings.Contains(plain, "keep-me-01") || !strings.Contains(plain, "entry-01") {
+		t.Errorf("inspector lost evicted entry snapshot in formatted view:\n%s", plain)
+	}
+
+	// Resize + toggle to RAW mode after eviction still renders seq 1's raw line cleanly.
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 100, Height: 28})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
+	m = next.(Model)
+	rawPlain := ingest.StripControl(m.View().Content)
+	if !strings.Contains(rawPlain, "entry-01") || !strings.Contains(rawPlain, "[RAW]") {
+		t.Errorf("inspector lost evicted entry snapshot in raw view after resize:\n%s", rawPlain)
+	}
+	// Horizontal scroll to line end reveals the tail of seq 1's raw line.
+	next, _ = m.Update(tea.KeyPressMsg{Code: '$', Text: "$"})
+	m = next.(Model)
+	rawEndPlain := ingest.StripControl(m.View().Content)
+	if !strings.Contains(rawEndPlain, "keep-me-01") {
+		t.Errorf("inspector lost evicted entry raw tail after horizontal scroll:\n%s", rawEndPlain)
+	}
+}
+
+func TestModelInspectorThemesNoColorAndZeroSizeFallback(t *testing.T) {
+	st := store.New(store.Config{MaxEntries: 10})
+	raw := `{"time":"2026-12-23T10:00:00Z","level":"WARN","service":"edge","msg":"slow upstream"}`
+	st.Append(parser.ParseLine(ingest.Line{Text: raw, Raw: raw, LineNum: 1}))
+
+	// Zero-size fallback before WindowSizeMsg.
+	m := NewModel(Config{Store: st, Mode: ModeStdin})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = next.(Model)
+	next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = next.(Model)
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 0, Height: 0})
+	m = next.(Model)
+	zeroView := m.View().Content
+	if !strings.Contains(zeroView, "Inspector [JSON]") || !strings.Contains(zeroView, "slow upstream") {
+		t.Fatalf("unexpected zero-size inspector fallback:\n%s", zeroView)
+	}
+
+	// Dark & light BackgroundColorMsg propagation.
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = next.(Model)
+	next, _ = m.Update(tea.BackgroundColorMsg{Color: lipgloss.Color("#FAF4ED")})
+	m = next.(Model)
+	if m.IsDark() {
+		t.Fatal("expected light mode after light BackgroundColorMsg")
+	}
+	lightLines := strings.Split(m.View().Content, "\n")
+	for i, line := range lightLines {
+		assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("light-inspector[%d]", i), line, 80)
+	}
+
+	// NO_COLOR emits zero ANSI escape sequences.
+	nc := theme.NoColor()
+	ncM := NewModel(Config{Store: st, Mode: ModeStdin, Theme: &nc})
+	next, _ = ncM.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	ncM = next.(Model)
+	next, _ = ncM.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	ncM = next.(Model)
+	ncView := ncM.View().Content
+	if strings.Contains(ncView, "\x1b") {
+		t.Fatalf("NO_COLOR inspector view emitted ANSI: %q", ncView)
+	}
+}

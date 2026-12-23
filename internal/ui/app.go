@@ -17,6 +17,7 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/theme"
+	"github.com/aminshahid573/tracepipe/internal/ui/components/inspector"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/table"
 	"github.com/aminshahid573/tracepipe/internal/ui/overlays"
 )
@@ -178,6 +179,8 @@ type Model struct {
 	hasPreErrorsLevels bool
 	preFilterScroll    *scrollSnapshot
 	editCancel         *searchEditSnapshot
+	inspectorOpen      bool
+	inspector          inspector.Model
 	helpOpen           bool
 	help               overlays.Help
 	quitting           bool
@@ -239,6 +242,7 @@ func NewModel(cfg Config) Model {
 		table:         table.NewWithTheme(th),
 		batchInterval: batchInterval,
 		searchInput:   ti,
+		inspector:     inspector.NewWithTheme(th),
 		help:          overlays.NewHelpWithTheme(th, keys.HelpSections()),
 	}
 	m.applySearchInputStyles()
@@ -269,6 +273,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.helpOpen {
 			return m.updateHelpKey(msg)
 		}
+		if m.inspectorOpen {
+			return m.updateInspectorKey(msg)
+		}
 		if m.searchOpen {
 			return m.updateSearchKey(msg)
 		}
@@ -284,6 +291,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.helpOpen = true
 			m.help.SetSize(m.width, m.height)
 			m.help.ResetScroll()
+			return m, nil
+		}
+		if key.Matches(msg, m.keys.Confirm) {
+			if entry, ok := m.table.SelectedEntry(); ok {
+				m.inspectorOpen = true
+				m.inspector.SetSize(m.width, m.height)
+				m.inspector.SetEntry(entry)
+			}
 			return m, nil
 		}
 		if key.Matches(msg, m.keys.Search) {
@@ -308,7 +323,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.PasteMsg:
-		if m.quitting || m.helpOpen || !m.searchOpen {
+		if m.quitting || m.helpOpen || m.inspectorOpen || !m.searchOpen {
 			return m, nil
 		}
 		return m.updateSearchInput(msg)
@@ -326,6 +341,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.inspectorOpen {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				m.inspector.ScrollUp(inspector.DefaultWheelLines)
+			case tea.MouseWheelDown:
+				m.inspector.ScrollDown(inspector.DefaultWheelLines)
+			case tea.MouseWheelLeft:
+				m.inspector.ScrollLeft(inspector.DefaultHorizStep)
+			case tea.MouseWheelRight:
+				m.inspector.ScrollRight(inspector.DefaultHorizStep)
+			}
+			return m, nil
+		}
 		switch msg.Button {
 		case tea.MouseWheelUp:
 			if m.table.ScrollUp(table.DefaultWheelLines) {
@@ -338,7 +366,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseClickMsg:
-		if m.quitting || m.helpOpen || msg.Button != tea.MouseLeft {
+		if m.quitting || m.helpOpen || m.inspectorOpen || msg.Button != tea.MouseLeft {
 			return m, nil
 		}
 		lay := m.currentLayout()
@@ -356,6 +384,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.width = msg.Width
 		m.height = msg.Height
+		m.inspector.SetSize(m.width, m.height)
 		m.help.SetSize(m.width, m.height)
 		m.resizeTable()
 		m.syncFromStore()
@@ -450,6 +479,10 @@ func (m Model) View() tea.View {
 	if m.width <= 0 || m.height <= 0 {
 		if m.helpOpen {
 			v.SetContent(m.help.PlainText())
+			return v
+		}
+		if m.inspectorOpen {
+			v.SetContent(m.inspector.PlainText())
 			return v
 		}
 		var b strings.Builder
@@ -547,7 +580,7 @@ func (m Model) View() tea.View {
 		bar, cursor := m.renderSearchBar(lay.contentW, lay.marginX, lay.searchY)
 		sections = append(sections, frameRow(bar))
 		lineCount++
-		if m.searchOpen && cursor != nil && !m.helpOpen {
+		if m.searchOpen && cursor != nil && !m.helpOpen && !m.inspectorOpen {
 			v.Cursor = cursor
 		}
 	}
@@ -573,13 +606,23 @@ func (m Model) View() tea.View {
 	}
 
 	baseContent := strings.Join(sections, "\n")
-	if m.helpOpen {
+	if m.inspectorOpen || m.helpOpen {
 		v.Cursor = nil
-		if helpBox, hx, hy := m.help.Render(); helpBox != "" {
-			comp := lipgloss.NewCompositor(
-				lipgloss.NewLayer(baseContent).X(0).Y(0).Z(0),
-				lipgloss.NewLayer(helpBox).X(hx).Y(hy).Z(1),
-			)
+		layers := []*lipgloss.Layer{
+			lipgloss.NewLayer(baseContent).X(0).Y(0).Z(0),
+		}
+		if m.inspectorOpen {
+			if box, ix, iy := m.inspector.Render(); box != "" {
+				layers = append(layers, lipgloss.NewLayer(box).X(ix).Y(iy).Z(1))
+			}
+		}
+		if m.helpOpen {
+			if helpBox, hx, hy := m.help.Render(); helpBox != "" {
+				layers = append(layers, lipgloss.NewLayer(helpBox).X(hx).Y(hy).Z(2))
+			}
+		}
+		if len(layers) > 1 {
+			comp := lipgloss.NewCompositor(layers...)
 			v.SetContent(comp.Render())
 			return v
 		}
@@ -637,6 +680,27 @@ func (m Model) footerHints() []footerHint {
 			{key: "q", desc: "quit"},
 		}
 	}
+	if m.inspectorOpen {
+		if m.inspector.Mode() == inspector.ModeRaw {
+			return []footerHint{
+				{key: "h/l", desc: "horiz"},
+				{key: "0/$", desc: "start/end"},
+				{key: "j/k", desc: "scroll"},
+				{key: "r", desc: "json"},
+				{key: "esc", desc: "close"},
+				{key: "?", desc: "help"},
+				{key: "q", desc: "quit"},
+			}
+		}
+		return []footerHint{
+			{key: "j/k", desc: "scroll"},
+			{key: "g/G", desc: "top/bottom"},
+			{key: "r", desc: "raw"},
+			{key: "esc", desc: "close"},
+			{key: "?", desc: "help"},
+			{key: "q", desc: "quit"},
+		}
+	}
 	if m.searchOpen {
 		return []footerHint{
 			{key: m.keys.Confirm.Help().Key, desc: "apply"},
@@ -666,6 +730,7 @@ func (m Model) footerHints() []footerHint {
 			{key: "j/k", desc: "move"},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
+			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
 		}
 	}
 
@@ -677,6 +742,7 @@ func (m Model) footerHints() []footerHint {
 			{key: "1-4/e", desc: "levels"},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
+			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
 		}
 	}
 
@@ -687,6 +753,7 @@ func (m Model) footerHints() []footerHint {
 		{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 		{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 		{key: "q", desc: "quit"},
+		{key: m.keys.Confirm.Help().Key, desc: "inspect"},
 		{key: "g/G", desc: "top/bottom"},
 		{key: "ctrl+u/d", desc: "½ page"},
 	}
@@ -1110,6 +1177,7 @@ func (m Model) renderHeader(width int) string {
 func (m *Model) setTheme(t theme.Theme) {
 	m.theme = t
 	m.table.SetTheme(t)
+	m.inspector.SetTheme(t)
 	m.help.SetTheme(t)
 	m.applySearchInputStyles()
 }
@@ -2008,6 +2076,56 @@ func (m Model) Width() int { return m.width }
 // Height returns the last reported terminal height.
 func (m Model) Height() int { return m.height }
 
+func (m Model) updateInspectorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case key.Matches(msg, m.keys.Quit):
+		m.quitting = true
+		m.batchPending = false
+		m.batchGen++
+		m.filter.pending = false
+		m.filter.gen++
+		return m, tea.Quit
+
+	case key.Matches(msg, m.keys.Back):
+		m.inspectorOpen = false
+		return m, nil
+
+	case key.Matches(msg, m.keys.Help):
+		m.helpOpen = true
+		m.help.SetSize(m.width, m.height)
+		m.help.ResetScroll()
+		return m, nil
+
+	case key.Matches(msg, m.keys.ToggleRaw):
+		m.inspector.ToggleMode()
+	case key.Matches(msg, m.keys.Down):
+		m.inspector.ScrollDown(1)
+	case key.Matches(msg, m.keys.Up):
+		m.inspector.ScrollUp(1)
+	case key.Matches(msg, m.keys.HalfPageDown):
+		m.inspector.HalfPageDown()
+	case key.Matches(msg, m.keys.HalfPageUp):
+		m.inspector.HalfPageUp()
+	case key.Matches(msg, m.keys.PageDown):
+		m.inspector.PageDown()
+	case key.Matches(msg, m.keys.PageUp):
+		m.inspector.PageUp()
+	case key.Matches(msg, m.keys.GotoTop):
+		m.inspector.GotoTop()
+	case key.Matches(msg, m.keys.GotoBottom):
+		m.inspector.GotoBottom()
+	case key.Matches(msg, m.keys.ScrollLeft):
+		m.inspector.ScrollLeft(inspector.DefaultHorizStep)
+	case key.Matches(msg, m.keys.ScrollRight):
+		m.inspector.ScrollRight(inspector.DefaultHorizStep)
+	case key.Matches(msg, m.keys.ScrollLineStart):
+		m.inspector.ScrollLineStart()
+	case key.Matches(msg, m.keys.ScrollLineEnd):
+		m.inspector.ScrollLineEnd()
+	}
+	return m, nil
+}
+
 func (m Model) updateHelpKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
 	case key.Matches(msg, m.keys.Quit):
@@ -2050,6 +2168,12 @@ func (m Model) HelpOpen() bool { return m.helpOpen }
 
 // HelpOffset returns the current vertical scroll offset of the help overlay.
 func (m Model) HelpOffset() int { return m.help.Offset() }
+
+// InspectorOpen reports whether the floating JSON inspector is currently visible.
+func (m Model) InspectorOpen() bool { return m.inspectorOpen }
+
+// Inspector returns a value copy of the inspector component model.
+func (m Model) Inspector() inspector.Model { return m.inspector }
 
 func filterStoreCmd(
 	ctx context.Context,
