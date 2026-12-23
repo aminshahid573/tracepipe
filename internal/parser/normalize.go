@@ -23,9 +23,9 @@ const (
 // Entry is a normalized log record produced from an ingest.Record.
 //
 // All rendered string fields (Service, Message, TraceID, SpanID, ParentSpanID,
-// Stack, and all keys/string values inside Fields) are sanitized of control
-// sequences. Raw retains the original untrusted input and must be sanitized
-// before rendering or copying to a terminal.
+// Stack, Source, and all keys/string values inside Fields) are sanitized of
+// control sequences. Raw retains the original untrusted input and must be
+// sanitized before rendering or copying to a terminal.
 type Entry struct {
 	Time         time.Time
 	HasTime      bool
@@ -43,9 +43,12 @@ type Entry struct {
 	IsJSON       bool
 	Stack        string
 	Raw          string
-	LineNum      int64
-	LineCount    int
-	Truncated    bool
+	// Source is the sanitized origin name (for example, a file path from
+	// ingest.FileMerger, or empty for stdin).
+	Source    string
+	LineNum   int64
+	LineCount int
+	Truncated bool
 }
 
 // ParseRecord parses rec into a normalized Entry.
@@ -63,6 +66,7 @@ func ParseRecord(rec ingest.Record) Entry {
 	entry := Entry{
 		Stack:     ingest.StripControl(rec.Stack),
 		Raw:       rec.Raw,
+		Source:    ingest.StripControl(rec.Source),
 		LineNum:   rec.LineNum,
 		LineCount: rec.LineCount,
 		Truncated: rec.Truncated,
@@ -127,6 +131,14 @@ func ParseRecord(rec ingest.Record) Entry {
 	}
 
 	return entry
+}
+
+// ParseRecordWithTime parses rec into a normalized Entry and returns its
+// resolved timestamp for use as an ingest.RecordTransform with OpenFiles and
+// NewFileMerger.
+func ParseRecordWithTime(rec ingest.Record) (Entry, time.Time, bool) {
+	entry := ParseRecord(rec)
+	return entry, entry.Time, entry.HasTime
 }
 
 // ParseLine parses a single ingest.Line by stripping recognized prefixes and

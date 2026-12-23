@@ -63,6 +63,7 @@ func assertEntrySanitized(t *testing.T, e parser.Entry) {
 	assertNoControls(t, "SpanID", e.SpanID)
 	assertNoControls(t, "ParentSpanID", e.ParentSpanID)
 	assertNoControls(t, "Stack", e.Stack)
+	assertNoControls(t, "Source", e.Source)
 	if !e.IsJSON && e.Fields != nil {
 		t.Fatalf("raw entry must have nil Fields, got %#v", e.Fields)
 	}
@@ -621,6 +622,7 @@ func TestControlSanitizationInDecodedJSON(t *testing.T) {
 		Text:            raw,
 		Raw:             raw,
 		Stack:           "frame\x1b[31m1\x1b[0m\x07",
+		Source:          "logs/\x1b[33mapp\x1b[0m\x07.log",
 		ServiceFallback: "fb\x1b[36m-1\x1b[0m",
 	})
 
@@ -636,6 +638,9 @@ func TestControlSanitizationInDecodedJSON(t *testing.T) {
 	}
 	if e.Stack != "frame1" {
 		t.Errorf("Stack = %q, want %q", e.Stack, "frame1")
+	}
+	if e.Source != "logs/app.log" {
+		t.Errorf("Source = %q, want %q", e.Source, "logs/app.log")
 	}
 	nested, ok := e.Fields["nested"].(map[string]any)
 	if !ok {
@@ -1028,6 +1033,171 @@ func TestFixtures(t *testing.T) {
 	})
 }
 
+func mergeFixtures(t *testing.T, names ...string) []parser.Entry {
+	t.Helper()
+	paths := make([]string, len(names))
+	for i, name := range names {
+		paths[i] = filepath.Join("..", "..", "testdata", name)
+	}
+	merger, err := ingest.OpenFiles(paths, parser.ParseRecordWithTime)
+	if err != nil {
+		t.Fatalf("OpenFiles(%v): %v", names, err)
+	}
+	defer func() {
+		if cerr := merger.Close(); cerr != nil {
+			t.Errorf("Close(%v): %v", names, cerr)
+		}
+	}()
+
+	var out []parser.Entry
+	for {
+		e, err := merger.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatalf("Next(%v): %v", names, err)
+		}
+		out = append(out, e)
+	}
+	return out
+}
+
+func TestMultiFileFixtureMerge(t *testing.T) {
+	t.Run("overlapping pino and logrus merge chronologically regardless of argument order", func(t *testing.T) {
+		// logrus starts at 10:00:04.000Z, while pino spans 10:00:03.010Z..10:00:04.010Z.
+		// Passing logrus first exercises true interleaving across Unix ms and RFC 3339.
+		merged := mergeFixtures(t, "logrus.jsonl", "pino.jsonl")
+		if len(merged) != 11 {
+			t.Fatalf("len = %d, want 11", len(merged))
+		}
+		for i, e := range merged {
+			assertEntrySanitized(t, e)
+			if !e.HasTime {
+				t.Fatalf("entry %d missing time", i)
+			}
+			if i > 0 && e.Time.Before(merged[i-1].Time) {
+				t.Errorf("entry %d time %v < prev %v", i, e.Time, merged[i-1].Time)
+			}
+		}
+		// Entries 0..4: pino (10:00:03.010..03.995)
+		// Entry 5: logrus (10:00:04.000)
+		// Entry 6: pino (10:00:04.010)
+		// Entries 7..10: logrus (10:00:04.210..05.000)
+		wantServices := []string{
+			"checkout-bff", "checkout-bff", "checkout-bff", "checkout-bff", "checkout-bff",
+			"inventory",
+			"checkout-bff",
+			"inventory", "inventory", "inventory", "inventory",
+		}
+		for i, wantSvc := range wantServices {
+			if merged[i].Service != wantSvc {
+				t.Errorf("entry %d Service = %q, want %q (time=%v)", i, merged[i].Service, wantSvc, merged[i].Time)
+			}
+		}
+	})
+
+	t.Run("mixed timestamped, fallback, malformed, and untimestamped fixtures", func(t *testing.T) {
+		// Pass in reverse chronological order with an all-untimestamped file mixed in.
+		merged := mergeFixtures(t, "malformed.log", "k8s-mixed.log", "nginx-raw.log", "docker-compose.log")
+		wantTotal := 9 + 5 + 5 + 5
+		if len(merged) != wantTotal {
+			t.Fatalf("len = %d, want %d", len(merged), wantTotal)
+		}
+
+		// First 5 entries must be nginx-raw.log (leading untimestamped entries sort first).
+		for i := 0; i < 5; i++ {
+			if filepath.Base(merged[i].Source) != "nginx-raw.log" || merged[i].HasTime {
+				t.Errorf("entry %d = (%s, hasTime=%v), want nginx-raw.log untimestamped", i, filepath.Base(merged[i].Source), merged[i].HasTime)
+			}
+		}
+
+		// Remaining 19 entries must be chronologically non-decreasing across
+		// timestamped entries, with untimestamped entries anchored after their
+		// predecessor from the same file.
+		var lastTS time.Time
+		hasLast := false
+		for i := 5; i < len(merged); i++ {
+			e := merged[i]
+			assertEntrySanitized(t, e)
+			if !e.HasTime {
+				if merged[i-1].Source != e.Source {
+					t.Errorf("entry %d (%s) untimestamped did not stay after same file (prev=%s)",
+						i, filepath.Base(e.Source), filepath.Base(merged[i-1].Source))
+				}
+				continue
+			}
+			if hasLast && e.Time.Before(lastTS) {
+				t.Errorf("entry %d time %v < prev %v", i, e.Time, lastTS)
+			}
+			lastTS = e.Time
+			hasLast = true
+		}
+	})
+
+	t.Run("all 15 fixtures merge with zero lost entries and preserved per-file order", func(t *testing.T) {
+		all := []string{
+			"spans.jsonl",
+			"ansi.log",
+			"over64k.jsonl",
+			"malformed.log",
+			"nginx-raw.log",
+			"python-traceback.log",
+			"go-panic.log",
+			"k8s-mixed.log",
+			"docker-compose.log",
+			"bunyan.jsonl",
+			"logrus.jsonl",
+			"pino.jsonl",
+			"zerolog.jsonl",
+			"zap.jsonl",
+			"slog.jsonl",
+		}
+
+		// Build expected per-fixture counts and sequences individually.
+		expectedByBase := make(map[string][]parser.Entry, len(all))
+		wantTotal := 0
+		for _, name := range all {
+			entries := parseFixture(t, name)
+			expectedByBase[name] = entries
+			wantTotal += len(entries)
+		}
+
+		merged := mergeFixtures(t, all...)
+		if len(merged) != wantTotal {
+			t.Fatalf("merged len = %d, want %d", len(merged), wantTotal)
+		}
+
+		seenIdx := make(map[string]int, len(all))
+		for i, e := range merged {
+			assertEntrySanitized(t, e)
+			base := filepath.Base(e.Source)
+			idx := seenIdx[base]
+			expected := expectedByBase[base]
+			if idx >= len(expected) {
+				t.Fatalf("entry %d: extra entry for %s", i, base)
+			}
+			want := expected[idx]
+			if e.Raw != want.Raw || e.LineNum != want.LineNum || e.Message != want.Message || e.HasTime != want.HasTime {
+				t.Errorf("entry %d (%s[%d]) mismatch: got (line=%d, msg=%q), want (line=%d, msg=%q)",
+					i, base, idx, e.LineNum, e.Message, want.LineNum, want.Message)
+			}
+			if !e.HasTime && idx > 0 {
+				if filepath.Base(merged[i-1].Source) != base {
+					t.Errorf("entry %d (%s[%d]) untimestamped did not stay after previous entry of same file", i, base, idx)
+				}
+			}
+			seenIdx[base] = idx + 1
+		}
+
+		for name, expected := range expectedByBase {
+			if seenIdx[name] != len(expected) {
+				t.Errorf("fixture %s emitted %d entries, want %d", name, seenIdx[name], len(expected))
+			}
+		}
+	})
+}
+
 func FuzzParseRecord(f *testing.F) {
 	seeds := []string{
 		`{"time":"2026-12-23T10:00:00Z","level":"info","service":"api","msg":"ok","trace_id":"t1","duration_ms":12}`,
@@ -1047,11 +1217,12 @@ func FuzzParseRecord(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, input string) {
-		// Direct ParseRecord with untrusted text/stack/serviceFallback.
+		// Direct ParseRecord with untrusted text/stack/source/serviceFallback.
 		direct := parser.ParseRecord(ingest.Record{
 			Text:            input,
 			Stack:           input,
 			Raw:             input,
+			Source:          input,
 			ServiceFallback: input,
 			LineNum:         1,
 			LineCount:       1,

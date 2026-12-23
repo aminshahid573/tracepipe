@@ -145,8 +145,8 @@ func isDigit(c byte) bool {
 // grouping.
 //
 // Text and Stack are derived from Line.Text and are already sanitized of
-// control sequences for safe rendering. Raw retains the original untrusted
-// input lines joined by '\n' and must be sanitized before rendering or copying.
+// control sequences for safe rendering. Raw and Source retain untrusted input
+// and must be sanitized before rendering or copying to a terminal.
 type Record struct {
 	// Text is the control-stripped, prefix-stripped first line of the record.
 	Text string
@@ -159,6 +159,10 @@ type Record struct {
 	// Raw holds the original untrusted raw lines joined by '\n'.
 	// Callers must sanitize Raw before rendering or copying to a terminal.
 	Raw string
+	// Source is the untrusted source identifier (for example, the file path
+	// set by FileMerger, or empty for stdin). Callers must sanitize Source
+	// before rendering or copying to a terminal.
+	Source string
 	// ServiceFallback is the container name from a Docker Compose prefix (e.g. "api-1").
 	ServiceFallback string
 	// TimeFallback is the timestamp from a Kubernetes timestamp prefix.
