@@ -13,6 +13,7 @@ import (
 
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
+	"github.com/aminshahid573/tracepipe/internal/theme"
 	"github.com/aminshahid573/tracepipe/internal/ui/overlays"
 )
 
@@ -166,7 +167,19 @@ func (m Model) PlainText() string {
 		fmt.Fprintf(&b, "Service: %s\n", sanitizeSingleLine(e.Service))
 	}
 	if e.TraceID != "" {
-		fmt.Fprintf(&b, "Trace: %s\n", sanitizeSingleLine(e.TraceID))
+		cleanTrace := sanitizeSingleLine(e.TraceID)
+		idFull := "#" + cleanTrace
+		if lipgloss.Width(idFull) <= theme.MaxCompactTraceBadgeWidth {
+			fmt.Fprintf(&b, "Trace: %s\n", idFull)
+		} else if shortBadge, ok := m.theme.Icons.FormatTraceBadge(cleanTrace, theme.ShortTraceBadgeWidth); ok {
+			arrow := m.theme.Icons.Arrow
+			if arrow == "" {
+				arrow = "->"
+			}
+			fmt.Fprintf(&b, "Trace: %s %s %s\n", shortBadge, arrow, cleanTrace)
+		} else {
+			fmt.Fprintf(&b, "Trace: %s\n", cleanTrace)
+		}
 	}
 	if e.IsJSON {
 		b.WriteString("\nJSON\n")
@@ -352,10 +365,44 @@ func (m Model) buildFormattedLines(width int) ([]string, bool) {
 	appendWrapped(metaTokens)
 
 	if e.TraceID != "" {
-		appendWrapped([]styledToken{
-			{kind: tokMetaLabel, text: "Trace:    "},
-			{kind: tokMetaValue, text: sanitizeSingleLine(e.TraceID)},
-		})
+		cleanTrace := sanitizeSingleLine(e.TraceID)
+		idFull := "#" + cleanTrace
+		const traceLabel = "Trace:    "
+		labelW := lipgloss.Width(traceLabel)
+		if lipgloss.Width(idFull) <= theme.MaxCompactTraceBadgeWidth {
+			if width >= labelW+lipgloss.Width(idFull) {
+				traceStyle := m.styles.TraceStyle(cleanTrace)
+				appendWrapped([]styledToken{
+					{kind: tokMetaLabel, text: traceLabel},
+					{text: idFull, style: &traceStyle},
+				})
+			} else {
+				appendWrapped([]styledToken{
+					{kind: tokMetaLabel, text: traceLabel},
+					{kind: tokMetaValue, text: idFull},
+				})
+			}
+		} else {
+			shortBadge, isShortBadge := m.theme.Icons.FormatTraceBadge(cleanTrace, theme.ShortTraceBadgeWidth)
+			if isShortBadge && width >= labelW+lipgloss.Width(shortBadge) {
+				arrow := m.theme.Icons.Arrow
+				if arrow == "" {
+					arrow = "->"
+				}
+				traceStyle := m.styles.TraceStyle(cleanTrace)
+				appendWrapped([]styledToken{
+					{kind: tokMetaLabel, text: traceLabel},
+					{text: shortBadge, style: &traceStyle},
+					{kind: tokMetaLabel, text: " " + arrow + " "},
+					{kind: tokMetaValue, text: cleanTrace},
+				})
+			} else {
+				appendWrapped([]styledToken{
+					{kind: tokMetaLabel, text: traceLabel},
+					{kind: tokMetaValue, text: cleanTrace},
+				})
+			}
+		}
 	}
 	if e.SpanID != "" || e.ParentSpanID != "" {
 		spanTokens := []styledToken{}

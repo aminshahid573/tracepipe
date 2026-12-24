@@ -12,6 +12,7 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/filter"
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
+	"github.com/aminshahid573/tracepipe/internal/theme"
 	"github.com/aminshahid573/tracepipe/internal/trace"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/table"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/waterfall"
@@ -630,7 +631,8 @@ func (m Model) renderTraceBar(width int) string {
 		}
 	}
 
-	idFull := "#" + sanitizeInline(m.trace.id)
+	cleanID := sanitizeInline(m.trace.id)
+	idFull := "#" + cleanID
 	idFullW := lipgloss.Width(idFull)
 
 	// Reserve space for badge + at least a readable ID prefix before packing right metrics.
@@ -671,7 +673,7 @@ func (m Model) renderTraceBar(width int) string {
 	}
 	rightStr := rightBuf.String()
 
-	// Allocate remaining left width to the correlation ID.
+	// Allocate remaining left width to the correlation ID badge (plus plain full ID when room permits).
 	idBudget := innerW - badgeW - rightW
 	if rightW > 0 {
 		idBudget -= 2 // gap before right metrics + space after badge
@@ -685,12 +687,11 @@ func (m Model) renderTraceBar(width int) string {
 	var leftBuf strings.Builder
 	leftBuf.WriteString(badge)
 	leftW := badgeW
-	if idBudget > 0 && idFull != "#" {
-		idShown := truncateInlineWithIcons(idFull, idBudget, m.theme.Icons)
-		idW := lipgloss.Width(idShown)
-		if leftW+1+idW <= innerW-rightW {
+	if idBudget > 0 && cleanID != "" {
+		idShown, idW := renderInlineTraceBadge(m.theme, cleanID, idBudget)
+		if idW > 0 && leftW+1+idW <= innerW-rightW {
 			leftBuf.WriteString(space)
-			leftBuf.WriteString(ts.ID.Render(idShown))
+			leftBuf.WriteString(idShown)
 			leftW += 1 + idW
 		}
 	}
@@ -719,4 +720,23 @@ func (m Model) renderTraceBar(width int) string {
 		line += barStyle.Render(strings.Repeat(" ", width-w))
 	}
 	return line
+}
+
+// renderInlineTraceBadge renders a single full expanded "#<trace-id>" in the
+// trace/waterfall/context bar styled with the deterministic trace foreground
+// color on the bar background (no wide BgLessVisible fill). When the full ID
+// does not fit within budget, it degrades to plain grapheme-safe truncation.
+func renderInlineTraceBadge(th theme.Theme, cleanID string, budget int) (string, int) {
+	if cleanID == "" || budget <= 0 {
+		return "", 0
+	}
+	ts := th.Trace
+	ic := th.Icons
+	idFull := "#" + cleanID
+	idFullW := lipgloss.Width(idFull)
+	if idFullW <= budget {
+		return ts.IDStyle(cleanID).Render(idFull), idFullW
+	}
+	trunc := ic.Truncate(idFull, budget)
+	return ts.ID.Render(trunc), lipgloss.Width(trunc)
 }

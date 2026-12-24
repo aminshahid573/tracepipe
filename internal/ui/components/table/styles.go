@@ -25,6 +25,7 @@ type rowCellStyles struct {
 	deltaSlow   lipgloss.Style
 	deltaNeg    lipgloss.Style
 	services    []lipgloss.Style
+	traces      []lipgloss.Style
 }
 
 func (r rowCellStyles) levelStyle(lvl parser.Level) lipgloss.Style {
@@ -48,6 +49,14 @@ func (r rowCellStyles) serviceStyle(name string) lipgloss.Style {
 		return r.gap
 	}
 	return r.services[idx]
+}
+
+func (r rowCellStyles) traceStyle(id string) lipgloss.Style {
+	idx := theme.TraceColorIndex(id, len(r.traces))
+	if idx < 0 {
+		return r.trace
+	}
+	return r.traces[idx]
 }
 
 // Styles defines the visual styles for the virtualized log table.
@@ -75,6 +84,7 @@ type Styles struct {
 	DeltaSlow   lipgloss.Style
 	DeltaNeg    lipgloss.Style
 	Services    []lipgloss.Style
+	Traces      []lipgloss.Style
 
 	normalRow   rowCellStyles
 	zebraRow    rowCellStyles
@@ -109,6 +119,7 @@ func StylesFromTheme(t theme.Theme) Styles {
 			deltaSlow:   plain,
 			deltaNeg:    plain,
 			services:    plainServices,
+			traces:      plainServices,
 		}
 		return Styles{
 			Header:      plain,
@@ -130,6 +141,7 @@ func StylesFromTheme(t theme.Theme) Styles {
 			DeltaSlow:   plain,
 			DeltaNeg:    plain,
 			Services:    plainServices,
+			Traces:      plainServices,
 			normalRow:   plainRow,
 			zebraRow:    plainRow,
 			selectedRow: plainRow,
@@ -141,6 +153,11 @@ func StylesFromTheme(t theme.Theme) Styles {
 	services := make([]lipgloss.Style, len(svcPalette))
 	for i, c := range svcPalette {
 		services[i] = lipgloss.NewStyle().Foreground(c)
+	}
+	tracePalette := t.TracePalette()
+	traces := make([]lipgloss.Style, len(tracePalette))
+	for i, c := range tracePalette {
+		traces[i] = lipgloss.NewStyle().Foreground(c).Background(p.BgLessVisible)
 	}
 
 	s := Styles{
@@ -167,6 +184,7 @@ func StylesFromTheme(t theme.Theme) Styles {
 		DeltaSlow:   lipgloss.NewStyle().Foreground(p.Destructive),
 		DeltaNeg:    lipgloss.NewStyle().Foreground(p.FgMostSubtle),
 		Services:    services,
+		Traces:      traces,
 	}
 
 	s.normalRow = buildRowCellStyles(s, p.BgBase, nil)
@@ -189,6 +207,14 @@ func buildRowCellStyles(s Styles, bg, fgOverride color.Color) rowCellStyles {
 	for i, st := range s.Services {
 		svcs[i] = apply(st)
 	}
+	traces := make([]lipgloss.Style, len(s.Traces))
+	for i, st := range s.Traces {
+		if fgOverride != nil {
+			traces[i] = apply(st)
+		} else {
+			traces[i] = st
+		}
+	}
 	return rowCellStyles{
 		gap:         apply(s.Row),
 		marker:      apply(s.Marker),
@@ -205,6 +231,7 @@ func buildRowCellStyles(s Styles, bg, fgOverride color.Color) rowCellStyles {
 		deltaSlow:   apply(s.DeltaSlow),
 		deltaNeg:    apply(s.DeltaNeg),
 		services:    svcs,
+		traces:      traces,
 	}
 }
 
@@ -231,4 +258,13 @@ func (s Styles) ServiceStyle(name string) lipgloss.Style {
 		return s.Row
 	}
 	return s.Services[idx]
+}
+
+// TraceStyle returns the deterministic badge style for a correlation ID.
+func (s Styles) TraceStyle(id string) lipgloss.Style {
+	idx := theme.TraceColorIndex(id, len(s.Traces))
+	if idx < 0 {
+		return s.Trace
+	}
+	return s.Traces[idx]
 }

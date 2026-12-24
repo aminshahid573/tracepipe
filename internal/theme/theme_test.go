@@ -332,6 +332,7 @@ func TestASCIIIconsBordersDisplayNameAndOrthogonalToNoColor(t *testing.T) {
 		{"ArrowDown", ic.ArrowDown},
 		{"ArrowLeft", ic.ArrowLeft},
 		{"ArrowRight", ic.ArrowRight},
+		{"Arrow", ic.Arrow},
 	} {
 		if field.val == "" {
 			t.Errorf("ASCIIIcons().%s is empty", field.name)
@@ -494,5 +495,183 @@ func TestResolveASCIIEnvPrecedence(t *testing.T) {
 				t.Fatalf("ResolveASCIIEnv(%v) = %v, want %v", tc.env, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestTracePaletteContrastDeduplicatedAndDeterministic(t *testing.T) {
+	sampleIDs := []string{
+		"a94f1234567890abcdef1234567890c2",
+		"b102deadbeef0001",
+		"c309cafe441299ab",
+		"d418feed552388cd",
+		"tr-1",
+		"tr-2",
+		"tr-3",
+		"req-alpha-99",
+	}
+
+	for _, name := range BuiltinNames() {
+		th, err := ByName(name)
+		if err != nil {
+			t.Fatalf("ByName(%q): %v", name, err)
+		}
+		pal := th.TracePalette()
+		if len(pal) < 2 {
+			t.Fatalf("theme %q TracePalette() len = %d, want >= 2", name, len(pal))
+		}
+		seen := make(map[[4]uint32]int, len(pal))
+		for i, c := range pal {
+			r, g, b, a := c.RGBA()
+			key := [4]uint32{r, g, b, a}
+			if prev, dup := seen[key]; dup {
+				t.Errorf("theme %q TracePalette() duplicate color at indices %d and %d", name, prev, i)
+			}
+			seen[key] = i
+			ratio := contrastRatio(c, th.Palette.BgLessVisible)
+			if ratio < traceBadgeMinContrast {
+				t.Errorf("theme %q TracePalette()[%d] WCAG contrast on BgLessVisible = %.2f, want >= %.1f",
+					name, i, ratio, traceBadgeMinContrast)
+			}
+		}
+
+		// Deterministic color and cached Trace.BadgeStyle consistency.
+		id := sampleIDs[0]
+		c1 := th.TraceColor(id)
+		c2 := th.TraceColor(id)
+		if c1 == nil || c1 != c2 {
+			t.Fatalf("theme %q TraceColor(%q) not deterministic: %v vs %v", name, id, c1, c2)
+		}
+		if empty := th.TraceColor(""); empty != nil {
+			t.Errorf("theme %q TraceColor(empty) = %v, want nil", name, empty)
+		}
+		st := th.Trace.BadgeStyle(id)
+		if st.GetForeground() != c1 {
+			t.Errorf("theme %q Trace.BadgeStyle(%q) FG = %v, want %v", name, id, st.GetForeground(), c1)
+		}
+		if st.GetBackground() != th.Palette.BgLessVisible {
+			t.Errorf("theme %q Trace.BadgeStyle(%q) BG = %v, want BgLessVisible %v",
+				name, id, st.GetBackground(), th.Palette.BgLessVisible)
+		}
+		idSt := th.Trace.IDStyle(id)
+		if idSt.GetForeground() != c1 {
+			t.Errorf("theme %q Trace.IDStyle(%q) FG = %v, want %v", name, id, idSt.GetForeground(), c1)
+		}
+		if idSt.GetBackground() != th.Palette.BgLeastVisible {
+			t.Errorf("theme %q Trace.IDStyle(%q) BG = %v, want BgLeastVisible %v",
+				name, id, idSt.GetBackground(), th.Palette.BgLeastVisible)
+		}
+
+		// Sample IDs map to at least 2 distinct trace badge colors.
+		distinct := make(map[[4]uint32]struct{})
+		for _, sid := range sampleIDs {
+			r, g, b, a := th.TraceColor(sid).RGBA()
+			distinct[[4]uint32{r, g, b, a}] = struct{}{}
+		}
+		if len(distinct) < 2 {
+			t.Errorf("theme %q sample IDs collapsed to %d color, want >= 2", name, len(distinct))
+		}
+	}
+
+	nc := NoColor()
+	if pal := nc.TracePalette(); pal != nil {
+		t.Errorf("NoColor().TracePalette() = %v, want nil", pal)
+	}
+	if c := nc.TraceColor("a94f1234567890abcdef1234567890c2"); c != nil {
+		t.Errorf("NoColor().TraceColor = %v, want nil", c)
+	}
+	if idx := TraceColorIndex("", 5); idx != -1 {
+		t.Errorf("TraceColorIndex(empty, 5) = %d, want -1", idx)
+	}
+	if idx := TraceColorIndex("abc", 0); idx != -1 {
+		t.Errorf("TraceColorIndex(abc, 0) = %d, want -1", idx)
+	}
+	if out := nc.Trace.BadgeStyle("abc").Render("#a94f…c2"); strings.Contains(out, "\x1b") || out != "#a94f…c2" {
+		t.Errorf("NoColor Trace.BadgeStyle emitted %q, want plain #a94f…c2", out)
+	}
+	if out := nc.Trace.IDStyle("abc").Render("#abc"); strings.Contains(out, "\x1b") || out != "#abc" {
+		t.Errorf("NoColor Trace.IDStyle emitted %q, want plain #abc", out)
+	}
+	if got := UnicodeIcons().Arrow; got != "→" {
+		t.Errorf("UnicodeIcons().Arrow = %q, want →", got)
+	}
+	if got := ASCIIIcons().Arrow; got != "->" {
+		t.Errorf("ASCIIIcons().Arrow = %q, want ->", got)
+	}
+}
+
+func TestFormatTraceBadgeUnicodeASCIINarrowAndWide(t *testing.T) {
+	uni := UnicodeIcons()
+	asc := ASCIIIcons()
+	const longID = "a94f1234567890abcdef1234567890c2"
+
+	// Canonical short badges at 8 and 10 cells (consistent across views).
+	for _, w := range []int{8, 10} {
+		if got, ok := uni.FormatTraceBadge(longID, w); !ok || got != "#a94f…c2" {
+			t.Errorf("Unicode FormatTraceBadge(long, %d) = (%q, %v), want (#a94f…c2, true)", w, got, ok)
+		}
+		if got, ok := asc.FormatTraceBadge(longID, w); !ok || got != "#a94..c2" {
+			t.Errorf("ASCII FormatTraceBadge(long, %d) = (%q, %v), want (#a94..c2, true)", w, got, ok)
+		}
+	}
+
+	// Short IDs fit intact without truncation.
+	if got, ok := uni.FormatTraceBadge("tr-7", 8); !ok || got != "#tr-7" {
+		t.Errorf("Unicode FormatTraceBadge(tr-7, 8) = (%q, %v), want (#tr-7, true)", got, ok)
+	}
+	if got, ok := uni.FormatTraceBadge("tr-7", 5); !ok || got != "#tr-7" {
+		t.Errorf("Unicode FormatTraceBadge(tr-7, 5) = (%q, %v), want (#tr-7, true)", got, ok)
+	}
+	if got, ok := asc.FormatTraceBadge("tr-ctx-1", 10); !ok || got != "#tr-ctx-1" {
+		t.Errorf("ASCII FormatTraceBadge(tr-ctx-1, 10) = (%q, %v), want (#tr-ctx-1, true)", got, ok)
+	}
+
+	// Narrow budgets (< ShortTraceBadgeWidth) degrade to plain grapheme-safe
+	// truncation with isBadge == false (never a clipped badge).
+	for _, w := range []int{7, 6, 5, 4, 2, 1} {
+		gotU, okU := uni.FormatTraceBadge(longID, w)
+		if okU {
+			t.Errorf("Unicode FormatTraceBadge(long, %d) returned isBadge=true (%q), want false", w, gotU)
+		}
+		if lipgloss.Width(gotU) > w || gotU == "" {
+			t.Errorf("Unicode FormatTraceBadge(long, %d) = %q (w=%d)", w, gotU, lipgloss.Width(gotU))
+		}
+		gotA, okA := asc.FormatTraceBadge(longID, w)
+		if okA {
+			t.Errorf("ASCII FormatTraceBadge(long, %d) returned isBadge=true (%q), want false", w, gotA)
+		}
+		if lipgloss.Width(gotA) > w || gotA == "" {
+			t.Errorf("ASCII FormatTraceBadge(long, %d) = %q (w=%d)", w, gotA, lipgloss.Width(gotA))
+		}
+		for i := 0; i < len(gotA); i++ {
+			if gotA[i] > 0x7e {
+				t.Errorf("ASCII FormatTraceBadge(long, %d) non-ASCII byte 0x%02x in %q", w, gotA[i], gotA)
+			}
+		}
+	}
+	if got, ok := uni.FormatTraceBadge("tr-7", 4); ok || got != "#tr…" {
+		t.Errorf("Unicode FormatTraceBadge(tr-7, 4) = (%q, %v), want (#tr…, false)", got, ok)
+	}
+
+	// Wide / multi-rune grapheme trace IDs degrade cleanly when truncated and fit when wide enough.
+	wide := "👨‍👩‍👧‍👦🇺🇸👍🏽日本語"
+	for w := 1; w <= 10; w++ {
+		got, ok := uni.FormatTraceBadge(wide, w)
+		if ok {
+			t.Errorf("Unicode FormatTraceBadge(wide, %d) returned isBadge=true (%q), want false", w, got)
+		}
+		if lipgloss.Width(got) > w {
+			t.Errorf("Unicode FormatTraceBadge(wide, %d) width %d > %d (%q)", w, lipgloss.Width(got), w, got)
+		}
+	}
+	if got, ok := uni.FormatTraceBadge("日", 8); !ok || got != "#日" {
+		t.Errorf("Unicode FormatTraceBadge(日, 8) = (%q, %v), want (#日, true)", got, ok)
+	}
+
+	// Empty or non-positive width.
+	if got, ok := uni.FormatTraceBadge("", 8); ok || got != "" {
+		t.Errorf("FormatTraceBadge(empty, 8) = (%q, %v), want ('', false)", got, ok)
+	}
+	if got, ok := uni.FormatTraceBadge(longID, 0); ok || got != "" {
+		t.Errorf("FormatTraceBadge(long, 0) = (%q, %v), want ('', false)", got, ok)
 	}
 }

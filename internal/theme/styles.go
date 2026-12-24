@@ -42,7 +42,8 @@ type StatusStyles struct {
 	ServiceChip    lipgloss.Style
 }
 
-// TraceStyles holds cached styles for the trace pivot context bar.
+// TraceStyles holds cached styles for the trace pivot context bar and inline
+// trace ID badges.
 type TraceStyles struct {
 	Bar    lipgloss.Style
 	Badge  lipgloss.Style
@@ -51,6 +52,29 @@ type TraceStyles struct {
 	Muted  lipgloss.Style
 	Error  lipgloss.Style
 	Sep    lipgloss.Style
+	Badges []lipgloss.Style
+	IDs    []lipgloss.Style
+}
+
+// BadgeStyle returns the deterministic cached badge style for correlation ID
+// id, falling back to ID when id is empty or no badge styles are configured.
+func (ts TraceStyles) BadgeStyle(id string) lipgloss.Style {
+	idx := TraceColorIndex(id, len(ts.Badges))
+	if idx < 0 {
+		return ts.ID
+	}
+	return ts.Badges[idx]
+}
+
+// IDStyle returns the deterministic cached foreground style for a full inline
+// trace ID sitting on the trace/context bar background (no wide badge fill),
+// falling back to ID when id is empty or no ID styles are configured.
+func (ts TraceStyles) IDStyle(id string) lipgloss.Style {
+	idx := TraceColorIndex(id, len(ts.IDs))
+	if idx < 0 {
+		return ts.ID
+	}
+	return ts.IDs[idx]
 }
 
 // SearchStyles holds cached styles for the incremental search bar and its
@@ -277,6 +301,15 @@ func Build(pal Palette) Theme {
 		},
 	}
 	th.Status.Wordmark = th.RenderBoldGradientText("tracepipe", pal.Primary, pal.Secondary, pal.BgBase)
+	tracePal := th.TracePalette()
+	traceBadges := make([]lipgloss.Style, len(tracePal))
+	traceIDs := make([]lipgloss.Style, len(tracePal))
+	for i, c := range tracePal {
+		traceBadges[i] = styleOn(c, pal.BgLessVisible)
+		traceIDs[i] = styleOn(c, pal.BgLeastVisible).Bold(true)
+	}
+	th.Trace.Badges = traceBadges
+	th.Trace.IDs = traceIDs
 	return th
 }
 
@@ -339,6 +372,8 @@ func buildNoColor(pal Palette) Theme {
 			Muted:  plain,
 			Error:  plain,
 			Sep:    plain,
+			Badges: []lipgloss.Style{plain},
+			IDs:    []lipgloss.Style{plain},
 		},
 		Search: SearchStyles{
 			Bar:          plain,

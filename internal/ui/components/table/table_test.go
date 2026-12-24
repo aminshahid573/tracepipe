@@ -1363,3 +1363,135 @@ func TestTableServiceDeltaSelectionAndASCIIAcrossAllThemes(t *testing.T) {
 		})
 	}
 }
+
+func TestTableTraceBadgesSelectedVsUnselectedAndNarrowDegradation(t *testing.T) {
+	base := time.Date(2026, 12, 24, 11, 0, 0, 0, time.UTC)
+	const (
+		traceA = "a94f1234567890abcdef1234567890c2"
+		traceB = "b102deadbeef00019988776655443311"
+		traceS = "tr-7"
+	)
+	rows := []store.StoredEntry{
+		{Seq: 1, Entry: parser.Entry{Time: base, HasTime: true, Level: parser.LevelInfo, Service: "gateway", TraceID: traceA, Message: "normal row trace A"}},
+		{Seq: 2, Entry: parser.Entry{Time: base.Add(10 * time.Millisecond), HasTime: true, Level: parser.LevelInfo, Service: "auth", TraceID: traceB, Message: "zebra row trace B"}},
+		{Seq: 3, Entry: parser.Entry{Time: base.Add(20 * time.Millisecond), HasTime: true, Level: parser.LevelInfo, Service: "orders", TraceID: traceS, Message: "short trace"}},
+		{Seq: 4, Entry: parser.Entry{Time: base.Add(30 * time.Millisecond), HasTime: true, Level: parser.LevelInfo, Service: "worker", TraceID: "", Message: "no trace id"}},
+		{Seq: 5, Entry: parser.Entry{Time: base.Add(40 * time.Millisecond), HasTime: true, Level: parser.LevelInfo, Service: "payments", TraceID: traceA, Message: "selected row trace A"}},
+	}
+
+	sgrFG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("38;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+	sgrBG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("48;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+
+	allNames := append(append([]string(nil), theme.BuiltinNames()...), "no-color")
+	for _, name := range allNames {
+		t.Run(name, func(t *testing.T) {
+			th, err := theme.ByName(name)
+			if err != nil {
+				t.Fatalf("ByName(%q): %v", name, err)
+			}
+			for _, dims := range [][2]int{{80, 7}, {180, 7}} {
+				m := NewWithTheme(th)
+				m.SetLocation(time.UTC)
+				m.SetSize(dims[0], dims[1])
+				m.SetWindow(len(rows), 1, 0, rows, time.Time{}, false)
+
+				out := m.View()
+				lines := strings.Split(out, "\n")
+				if len(lines) != dims[1] {
+					t.Fatalf("%dx%d: got %d lines, want %d", dims[0], dims[1], len(lines), dims[1])
+				}
+				for i, l := range lines {
+					if w := lipgloss.Width(l); w != dims[0] {
+						t.Errorf("%dx%d line %d width = %d, want %d", dims[0], dims[1], i, w, dims[0])
+					}
+				}
+
+				// Consistent short badge #a94f…c2 at both 80x24 and 180x50.
+				if !strings.Contains(ingest.StripControl(lines[1]), "#a94f…c2") {
+					t.Errorf("%dx%d normal row missing #a94f…c2: %q", dims[0], dims[1], ingest.StripControl(lines[1]))
+				}
+				if !strings.Contains(ingest.StripControl(lines[3]), "#tr-7") {
+					t.Errorf("%dx%d short trace row missing #tr-7: %q", dims[0], dims[1], ingest.StripControl(lines[3]))
+				}
+
+				if th.IsNoColor() {
+					if strings.Contains(out, "\x1b") {
+						t.Fatalf("%dx%d no-color emitted ANSI: %q", dims[0], dims[1], out)
+					}
+					continue
+				}
+
+				p := th.Palette
+				badgeBG := sgrBG(p.BgLessVisible)
+				// Styles.TraceStyle matches theme.TraceColor and BgLessVisible.
+				if got, want := m.styles.TraceStyle(traceA).GetForeground(), th.TraceColor(traceA); got != want {
+					t.Errorf("TraceStyle(traceA) FG = %v, want %v", got, want)
+				}
+				if got := m.styles.TraceStyle(traceA).GetBackground(); got != p.BgLessVisible {
+					t.Errorf("TraceStyle(traceA) BG = %v, want BgLessVisible", got)
+				}
+
+				// Unselected normal (lines[1]) and zebra (lines[2]) rows render trace badge with BgLessVisible + TraceColor.
+				if !strings.Contains(lines[1], badgeBG) || !strings.Contains(lines[1], sgrFG(th.TraceColor(traceA))) {
+					t.Errorf("unselected normal row missing trace badge BG/FG: %q", lines[1])
+				}
+				if !strings.Contains(lines[2], badgeBG) || !strings.Contains(lines[2], sgrFG(th.TraceColor(traceB))) {
+					t.Errorf("unselected zebra row missing trace badge BG/FG: %q", lines[2])
+				}
+				// Row with empty TraceID (lines[4]) must NOT paint a badge background.
+				if strings.Contains(lines[4], badgeBG) {
+					t.Errorf("empty-trace row unexpectedly contains BgLessVisible: %q", lines[4])
+				}
+				// Selected row (lines[5], traceA) stays uniform Primary/OnPrimary; badge BG must NOT override selection.
+				if !strings.Contains(lines[5], sgrBG(p.Primary)) || !strings.Contains(lines[5], sgrFG(p.OnPrimary)) {
+					t.Errorf("selected row missing Primary/OnPrimary: %q", lines[5])
+				}
+				if strings.Contains(lines[5], badgeBG) {
+					t.Errorf("selected row badge BG overrode Primary selection: %q", lines[5])
+				}
+
+				// Moving selection up onto row 0 (traceA) swaps badge BG off row 0 and onto row 4.
+				m.GotoTop()
+				moved := strings.Split(m.View(), "\n")
+				if strings.Contains(moved[1], badgeBG) {
+					t.Errorf("newly selected row 0 still contains BgLessVisible: %q", moved[1])
+				}
+				if !strings.Contains(moved[1], sgrBG(p.Primary)) || !strings.Contains(moved[1], sgrFG(p.OnPrimary)) {
+					t.Errorf("newly selected row 0 missing Primary/OnPrimary: %q", moved[1])
+				}
+				if !strings.Contains(moved[5], badgeBG) || !strings.Contains(moved[5], sgrFG(th.TraceColor(traceA))) {
+					t.Errorf("unselected row 4 missing trace badge BG/FG after cursor moved away: %q", moved[5])
+				}
+			}
+		})
+	}
+
+	// Degraded non-ASCII trace ID that cannot fit intact in traceW degrades to
+	// plain grapheme-safe truncation (never paints a clipped BgLessVisible badge).
+	th := theme.Default(true)
+	wideRows := []store.StoredEntry{
+		{Seq: 1, Entry: parser.Entry{Time: base, HasTime: true, Level: parser.LevelInfo, Service: "api", TraceID: "👨‍👩‍👧‍👦🇺🇸👍🏽日本語", Message: "wide trace"}},
+		{Seq: 2, Entry: parser.Entry{Time: base.Add(10 * time.Millisecond), HasTime: true, Level: parser.LevelInfo, Service: "api", TraceID: traceA, Message: "selected"}},
+	}
+	wm := NewWithTheme(th)
+	wm.SetLocation(time.UTC)
+	wm.SetSize(80, 4)
+	wm.SetWindow(len(wideRows), 1, 0, wideRows, time.Time{}, false)
+	wLines := strings.Split(wm.View(), "\n")
+	if strings.Contains(wLines[1], sgrBG(th.Palette.BgLessVisible)) {
+		t.Errorf("degraded wide trace row should not paint a clipped badge background: %q", wLines[1])
+	}
+	if gotW := lipgloss.Width(wLines[1]); gotW != 80 {
+		t.Errorf("degraded wide trace row width = %d, want 80", gotW)
+	}
+}

@@ -834,3 +834,128 @@ func TestModelContextRepeatedCFromTraceAndSanitization(t *testing.T) {
 			m.ContextActive(), m.TraceActive(), m.ErrorsOnly(), m.Table().TotalRows(), m.Table().SelectedSeq())
 	}
 }
+
+func TestContextBarTraceBadgesNarrowASCIIAndNoColor(t *testing.T) {
+	base := time.Date(2026, 12, 24, 12, 30, 0, 0, time.UTC)
+	const longTrace = "a94f1c8e2b0d4f7a91c3e5b7d9f1a2c2"
+	st := store.New(store.Config{MaxEntries: 50})
+	for i := 1; i <= 6; i++ {
+		st.Append(parser.Entry{
+			Time:    base.Add(time.Duration(i) * 10 * time.Millisecond),
+			HasTime: true,
+			Level:   parser.LevelInfo,
+			Service: "orders",
+			TraceID: longTrace,
+			Message: fmt.Sprintf("step-%d", i),
+		})
+	}
+
+	sgrFG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("38;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+	sgrBG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("48;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+
+	th := theme.Default(true)
+	badgeBG := sgrBG(th.Palette.BgLessVisible)
+	badgeFG := sgrFG(th.TraceColor(longTrace))
+	barBG := sgrBG(th.Palette.BgLeastVisible)
+
+	m := NewModel(Config{Store: st, Mode: ModeStdin, Theme: &th})
+	m.table.SetLocation(time.UTC)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+	m = next.(Model)
+	m, _ = pressKey(m, keyContext())
+	if !m.ContextActive() || m.ContextScope() != ContextScopeTrace {
+		t.Fatalf("expected trace context active, got active=%v scope=%v", m.ContextActive(), m.ContextScope())
+	}
+
+	// Wide bar: single trace #<full-id> with deterministic trace foreground color
+	// on bar BG (no wide BgLessVisible fill, no duplicated short badge).
+	barWide := m.renderContextBar(118)
+	if gotW := lipgloss.Width(barWide); gotW != 118 {
+		t.Fatalf("wide context bar width = %d, want 118", gotW)
+	}
+	plainWide := ingest.StripControl(barWide)
+	if !strings.Contains(plainWide, "trace #"+longTrace) {
+		t.Errorf("wide context bar missing 'trace #%s': %q", longTrace, plainWide)
+	}
+	if strings.Contains(plainWide, "#a94f…c2") {
+		t.Errorf("wide context bar should not duplicate short badge alongside full ID: %q", plainWide)
+	}
+	if !strings.Contains(barWide, badgeFG) || !strings.Contains(barWide, barBG) {
+		t.Errorf("wide context bar missing deterministic TraceColor FG / bar BG: %q", barWide)
+	}
+	if strings.Contains(barWide, badgeBG) {
+		t.Errorf("wide context bar should not paint a wide BgLessVisible fill on full ID: %q", barWide)
+	}
+
+	// 80-col bar: full ID still fits cleanly at exact width.
+	bar80 := m.renderContextBar(78)
+	if gotW := lipgloss.Width(bar80); gotW != 78 {
+		t.Fatalf("80-col context bar width = %d, want 78", gotW)
+	}
+	if !strings.Contains(ingest.StripControl(bar80), "trace #"+longTrace) {
+		t.Errorf("80-col context bar missing 'trace #%s': %q", longTrace, ingest.StripControl(bar80))
+	}
+
+	// Narrow bar where full ID does not fit: degrades to plain grapheme-safe
+	// truncation (no BgLessVisible, no TraceColor).
+	barNarrow := m.renderContextBar(24)
+	if gotW := lipgloss.Width(barNarrow); gotW != 24 {
+		t.Fatalf("narrow context bar width = %d, want 24", gotW)
+	}
+	if strings.Contains(barNarrow, badgeBG) || strings.Contains(barNarrow, badgeFG) {
+		t.Errorf("narrow context bar should degrade to plain truncation, got styled ID: %q", barNarrow)
+	}
+	if !strings.Contains(ingest.StripControl(barNarrow), "…") {
+		t.Errorf("narrow context bar missing ellipsis in plain truncation: %q", ingest.StripControl(barNarrow))
+	}
+
+	// ASCII + NO_COLOR checks across the full context view.
+	for _, tc := range []struct {
+		label string
+		th    theme.Theme
+	}{
+		{"color_ascii", theme.Default(true).WithASCII(true)},
+		{"nocolor_unicode", theme.NoColor()},
+		{"nocolor_ascii", theme.NoColor().WithASCII(true)},
+	} {
+		cm := NewModel(Config{Store: st, Mode: ModeStdin, Theme: &tc.th, ASCII: tc.th.IsASCII()})
+		cm.table.SetLocation(time.UTC)
+		n, _ := cm.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+		cm = n.(Model)
+		cm, _ = pressKey(cm, keyContext())
+
+		view := cm.View().Content
+		if tc.th.IsNoColor() && strings.Contains(view, "\x1b") {
+			t.Fatalf("context/%s emitted ANSI: %q", tc.label, view)
+		}
+		plain := ingest.StripControl(view)
+		wantTableBadge := "#a94f…c2"
+		if tc.th.IsASCII() {
+			wantTableBadge = "#a94..c2"
+			for i := 0; i < len(plain); i++ {
+				if plain[i] > 0x7e {
+					t.Fatalf("context/%s emitted non-ASCII byte 0x%02x:\n%s", tc.label, plain[i], plain)
+				}
+			}
+			if narrowBar := ingest.StripControl(cm.renderContextBar(24)); !strings.Contains(narrowBar, "...") {
+				t.Errorf("context/%s narrow ASCII bar missing '...' truncation: %q", tc.label, narrowBar)
+			}
+		}
+		if !strings.Contains(plain, "trace #"+longTrace) {
+			t.Errorf("context/%s missing full trace ID 'trace #%s':\n%s", tc.label, longTrace, plain)
+		}
+		if !strings.Contains(plain, wantTableBadge) {
+			t.Errorf("context/%s missing table short badge %q:\n%s", tc.label, wantTableBadge, plain)
+		}
+	}
+}
