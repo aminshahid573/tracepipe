@@ -22,6 +22,7 @@ import (
 type traceViewSnapshot struct {
 	search             filter.Search
 	levels             filter.LevelFilter
+	services           filter.ServiceFilter
 	preErrorsLevels    filter.LevelFilter
 	hasPreErrorsLevels bool
 	preFilterScroll    *scrollSnapshot
@@ -133,6 +134,8 @@ func (m *Model) openWaterfall() {
 		m.searchInput.Blur()
 		m.searchErr = ""
 		m.editCancel = nil
+		m.servicePickerOpen = false
+		m.servicePicker.Close()
 
 		m.trace.waterfall = true
 		m.resizeTable()
@@ -161,6 +164,7 @@ func (m *Model) enterTrace(entry store.StoredEntry, asWaterfall bool) {
 	snap := traceViewSnapshot{
 		search:             m.filter.search,
 		levels:             m.filter.levels,
+		services:           m.filter.services,
 		preErrorsLevels:    m.preErrorsLevels,
 		hasPreErrorsLevels: m.hasPreErrorsLevels,
 		preFilterScroll:    savedPreFilterScroll,
@@ -171,16 +175,19 @@ func (m *Model) enterTrace(entry store.StoredEntry, asWaterfall bool) {
 		pending:            m.filter.pending,
 	}
 
-	// Clear active search and level filters so trace/waterfall view reveals the
-	// full request across all services and severity levels.
+	// Clear active search, level, and service filters so trace/waterfall view
+	// reveals the full request across all services and severity levels.
 	m.searchOpen = false
 	m.searchInput.Blur()
 	m.searchErr = ""
 	m.searchRegex = false
 	m.searchInput.SetValue("")
 	m.editCancel = nil
+	m.servicePickerOpen = false
+	m.servicePicker.Close()
 	m.filter.search = filter.Search{}
 	m.filter.levels = filter.AllLevels()
+	m.filter.services = filter.AllServices()
 	m.preErrorsLevels = filter.AllLevels()
 	m.hasPreErrorsLevels = false
 	m.preFilterScroll = nil
@@ -237,9 +244,12 @@ func (m *Model) exitTraceView() tea.Cmd {
 	m.searchInput.Blur()
 	m.searchErr = ""
 	m.editCancel = nil
+	m.servicePickerOpen = false
+	m.servicePicker.Close()
 
 	m.filter.search = saved.search
 	m.filter.levels = saved.levels
+	m.filter.services = saved.services
 	m.preErrorsLevels = saved.preErrorsLevels
 	m.hasPreErrorsLevels = saved.hasPreErrorsLevels
 	m.preFilterScroll = saved.preFilterScroll
@@ -330,6 +340,9 @@ func (m *Model) syncTraceStore() bool {
 		fetched = m.trace.filtered[fetchStart:end]
 	}
 	m.table.ApplyFilteredSnapshot(totalRows, anchorIdx, fetchStart, windowStart, fetched)
+	if m.servicePickerOpen {
+		m.refreshServicePickerOptions()
+	}
 	m.updateEmptyText()
 	return st != prev
 }

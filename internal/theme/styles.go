@@ -37,6 +37,9 @@ type StatusStyles struct {
 	LevelChipInfo  lipgloss.Style
 	LevelChipWarn  lipgloss.Style
 	LevelChipError lipgloss.Style
+
+	ServiceChipPad lipgloss.Style
+	ServiceChip    lipgloss.Style
 }
 
 // TraceStyles holds cached styles for the trace pivot context bar.
@@ -200,6 +203,9 @@ func Build(pal Palette) Theme {
 			LevelChipInfo:  styleOn(pal.Info, pal.BgBase),
 			LevelChipWarn:  styleOn(pal.Warning, pal.BgBase).Bold(true),
 			LevelChipError: styleOn(pal.Destructive, pal.BgBase).Bold(true),
+
+			ServiceChipPad: styleOn(pal.FgMoreSubtle, pal.BgBase),
+			ServiceChip:    styleOn(pal.Accent, pal.BgBase).Bold(true),
 		},
 		Trace: TraceStyles{
 			Bar:    styleOn(pal.FgBase, pal.BgLeastVisible),
@@ -318,6 +324,8 @@ func buildNoColor(pal Palette) Theme {
 			LevelChipInfo:  plain,
 			LevelChipWarn:  plain,
 			LevelChipError: plain,
+			ServiceChipPad: plain,
+			ServiceChip:    plain,
 		},
 		Trace: TraceStyles{
 			Bar:    plain,
