@@ -273,10 +273,27 @@ func (m Model) renderRow(
 		writeCell(e.Level.Short(), cols.lvlW, false, rs.levelStyle(e.Level))
 	}
 
-	// TRACE (shortened like #a94f…c2 or #a94..c2 in ASCII mode).
+	// TRACE (short colored badge like #a94f…c2 or #a94..c2 in ASCII mode;
+	// degrades to plain grapheme-safe truncation when too narrow for a badge).
 	if cols.traceW > 0 {
-		traceStr := formatTraceIDWithIcons(e.TraceID, cols.traceW, m.icons)
-		writeCell(traceStr, cols.traceW, false, rs.trace)
+		if needGap {
+			b.WriteString(rs.gap.Render(" "))
+		}
+		cleanTrace := sanitizeSingleLine(e.TraceID)
+		traceStr, isBadge := m.icons.FormatTraceBadge(cleanTrace, cols.traceW)
+		if traceStr == "" {
+			b.WriteString(rs.gap.Render(strings.Repeat(" ", cols.traceW)))
+		} else {
+			st := rs.trace
+			if isBadge {
+				st = rs.traceStyle(cleanTrace)
+			}
+			b.WriteString(st.Render(traceStr))
+			if pad := cols.traceW - lipgloss.Width(traceStr); pad > 0 {
+				b.WriteString(rs.gap.Render(strings.Repeat(" ", pad)))
+			}
+		}
+		needGap = true
 	}
 
 	// DELTA (difference from previous displayed row; blank when either time is missing).
@@ -386,43 +403,7 @@ func formatTraceID(id string, width int) string {
 }
 
 func formatTraceIDWithIcons(id string, width int, ic theme.Icons) string {
-	clean := sanitizeSingleLine(id)
-	if clean == "" || width <= 0 {
-		return ""
-	}
-	prefixed := "#" + clean
-	if lipgloss.Width(prefixed) <= width {
-		return prefixed
-	}
-	ellip := ic.CompactEllip
-	ew := lipgloss.Width(ellip)
-	if ew <= 0 {
-		ellip = "."
-		ew = 1
-	}
-	if width <= 3+ew {
-		return ic.Truncate(prefixed, width)
-	}
-
-	// Middle-truncate ASCII trace IDs as #<head><ellip><tail> (tail = 2 chars).
-	if isASCII(clean) && len(clean) >= 6 {
-		tail := clean[len(clean)-2:]
-		budget := width - 3 - ew // '#' (1) + ellip (ew) + tail (2)
-		if budget >= 1 && budget < len(clean)-2 {
-			return "#" + clean[:budget] + ellip + tail
-		}
-	}
-
-	return ic.Truncate(prefixed, width)
-}
-
-func isASCII(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] >= 0x80 {
-			return false
-		}
-	}
-	return true
+	return ic.FormatTraceID(sanitizeSingleLine(id), width)
 }
 
 // formatDelta formats a duration between adjacent displayed rows compactly for

@@ -13,6 +13,21 @@ import (
 	"charm.land/lipgloss/v2"
 )
 
+const (
+	// ShortTraceBadgeWidth is the canonical cell width of a middle-truncated
+	// short trace ID badge such as "#a94f…c2" (Unicode) or "#a94..c2" (ASCII).
+	ShortTraceBadgeWidth = 8
+
+	// MaxCompactTraceBadgeWidth is the maximum cell width for an unshortened
+	// inline trace badge (matching the wide table TRACE column) before views
+	// switch to the short badge + plain full ID format.
+	MaxCompactTraceBadgeWidth = 10
+
+	// traceBadgeMinContrast is the minimum WCAG 2 contrast ratio required for
+	// trace badge foreground roles against Palette.BgLessVisible.
+	traceBadgeMinContrast = 3.0
+)
+
 // Icons holds the UI glyphs and dialog border used across chrome, tables,
 // waterfalls, inspectors, and overlays. UnicodeIcons is the default;
 // ASCIIIcons provides pure 7-bit printable ASCII fallbacks.
@@ -43,6 +58,7 @@ type Icons struct {
 	ArrowDown    string
 	ArrowLeft    string
 	ArrowRight   string
+	Arrow        string
 }
 
 // UnicodeIcons returns the default Unicode glyph set and rounded dialog border.
@@ -74,6 +90,7 @@ func UnicodeIcons() Icons {
 		ArrowDown:    "↓",
 		ArrowLeft:    "←",
 		ArrowRight:   "→",
+		Arrow:        "→",
 	}
 }
 
@@ -106,6 +123,7 @@ func ASCIIIcons() Icons {
 		ArrowDown:    "dn",
 		ArrowLeft:    "left",
 		ArrowRight:   "right",
+		Arrow:        "->",
 	}
 }
 
@@ -139,6 +157,60 @@ func (ic Icons) Truncate(s string, maxW int) string {
 	}
 	prefix := lipgloss.NewStyle().MaxWidth(maxW - ew).TabWidth(1).Render(s)
 	return prefix + ellip
+}
+
+// FormatTraceBadge formats a sanitized single-line correlation ID into a
+// trace badge fitting within maxW terminal cells, reporting whether the result
+// is a complete badge (isBadge == true) or degraded plain grapheme-safe
+// truncation (isBadge == false).
+//
+// Complete badges are either:
+//   - the full "#<id>" when it fits within maxW, or
+//   - a middle-truncated short badge of ShortTraceBadgeWidth cells such as
+//     "#a94f…c2" (Unicode) or "#a94..c2" (ASCII) when maxW >= ShortTraceBadgeWidth
+//     and cleanID is ASCII with length >= 6.
+//
+// When maxW is too small for a complete badge (or a non-ASCII ID must be
+// truncated), FormatTraceBadge degrades to plain grapheme-safe truncation
+// with isBadge == false so callers never paint a clipped badge.
+func (ic Icons) FormatTraceBadge(cleanID string, maxW int) (text string, isBadge bool) {
+	if cleanID == "" || maxW <= 0 {
+		return "", false
+	}
+	prefixed := "#" + cleanID
+	if lipgloss.Width(prefixed) <= maxW {
+		return prefixed, true
+	}
+	if maxW >= ShortTraceBadgeWidth && isASCIIString(cleanID) && len(cleanID) >= 6 {
+		ellip := ic.CompactEllip
+		ew := lipgloss.Width(ellip)
+		if ew <= 0 {
+			ellip = "."
+			ew = 1
+		}
+		budget := ShortTraceBadgeWidth - 3 - ew // '#' (1) + ellip (ew) + tail (2)
+		if budget >= 1 && budget < len(cleanID)-2 {
+			tail := cleanID[len(cleanID)-2:]
+			return "#" + cleanID[:budget] + ellip + tail, true
+		}
+	}
+	return ic.Truncate(prefixed, maxW), false
+}
+
+// FormatTraceID formats a sanitized single-line correlation ID to fit within
+// maxW terminal cells using FormatTraceBadge.
+func (ic Icons) FormatTraceID(cleanID string, maxW int) string {
+	text, _ := ic.FormatTraceBadge(cleanID, maxW)
+	return text
+}
+
+func isASCIIString(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
 }
 
 // Theme bundles a resolved Palette with pre-built, cached style groups and
@@ -341,6 +413,70 @@ func ServiceColorIndex(name string, count int) int {
 	}
 	h := fnv.New32a()
 	_, _ = h.Write([]byte(name))
+	return int(h.Sum32()) % count
+}
+
+// TracePalette returns the theme's deterministic, deduplicated slice of
+// non-error role colors that meet WCAG >= 3:1 contrast against BgLessVisible
+// for trace ID badges. Returns nil when NoColor is active.
+func (t Theme) TracePalette() []color.Color {
+	if t.Palette.NoColor {
+		return nil
+	}
+	p := t.Palette
+	candidates := []color.Color{
+		p.Accent,
+		p.Info,
+		p.Keyword,
+		p.Secondary,
+		p.Success,
+		p.WarningSubtle,
+		p.Warning,
+		p.Primary,
+	}
+	dedup := make([]color.Color, 0, len(candidates))
+	for _, c := range candidates {
+		if c == nil || containsColor(dedup, c) {
+			continue
+		}
+		dedup = append(dedup, c)
+	}
+	if p.BgLessVisible == nil {
+		return dedup
+	}
+	passing := make([]color.Color, 0, len(dedup))
+	for _, c := range dedup {
+		if contrastRatio(c, p.BgLessVisible) >= traceBadgeMinContrast {
+			passing = append(passing, c)
+		}
+	}
+	if len(passing) >= 2 {
+		return passing
+	}
+	return dedup
+}
+
+// TraceColor returns a deterministic role color for trace ID id using FNV-1a
+// over TracePalette(). Returns nil for empty IDs or NoColor.
+func (t Theme) TraceColor(id string) color.Color {
+	if id == "" || t.Palette.NoColor {
+		return nil
+	}
+	pal := t.TracePalette()
+	if len(pal) == 0 {
+		return nil
+	}
+	return pal[TraceColorIndex(id, len(pal))]
+}
+
+// TraceColorIndex maps a correlation ID deterministically onto [0, count)
+// using FNV-1a. Returns -1 when id is empty or count <= 0.
+func TraceColorIndex(id string, count int) int {
+	if id == "" || count <= 0 {
+		return -1
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(id))
 	return int(h.Sum32()) % count
 }
 

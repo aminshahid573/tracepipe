@@ -687,3 +687,149 @@ func TestInspectorServiceColorAndASCIIFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestInspectorTraceBadgesConsistencyASCIIAndNoColor(t *testing.T) {
+	const longTrace = "a94f1234567890abcdef1234567890c2"
+	seLong := makeStoredFromLine(
+		1,
+		`{"time":"2026-12-24T10:00:00.250Z","level":"INFO","msg":"charge completed","service":"payments","trace_id":"`+longTrace+`"}`,
+		"app.jsonl",
+	)
+	seShort := makeStoredFromLine(
+		2,
+		`{"time":"2026-12-24T10:00:00.260Z","level":"INFO","msg":"ok","service":"payments","trace_id":"tr-7"}`,
+		"app.jsonl",
+	)
+
+	sgrFG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("38;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+	sgrBG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("48;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+
+	for _, name := range theme.BuiltinNames() {
+		th, err := theme.ByName(name)
+		if err != nil {
+			t.Fatalf("ByName(%q): %v", name, err)
+		}
+		st := StylesFromTheme(th)
+		if got, want := st.TraceStyle(longTrace).GetForeground(), th.TraceColor(longTrace); got != want {
+			t.Errorf("theme %q inspector TraceStyle FG = %v, want %v", name, got, want)
+		}
+		if got := st.TraceStyle(longTrace).GetBackground(); got != th.Palette.BgLessVisible {
+			t.Errorf("theme %q inspector TraceStyle BG = %v, want BgLessVisible", name, got)
+		}
+
+		// Long trace ID shows short colored badge (#a94f…c2) + plain full ID (not a wide colored fill).
+		m := NewWithTheme(th)
+		m.SetSize(100, 24)
+		m.SetEntry(seLong)
+		content, _, _ := m.Render()
+		var traceLine string
+		for _, line := range strings.Split(content, "\n") {
+			if strings.Contains(ingest.StripControl(line), "Trace:") {
+				traceLine = line
+				break
+			}
+		}
+		if traceLine == "" {
+			t.Fatalf("theme %q inspector missing Trace: line", name)
+		}
+		plainLine := ingest.StripControl(traceLine)
+		wantTraceText := "#a94f…c2 → " + longTrace
+		if !strings.Contains(plainLine, wantTraceText) {
+			t.Errorf("theme %q inspector Trace line = %q, want %q", name, plainLine, wantTraceText)
+		}
+		if pt := m.PlainText(); !strings.Contains(pt, "Trace: "+wantTraceText) {
+			t.Errorf("theme %q inspector PlainText missing %q:\n%s", name, "Trace: "+wantTraceText, pt)
+		}
+		badgeBG := sgrBG(th.Palette.BgLessVisible)
+		badgeFG := sgrFG(th.TraceColor(longTrace))
+		if !strings.Contains(traceLine, badgeBG) || !strings.Contains(traceLine, badgeFG) {
+			t.Errorf("theme %q inspector Trace badge missing BgLessVisible/TraceColor: %q", name, traceLine)
+		}
+		// Full ID portion must sit on plain BgBase, NOT a wide BgLessVisible fill.
+		idxFull := strings.Index(traceLine, longTrace)
+		idxBadge := strings.Index(traceLine, "#a94f")
+		if idxBadge < 0 || idxFull <= idxBadge {
+			t.Fatalf("theme %q inspector missing badge/full trace positions in styled line", name)
+		}
+		between := traceLine[idxBadge:idxFull]
+		if !strings.Contains(between, sgrBG(th.Palette.BgBase)) {
+			t.Errorf("theme %q inspector full ID should sit on plain BgBase, not wide badge fill: %q", name, between)
+		}
+
+		// Short trace ID renders compact #tr-7 badge without redundant repeat.
+		m.SetEntry(seShort)
+		shortContent, _, _ := m.Render()
+		shortPlain := ingest.StripControl(shortContent)
+		if !strings.Contains(shortPlain, "#tr-7") || strings.Contains(shortPlain, "#tr-7 tr-7") {
+			t.Errorf("theme %q inspector short trace ID = %q", name, shortPlain)
+		}
+	}
+
+	// Narrow inspector modal where badge cannot fit on Trace: line degrades to plain text (no clipped badge).
+	th := theme.Default(true)
+	nm := NewWithTheme(th)
+	nm.SetSize(22, 20)
+	nm.SetEntry(seLong)
+	narrowContent, _, _ := nm.Render()
+	for _, line := range strings.Split(narrowContent, "\n") {
+		if strings.Contains(ingest.StripControl(line), "Trace:") && strings.Contains(line, sgrBG(th.Palette.BgLessVisible)) {
+			t.Errorf("narrow inspector should degrade Trace line to plain text, got clipped badge: %q", line)
+		}
+	}
+
+	// ASCII + NO_COLOR checks on long trace ID.
+	for _, tc := range []struct {
+		name string
+		th   theme.Theme
+	}{
+		{"color_ascii", theme.Default(true).WithASCII(true)},
+		{"nocolor_unicode", theme.NoColor()},
+		{"nocolor_ascii", theme.NoColor().WithASCII(true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewWithTheme(tc.th)
+			m.SetSize(100, 24)
+			m.SetEntry(seLong)
+
+			content, _, _ := m.Render()
+			if tc.th.IsNoColor() && strings.Contains(content, "\x1b") {
+				t.Fatalf("%s emitted ANSI: %q", tc.name, content)
+			}
+			plain := ingest.StripControl(content)
+			wantBadge := "#a94f…c2"
+			wantArrow := "→"
+			if tc.th.IsASCII() {
+				wantBadge = "#a94..c2"
+				wantArrow = "->"
+				for i := 0; i < len(plain); i++ {
+					if plain[i] > 0x7e {
+						t.Fatalf("%s rendered non-ASCII byte 0x%02x:\n%s", tc.name, plain[i], plain)
+					}
+				}
+				pt := m.PlainText()
+				for i := 0; i < len(pt); i++ {
+					if pt[i] > 0x7e {
+						t.Fatalf("%s PlainText non-ASCII byte 0x%02x:\n%s", tc.name, pt[i], pt)
+					}
+				}
+			}
+			wantTrace := wantBadge + " " + wantArrow + " " + longTrace
+			if !strings.Contains(plain, wantTrace) {
+				t.Errorf("%s missing %q in inspector:\n%s", tc.name, wantTrace, plain)
+			}
+			if pt := m.PlainText(); !strings.Contains(pt, "Trace: "+wantTrace) {
+				t.Errorf("%s missing %q in PlainText:\n%s", tc.name, "Trace: "+wantTrace, pt)
+			}
+		})
+	}
+}

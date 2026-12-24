@@ -39,6 +39,7 @@ type Styles struct {
 	Notice      lipgloss.Style
 
 	Services []lipgloss.Style
+	Traces   []lipgloss.Style
 }
 
 // DefaultStyles returns the default inspector styles for light or dark mode.
@@ -73,6 +74,7 @@ func StylesFromTheme(t theme.Theme) Styles {
 			RawText:      plain,
 			Notice:       plain,
 			Services:     []lipgloss.Style{plain},
+			Traces:       []lipgloss.Style{plain},
 		}
 	}
 
@@ -89,6 +91,11 @@ func StylesFromTheme(t theme.Theme) Styles {
 	services := make([]lipgloss.Style, len(svcPalette))
 	for i, c := range svcPalette {
 		services[i] = onSurface(c)
+	}
+	tracePalette := t.TracePalette()
+	traces := make([]lipgloss.Style, len(tracePalette))
+	for i, c := range tracePalette {
+		traces[i] = lipgloss.NewStyle().Foreground(c).Background(p.BgLessVisible)
 	}
 
 	return Styles{
@@ -118,6 +125,7 @@ func StylesFromTheme(t theme.Theme) Styles {
 		Notice:      onSurface(p.FgMoreSubtle),
 
 		Services: services,
+		Traces:   traces,
 	}
 }
 
@@ -129,6 +137,15 @@ func (s Styles) ServiceStyle(name string) lipgloss.Style {
 		return s.MetaValue
 	}
 	return s.Services[idx]
+}
+
+// TraceStyle returns the deterministic badge style for a correlation ID.
+func (s Styles) TraceStyle(id string) lipgloss.Style {
+	idx := theme.TraceColorIndex(id, len(s.Traces))
+	if idx < 0 {
+		return s.MetaValue
+	}
+	return s.Traces[idx]
 }
 
 // LevelStyle returns the semantic style for lvl on the dialog surface.

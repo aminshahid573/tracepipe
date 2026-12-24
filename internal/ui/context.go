@@ -625,12 +625,36 @@ func (m Model) renderContextBar(width int) string {
 	leftBuf.WriteString(badge)
 	leftW := badgeW
 	if scopeBudget > 0 && scopeFull != "" {
-		scopeShown := truncateInlineWithIcons(scopeFull, scopeBudget, m.theme.Icons)
-		scopeW := lipgloss.Width(scopeShown)
-		if leftW+1+scopeW <= innerW-rightW {
-			leftBuf.WriteString(space)
-			leftBuf.WriteString(ts.ID.Render(scopeShown))
-			leftW += 1 + scopeW
+		if m.context.scope == ContextScopeTrace {
+			cleanID := sanitizeInline(m.context.scopeValue)
+			const tracePrefix = "trace "
+			const prefixW = len(tracePrefix)
+			idFullW := lipgloss.Width("#" + cleanID)
+			showPrefix := cleanID != "" && prefixW+idFullW <= scopeBudget
+			var scopeRendered string
+			var scopeW int
+			if showPrefix {
+				idStr, iw := renderInlineTraceBadge(m.theme, cleanID, scopeBudget-prefixW)
+				if iw > 0 {
+					scopeRendered = ts.Muted.Render(tracePrefix) + idStr
+					scopeW = prefixW + iw
+				}
+			} else if cleanID != "" {
+				scopeRendered, scopeW = renderInlineTraceBadge(m.theme, cleanID, scopeBudget)
+			}
+			if scopeW > 0 && leftW+1+scopeW <= innerW-rightW {
+				leftBuf.WriteString(space)
+				leftBuf.WriteString(scopeRendered)
+				leftW += 1 + scopeW
+			}
+		} else {
+			scopeShown := truncateInlineWithIcons(scopeFull, scopeBudget, m.theme.Icons)
+			scopeW := lipgloss.Width(scopeShown)
+			if leftW+1+scopeW <= innerW-rightW {
+				leftBuf.WriteString(space)
+				leftBuf.WriteString(ts.ID.Render(scopeShown))
+				leftW += 1 + scopeW
+			}
 		}
 	}
 	leftStr := leftBuf.String()

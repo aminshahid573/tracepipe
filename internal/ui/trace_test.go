@@ -997,3 +997,136 @@ func TestModelTraceExitRescansWhenPreTraceFilterCacheIncomplete(t *testing.T) {
 		t.Fatalf("after rescan: rows = %d, want 5 errors", m.Table().TotalRows())
 	}
 }
+
+func TestTraceAndWaterfallBarBadgesConsistencyNarrowASCIIAndNoColor(t *testing.T) {
+	base := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	const longTrace = "a94f1c8e2b0d4f7a91c3e5b7d9f1a2c2"
+	st := store.New(store.Config{MaxEntries: 50})
+	st.AppendBatch([]parser.Entry{
+		{
+			Time: base, HasTime: true, Level: parser.LevelInfo, Service: "gateway",
+			TraceID: longTrace, SpanID: "sp-root", Duration: 120 * time.Millisecond, HasDuration: true,
+			Message: "root request",
+		},
+		{
+			Time: base.Add(40 * time.Millisecond), HasTime: true, Level: parser.LevelError, Service: "payments",
+			TraceID: longTrace, SpanID: "sp-pay", ParentSpanID: "sp-root", Duration: 80 * time.Millisecond, HasDuration: true,
+			Message: "charge failed",
+		},
+	})
+
+	sgrFG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("38;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+	sgrBG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("48;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+
+	th := theme.Default(true)
+	badgeBG := sgrBG(th.Palette.BgLessVisible)
+	badgeFG := sgrFG(th.TraceColor(longTrace))
+	barBG := sgrBG(th.Palette.BgLeastVisible)
+
+	for _, mode := range []struct {
+		name string
+		key  tea.KeyPressMsg
+	}{
+		{"trace", tea.KeyPressMsg{Code: 't', Text: "t"}},
+		{"waterfall", tea.KeyPressMsg{Code: 'w', Text: "w"}},
+	} {
+		t.Run(mode.name, func(t *testing.T) {
+			m := NewModel(Config{Store: st, Mode: ModeStdin, Theme: &th})
+			m.table.SetLocation(time.UTC)
+			next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+			m = next.(Model)
+			next, _ = m.Update(mode.key)
+			m = next.(Model)
+
+			// Wide bar (120 cols): single full expanded #<trace-id> with deterministic
+			// trace foreground color on the bar background (no wide BgLessVisible fill,
+			// and no duplicated short badge).
+			barWide := m.renderTraceBar(118)
+			if gotW := lipgloss.Width(barWide); gotW != 118 {
+				t.Fatalf("wide trace bar width = %d, want 118", gotW)
+			}
+			plainWide := ingest.StripControl(barWide)
+			if !strings.Contains(plainWide, "#"+longTrace) {
+				t.Errorf("wide bar missing '#%s': %q", longTrace, plainWide)
+			}
+			if strings.Contains(plainWide, "#a94f…c2") {
+				t.Errorf("wide bar should not duplicate short badge alongside full ID: %q", plainWide)
+			}
+			if !strings.Contains(barWide, badgeFG) || !strings.Contains(barWide, barBG) {
+				t.Errorf("wide bar missing deterministic TraceColor FG / bar BG: %q", barWide)
+			}
+			if strings.Contains(barWide, badgeBG) {
+				t.Errorf("wide bar should not paint a wide BgLessVisible fill on full ID: %q", barWide)
+			}
+
+			// Narrow bar where full ID does not fit: degrades to plain grapheme-safe
+			// truncation using plain Trace.ID (no BgLessVisible, no TraceColor).
+			barNarrow := m.renderTraceBar(24)
+			if gotW := lipgloss.Width(barNarrow); gotW != 24 {
+				t.Fatalf("narrow bar width = %d, want 24", gotW)
+			}
+			if strings.Contains(barNarrow, badgeBG) || strings.Contains(barNarrow, badgeFG) {
+				t.Errorf("narrow bar should degrade to plain truncation, got styled ID: %q", barNarrow)
+			}
+			if !strings.Contains(ingest.StripControl(barNarrow), "…") {
+				t.Errorf("narrow bar missing ellipsis in plain truncation: %q", ingest.StripControl(barNarrow))
+			}
+
+			// ASCII + NO_COLOR checks across the full view.
+			for _, tc := range []struct {
+				label string
+				th    theme.Theme
+			}{
+				{"color_ascii", theme.Default(true).WithASCII(true)},
+				{"nocolor_unicode", theme.NoColor()},
+				{"nocolor_ascii", theme.NoColor().WithASCII(true)},
+			} {
+				tm := NewModel(Config{Store: st, Mode: ModeStdin, Theme: &tc.th, ASCII: tc.th.IsASCII()})
+				tm.table.SetLocation(time.UTC)
+				n, _ := tm.Update(tea.WindowSizeMsg{Width: 120, Height: 24})
+				tm = n.(Model)
+				n, _ = tm.Update(mode.key)
+				tm = n.(Model)
+
+				view := tm.View().Content
+				if tc.th.IsNoColor() && strings.Contains(view, "\x1b") {
+					t.Fatalf("%s/%s emitted ANSI: %q", mode.name, tc.label, view)
+				}
+				plain := ingest.StripControl(view)
+				if tc.th.IsASCII() {
+					for i := 0; i < len(plain); i++ {
+						if plain[i] > 0x7e {
+							t.Fatalf("%s/%s emitted non-ASCII byte 0x%02x:\n%s", mode.name, tc.label, plain[i], plain)
+						}
+					}
+					if narrowBar := ingest.StripControl(tm.renderTraceBar(24)); !strings.Contains(narrowBar, "...") {
+						t.Errorf("%s/%s narrow ASCII bar missing '...' truncation: %q", mode.name, tc.label, narrowBar)
+					}
+				}
+				if !strings.Contains(plain, "#"+longTrace) {
+					t.Errorf("%s/%s missing full trace ID '#%s':\n%s", mode.name, tc.label, longTrace, plain)
+				}
+				// Table rows inside trace view still use the short badge (#a94f…c2 / #a94..c2).
+				if mode.name == "trace" {
+					wantTableBadge := "#a94f…c2"
+					if tc.th.IsASCII() {
+						wantTableBadge = "#a94..c2"
+					}
+					if !strings.Contains(plain, wantTableBadge) {
+						t.Errorf("%s/%s missing table short badge %q:\n%s", mode.name, tc.label, wantTableBadge, plain)
+					}
+				}
+			}
+		})
+	}
+}
