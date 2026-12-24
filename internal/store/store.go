@@ -57,6 +57,7 @@ type Store struct {
 	ring           *RingBuffer
 	index          *CorrelationIndex
 	services       *ServiceIndex
+	errors         *ErrorIndex
 	totalIngested  uint64
 	evictedByCount uint64
 	evictedByBytes uint64
@@ -70,6 +71,7 @@ func New(cfg Config) *Store {
 		ring:     NewRingBuffer(cfg.MaxEntries, cfg.MaxBytes),
 		index:    NewCorrelationIndex(),
 		services: NewServiceIndex(),
+		errors:   NewErrorIndex(),
 		notifyCh: make(chan struct{}, 1),
 	}
 }
@@ -120,10 +122,16 @@ func (s *Store) appendLocked(entry parser.Entry) StoredEntry {
 		}
 		s.index.Remove(ev.Entry.Entry.TraceID, ev.Entry.Seq)
 		s.services.Remove(ev.Entry.Entry.Service, ev.Entry.Entry.Level)
+		if ev.Entry.Entry.Level == parser.LevelError {
+			s.errors.Remove(ev.Entry.Seq)
+		}
 	})
 	s.totalIngested++
 	s.index.Add(stored.Entry.TraceID, stored.Seq)
 	s.services.Add(stored.Entry.Service, stored.Entry.Level)
+	if stored.Entry.Level == parser.LevelError {
+		s.errors.Add(stored.Seq)
+	}
 	return stored
 }
 
@@ -394,6 +402,210 @@ func (s *Store) TraceLen(traceID string) int {
 	return n
 }
 
+func (s *Store) statsLocked() Stats {
+	return Stats{
+		TotalIngested:  s.totalIngested,
+		LiveEntries:    s.ring.Len(),
+		LiveBytes:      s.ring.Bytes(),
+		EvictedByCount: s.evictedByCount,
+		EvictedByBytes: s.evictedByBytes,
+		Dropped:        s.dropped.Load(),
+		OldestSeq:      s.ring.OldestSeq(),
+		NewestSeq:      s.ring.NewestSeq(),
+		ActiveTraces:   s.index.TraceCount(),
+	}
+}
+
+// NextError locates the next live ERROR entry strictly after afterSeq (and
+// <= maxSeq when maxSeq > 0), wrapping to the earliest error in range when no
+// later error exists. It also returns the store's current OldestSeq under the
+// same read lock so callers can compute the target row index consistently.
+func (s *Store) NextError(afterSeq, maxSeq uint64) (seq uint64, oldestSeq uint64, wrapped bool, found bool) {
+	s.mu.RLock()
+	oldestSeq = s.ring.OldestSeq()
+	seq, wrapped, found = s.errors.Next(afterSeq, maxSeq)
+	s.mu.RUnlock()
+	return seq, oldestSeq, wrapped, found
+}
+
+// PrevError locates the previous live ERROR entry strictly before beforeSeq
+// (and <= maxSeq when maxSeq > 0), wrapping to the latest error in range when
+// no earlier error exists. It also returns the store's current OldestSeq under
+// the same read lock.
+func (s *Store) PrevError(beforeSeq, maxSeq uint64) (seq uint64, oldestSeq uint64, wrapped bool, found bool) {
+	s.mu.RLock()
+	oldestSeq = s.ring.OldestSeq()
+	seq, wrapped, found = s.errors.Prev(beforeSeq, maxSeq)
+	s.mu.RUnlock()
+	return seq, oldestSeq, wrapped, found
+}
+
+// FindErrorInSeqs locates the next (forward == true) or previous (forward ==
+// false) live ERROR entry in seqs relative to cursor, wrapping around the ends
+// of seqs. Returns:
+//   - found == false: no live ERROR entry exists in seqs
+//   - found == true, idx == cursor, wrapped == false: seqs[cursor] is the sole error
+//   - found == true, idx != cursor: target index and seq (wrapped == true if wrapped)
+func (s *Store) FindErrorInSeqs(seqs []uint64, cursor int, forward bool) (idx int, seq uint64, wrapped bool, found bool) {
+	if len(seqs) == 0 {
+		return -1, 0, false, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	if s.errors.Count() == 0 {
+		return -1, 0, false, false
+	}
+	if cursor < 0 {
+		cursor = 0
+	}
+	if cursor >= len(seqs) {
+		cursor = len(seqs) - 1
+	}
+
+	isErr := func(id uint64) bool {
+		e, ok := s.ring.Get(id)
+		return ok && e.Entry.Level == parser.LevelError
+	}
+
+	if forward {
+		for i := cursor + 1; i < len(seqs); i++ {
+			if isErr(seqs[i]) {
+				return i, seqs[i], false, true
+			}
+		}
+		for i := 0; i < cursor; i++ {
+			if isErr(seqs[i]) {
+				return i, seqs[i], true, true
+			}
+		}
+	} else {
+		for i := cursor - 1; i >= 0; i-- {
+			if isErr(seqs[i]) {
+				return i, seqs[i], false, true
+			}
+		}
+		for i := len(seqs) - 1; i > cursor; i-- {
+			if isErr(seqs[i]) {
+				return i, seqs[i], true, true
+			}
+		}
+	}
+
+	if isErr(seqs[cursor]) {
+		return cursor, seqs[cursor], false, true
+	}
+	return -1, 0, false, false
+}
+
+// SnapshotContextByService atomically captures Stats and up to radius entries
+// immediately before and up to radius entries immediately after anchorSeq that
+// match service (bounded by Seq <= maxSeq when maxSeq > 0), returned in stream
+// order. Reports anchorFound == false if anchorSeq is missing, evicted, above
+// maxSeq, or does not belong to service.
+func (s *Store) SnapshotContextByService(
+	anchorSeq uint64,
+	service string,
+	radius int,
+	maxSeq uint64,
+) (Stats, []StoredEntry, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	st := s.statsLocked()
+	if anchorSeq == 0 || service == "" || s.ring.Len() == 0 {
+		return st, nil, false
+	}
+	if maxSeq > 0 && anchorSeq > maxSeq {
+		return st, nil, false
+	}
+	anchor, ok := s.ring.Get(anchorSeq)
+	if !ok || anchor.Entry.Service != service {
+		return st, nil, false
+	}
+	if radius < 0 {
+		radius = 0
+	}
+
+	oldest := s.ring.OldestSeq()
+	anchorIdx := int(anchorSeq - oldest)
+	endIdx := s.ring.Len()
+	if maxSeq > 0 {
+		if maxEnd := int(maxSeq-oldest) + 1; maxEnd < endIdx {
+			endIdx = maxEnd
+		}
+	}
+
+	before := make([]StoredEntry, 0, radius)
+	for i := anchorIdx - 1; i >= 0 && len(before) < radius; i-- {
+		if e, ok := s.ring.At(i); ok && e.Entry.Service == service {
+			before = append(before, e)
+		}
+	}
+	for i, j := 0, len(before)-1; i < j; i, j = i+1, j-1 {
+		before[i], before[j] = before[j], before[i]
+	}
+
+	after := make([]StoredEntry, 0, radius)
+	for i := anchorIdx + 1; i < endIdx && len(after) < radius; i++ {
+		if e, ok := s.ring.At(i); ok && e.Entry.Service == service {
+			after = append(after, e)
+		}
+	}
+
+	out := make([]StoredEntry, 0, len(before)+1+len(after))
+	out = append(out, before...)
+	out = append(out, anchor)
+	out = append(out, after...)
+	return st, out, true
+}
+
+// SnapshotContextStream atomically captures Stats and up to radius entries
+// immediately before and up to radius entries immediately after anchorSeq in
+// the unfiltered stream (bounded by Seq <= maxSeq when maxSeq > 0). Reports
+// anchorFound == false if anchorSeq is missing, evicted, or above maxSeq.
+func (s *Store) SnapshotContextStream(
+	anchorSeq uint64,
+	radius int,
+	maxSeq uint64,
+) (Stats, []StoredEntry, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	st := s.statsLocked()
+	if anchorSeq == 0 || s.ring.Len() == 0 {
+		return st, nil, false
+	}
+	if maxSeq > 0 && anchorSeq > maxSeq {
+		return st, nil, false
+	}
+	if _, ok := s.ring.Get(anchorSeq); !ok {
+		return st, nil, false
+	}
+	if radius < 0 {
+		radius = 0
+	}
+
+	oldest := s.ring.OldestSeq()
+	anchorIdx := int(anchorSeq - oldest)
+	endIdx := s.ring.Len()
+	if maxSeq > 0 {
+		if maxEnd := int(maxSeq-oldest) + 1; maxEnd < endIdx {
+			endIdx = maxEnd
+		}
+	}
+
+	start := anchorIdx - radius
+	if start < 0 {
+		start = 0
+	}
+	end := anchorIdx + radius + 1
+	if end > endIdx {
+		end = endIdx
+	}
+	return st, s.ring.Slice(start, end), true
+}
+
 // Services returns live entry and error counts for every non-empty service
 // currently present in the ring buffer, sorted ascending by service name.
 func (s *Store) Services() []ServiceSummary {
@@ -413,6 +625,7 @@ func (s *Store) Reset() {
 	s.ring.Clear()
 	s.index.Clear()
 	s.services.Clear()
+	s.errors.Clear()
 	s.totalIngested = 0
 	s.evictedByCount = 0
 	s.evictedByBytes = 0

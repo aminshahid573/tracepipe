@@ -206,6 +206,39 @@ func (m *Model) ClickRow(relY int) bool {
 	return m.cursor != oldCursor || m.follow != oldFollow
 }
 
+// JumpTo selects logical row idx (with sequence ID seq) and disables follow
+// mode so the jumped-to entry remains anchored while new logs arrive. If idx
+// is already visible in the current viewport, the scroll offset stays put;
+// otherwise the viewport centers vertically on idx.
+func (m *Model) JumpTo(idx int, seq uint64) bool {
+	if m.totalRows <= 0 {
+		return false
+	}
+	oldCursor, oldOffset, oldFollow, oldSeq := m.cursor, m.offset, m.follow, m.selectedSeq
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= m.totalRows {
+		idx = m.totalRows - 1
+	}
+
+	m.follow = false
+	m.cursor = idx
+	m.selectedSeq = seq
+
+	bh := m.BodyHeight()
+	if bh <= 0 {
+		m.offset = m.cursor
+	} else if m.cursor < m.offset || m.cursor >= m.offset+bh {
+		m.offset = m.cursor - bh/2
+		m.clampOffset(bh)
+	} else {
+		m.clampOffset(bh)
+	}
+
+	return m.cursor != oldCursor || m.offset != oldOffset || m.follow != oldFollow || m.selectedSeq != oldSeq
+}
+
 func (m *Model) scrollBy(delta int) bool {
 	if delta == 0 || m.totalRows <= 0 {
 		return false

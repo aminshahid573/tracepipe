@@ -215,9 +215,15 @@ func (m Model) renderRow(
 
 	var b strings.Builder
 	if cols.showMarker {
-		if selected {
+		isAnchor := m.anchorSeq != 0 && row.Seq == m.anchorSeq
+		switch {
+		case selected && isAnchor:
+			b.WriteString(rs.marker.Render(">*"))
+		case selected:
 			b.WriteString(rs.marker.Render("> "))
-		} else {
+		case isAnchor:
+			b.WriteString(rs.marker.Render("* "))
+		default:
 			b.WriteString(rs.gap.Render("  "))
 		}
 	}

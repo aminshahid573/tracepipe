@@ -16,6 +16,8 @@ type KeyMap struct {
 	PageDown        key.Binding
 	GotoTop         key.Binding
 	GotoBottom      key.Binding
+	NextError       key.Binding
+	PrevError       key.Binding
 	MouseScroll     key.Binding
 	MouseSelect     key.Binding
 	Pause           key.Binding
@@ -29,6 +31,7 @@ type KeyMap struct {
 	ServicePicker   key.Binding
 	TracePivot      key.Binding
 	Waterfall       key.Binding
+	Context         key.Binding
 	Confirm         key.Binding
 	ToggleRaw       key.Binding
 	ScrollLeft      key.Binding
@@ -75,6 +78,14 @@ func DefaultKeyMap() KeyMap {
 		GotoBottom: key.NewBinding(
 			key.WithKeys("G", "end"),
 			key.WithHelp("G/end", "bottom"),
+		),
+		NextError: key.NewBinding(
+			key.WithKeys("n"),
+			key.WithHelp("n", "next error"),
+		),
+		PrevError: key.NewBinding(
+			key.WithKeys("N", "shift+n"),
+			key.WithHelp("N", "prev error"),
 		),
 		MouseScroll: key.NewBinding(
 			key.WithKeys("wheel"),
@@ -127,6 +138,10 @@ func DefaultKeyMap() KeyMap {
 		Waterfall: key.NewBinding(
 			key.WithKeys("w"),
 			key.WithHelp("w", "waterfall"),
+		),
+		Context: key.NewBinding(
+			key.WithKeys("c"),
+			key.WithHelp("c", "context (±5)"),
 		),
 		Confirm: key.NewBinding(
 			key.WithKeys("enter"),
@@ -204,6 +219,8 @@ func (k KeyMap) HelpSections() []overlays.HelpSection {
 				k.PageUp,
 				k.GotoTop,
 				k.GotoBottom,
+				k.NextError,
+				k.PrevError,
 				k.MouseScroll,
 				k.MouseSelect,
 			),
@@ -222,6 +239,7 @@ func (k KeyMap) HelpSections() []overlays.HelpSection {
 				k.ErrorsOnly,
 				k.TracePivot,
 				k.Waterfall,
+				k.Context,
 				k.ServicePicker,
 				k.Back,
 			),

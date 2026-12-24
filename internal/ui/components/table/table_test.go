@@ -1112,3 +1112,125 @@ func TestTableNoColorEmitsZeroANSI(t *testing.T) {
 		t.Errorf("NO_COLOR selected row missing content: %q", lines[2])
 	}
 }
+
+func TestTableJumpToAndAnchorMarkerAlignment(t *testing.T) {
+	base := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	entries := make([]store.StoredEntry, 30)
+	for i := range entries {
+		entries[i] = store.StoredEntry{
+			Seq: uint64(i + 1),
+			Entry: parser.Entry{
+				Time:    base.Add(time.Duration(i) * 10 * time.Millisecond),
+				HasTime: true,
+				Level:   parser.LevelInfo,
+				Service: "api",
+				TraceID: "tr-1",
+				Message: fmt.Sprintf("row-%02d", i+1),
+			},
+		}
+	}
+
+	// 1. JumpTo disables follow, centers off-screen targets, and preserves offset for on-screen targets.
+	m := NewWithTheme(theme.NoColor())
+	m.SetLocation(time.UTC)
+	m.SetSize(80, 7) // header + 6 body rows
+	m.SetWindow(len(entries), 1, 24, entries[24:30], entries[23].Entry.Time, true)
+	if !m.Follow() || m.Cursor() != 29 || m.Offset() != 24 {
+		t.Fatalf("initial follow state = (follow=%v cur=%d off=%d)", m.Follow(), m.Cursor(), m.Offset())
+	}
+
+	// Off-screen jump to row 10 (seq 11) centers at offset 10 - 6/2 = 7.
+	if !m.JumpTo(10, 11) {
+		t.Fatal("JumpTo(10, 11) should return true")
+	}
+	if m.Follow() || m.Cursor() != 10 || m.SelectedSeq() != 11 || m.Offset() != 7 {
+		t.Fatalf("after off-screen JumpTo: follow=%v cur=%d seq=%d off=%d, want false/10/11/7",
+			m.Follow(), m.Cursor(), m.SelectedSeq(), m.Offset())
+	}
+
+	// On-screen jump to row 12 (seq 13) keeps offset at 7.
+	if !m.JumpTo(12, 13) {
+		t.Fatal("JumpTo(12, 13) should return true")
+	}
+	if m.Follow() || m.Cursor() != 12 || m.SelectedSeq() != 13 || m.Offset() != 7 {
+		t.Fatalf("after on-screen JumpTo: follow=%v cur=%d seq=%d off=%d, want false/12/13/7",
+			m.Follow(), m.Cursor(), m.SelectedSeq(), m.Offset())
+	}
+
+	// 2. Anchor markers (>* selected anchor, *  unselected anchor, >  selected non-anchor, "  " normal)
+	// preserve exact 2-cell alignment and column positions in both themed and NO_COLOR modes.
+	for _, tc := range []struct {
+		name string
+		th   theme.Theme
+	}{
+		{"no_color", theme.NoColor()},
+		{"dark", theme.Default(true)},
+		{"light", theme.Default(false)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tm := NewWithTheme(tc.th)
+			tm.SetLocation(time.UTC)
+			tm.SetSize(80, 6) // header + 5 body rows
+			tm.SetAnchorSeq(3)
+			tm.SetFollow(false)
+			tm.RestorePosition(false, 3, 2, 0)
+			tm.ApplyFilteredSnapshot(5, 2, 0, 0, entries[:5])
+
+			// Case A: cursor on anchor (row 2 -> seq 3) renders ">*".
+			outSelectedAnchor := tm.View()
+			if tc.th.IsNoColor() && strings.Contains(outSelectedAnchor, "\x1b") {
+				t.Fatalf("NO_COLOR emitted ANSI: %q", outSelectedAnchor)
+			}
+			linesA := strings.Split(outSelectedAnchor, "\n")
+			if len(linesA) != 6 {
+				t.Fatalf("len(linesA) = %d, want 6", len(linesA))
+			}
+			for i, l := range linesA {
+				if w := lipgloss.Width(l); w != 80 {
+					t.Errorf("line %d width = %d, want 80", i, w)
+				}
+			}
+			plainA := make([]string, len(linesA))
+			for i, l := range linesA {
+				plainA[i] = ingest.StripControl(l)
+			}
+			if !strings.HasPrefix(plainA[1], "  10:00:00.000") {
+				t.Errorf("normal row prefix mismatch: %q", plainA[1])
+			}
+			if !strings.HasPrefix(plainA[3], ">*10:00:00.020") {
+				t.Errorf("selected anchor row prefix mismatch: %q", plainA[3])
+			}
+
+			// Case B: move cursor away from anchor (to row 3 -> seq 4):
+			// row 2 (anchor) renders "* " and row 3 (selected) renders "> ", both keeping TIME at col 2!
+			tm.MoveDown(1)
+			tm.ApplyFilteredSnapshot(5, 3, 0, 0, entries[:5])
+			outMoved := tm.View()
+			if tc.th.IsNoColor() && strings.Contains(outMoved, "\x1b") {
+				t.Fatalf("NO_COLOR after move emitted ANSI: %q", outMoved)
+			}
+			linesB := strings.Split(outMoved, "\n")
+			for i, l := range linesB {
+				if w := lipgloss.Width(l); w != 80 {
+					t.Errorf("moved line %d width = %d, want 80", i, w)
+				}
+			}
+			anchorLine := ingest.StripControl(linesB[3])
+			selectedLine := ingest.StripControl(linesB[4])
+			normalLine := ingest.StripControl(linesB[1])
+			if !strings.HasPrefix(anchorLine, "* 10:00:00.020") {
+				t.Errorf("unselected anchor row prefix mismatch: %q", anchorLine)
+			}
+			if !strings.HasPrefix(selectedLine, "> 10:00:00.030") {
+				t.Errorf("selected non-anchor row prefix mismatch: %q", selectedLine)
+			}
+			// Verify column alignment: "api" starts at identical rune offset on all rows.
+			colNormal := strings.Index(normalLine, "api")
+			colAnchor := strings.Index(anchorLine, "api")
+			colSelected := strings.Index(selectedLine, "api")
+			if colNormal <= 0 || colNormal != colAnchor || colNormal != colSelected {
+				t.Errorf("SVC column misaligned: normal=%d anchor=%d selected=%d", colNormal, colAnchor, colSelected)
+			}
+		})
+	}
+}
