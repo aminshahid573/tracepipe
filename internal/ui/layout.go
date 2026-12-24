@@ -13,6 +13,7 @@ type screenLayout struct {
 	contentW       int
 	contentH       int
 	showHeaderRule bool
+	showTrace      bool
 	showSearch     bool
 	searchY        int
 	showSources    bool
@@ -28,10 +29,15 @@ type screenLayout struct {
 // optional single-line search bar directly below the rule, optional error and
 // source lines, the virtualized table viewport, and an optional context footer.
 func computeLayout(width, height int, hasSearch, hasSources, hasError bool) screenLayout {
+	return computeScreenLayout(width, height, false, hasSearch, hasSources, hasError)
+}
+
+func computeScreenLayout(width, height int, hasTrace, hasSearch, hasSources, hasError bool) screenLayout {
 	if width <= 0 || height <= 0 {
 		return screenLayout{
 			width:       width,
 			height:      height,
+			showTrace:   hasTrace,
 			showSearch:  hasSearch,
 			showSources: hasSources,
 			showError:   hasError,
@@ -63,6 +69,10 @@ func computeLayout(width, height int, hasSearch, hasSources, hasError bool) scre
 	used := 1 // primary header line (always 1 line)
 	if contentH >= 3 {
 		l.showHeaderRule = true
+		used++
+	}
+	if hasTrace && used < contentH {
+		l.showTrace = true
 		used++
 	}
 	if hasSearch && used < contentH {

@@ -348,6 +348,40 @@ func (s *Store) TraceEntries(traceID string) []StoredEntry {
 	return out
 }
 
+// SnapshotTrace atomically captures a consistent Stats snapshot and returns
+// all currently live entries matching traceID in arrival order under the same
+// store read lock.
+func (s *Store) SnapshotTrace(traceID string) (Stats, []StoredEntry) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	st := Stats{
+		TotalIngested:  s.totalIngested,
+		LiveEntries:    s.ring.Len(),
+		LiveBytes:      s.ring.Bytes(),
+		EvictedByCount: s.evictedByCount,
+		EvictedByBytes: s.evictedByBytes,
+		Dropped:        s.dropped.Load(),
+		OldestSeq:      s.ring.OldestSeq(),
+		NewestSeq:      s.ring.NewestSeq(),
+		ActiveTraces:   s.index.TraceCount(),
+	}
+	seqs := s.index.Seqs(traceID)
+	if len(seqs) == 0 {
+		return st, nil
+	}
+	out := make([]StoredEntry, 0, len(seqs))
+	for _, seq := range seqs {
+		if entry, ok := s.ring.Get(seq); ok {
+			out = append(out, entry)
+		}
+	}
+	if len(out) == 0 {
+		return st, nil
+	}
+	return st, out
+}
+
 // TraceLen returns the number of live entries indexed under traceID.
 func (s *Store) TraceLen(traceID string) int {
 	s.mu.RLock()

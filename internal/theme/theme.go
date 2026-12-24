@@ -20,6 +20,7 @@ type Theme struct {
 
 	Chrome ChromeStyles
 	Status StatusStyles
+	Trace  TraceStyles
 	Search SearchStyles
 	Footer FooterStyles
 	Dialog DialogStyles

@@ -15,6 +15,13 @@
 - Solve in: post-M1 (if generic klog multiline grouping is desired)
 - Risk if ignored: Low, continuation lines stay visible as individual entries in stream order without loss.
 
+## [DEF-005] Map journald JSON field aliases
+- Found during: M3.1 (real-log testing with journalctl)
+- Area: internal/parser/aliases.go
+- What and why: `journalctl -o json` emits uppercase fields such as `MESSAGE`, `PRIORITY`, `__REALTIME_TIMESTAMP` (microseconds), `_SYSTEMD_UNIT` and `SYSLOG_IDENTIFIER`. TracePipe's aliases do not map them, so journald JSON entries show empty messages, no level, no time and no service. `journalctl -o cat` works as raw text.
+- Solve in: post-M1, if journald JSON input matters
+- Risk if ignored: Low, use `-o cat` or `-o short` for readable journal output.
+
 ## Resolved
 
 ## [DEF-004] Zebra striping strobes on fast-scrolling transparent terminals

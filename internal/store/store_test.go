@@ -932,3 +932,94 @@ func TestStoreSnapshotSeqsConsistentAndSkipsEvicted(t *testing.T) {
 	close(stop)
 	writerWG.Wait()
 }
+
+func TestStoreSnapshotTraceConsistentAndEvictionSafe(t *testing.T) {
+	s := New(Config{MaxEntries: 6, MaxBytes: DefaultMaxBytes})
+
+	// Empty store and empty/missing trace IDs are safe.
+	st, rows := s.SnapshotTrace("")
+	if st != (Stats{}) || rows != nil {
+		t.Fatalf("empty SnapshotTrace('') = (%+v, %v), want zero/nil", st, rows)
+	}
+	st, rows = s.SnapshotTrace("missing")
+	if st != (Stats{}) || rows != nil {
+		t.Fatalf("empty SnapshotTrace('missing') = (%+v, %v), want zero/nil", st, rows)
+	}
+
+	// Push 8 entries into capacity-6 ring -> seqs 1, 2 evicted; live [3..8].
+	entries := []parser.Entry{
+		{Message: "t1-old", TraceID: "tr-1"},  // seq 1 (evicted)
+		{Message: "t2-old", TraceID: "tr-2"},  // seq 2 (evicted)
+		{Message: "t1-a", TraceID: "tr-1"},    // seq 3
+		{Message: "other", TraceID: "tr-3"},   // seq 4
+		{Message: "t1-b", TraceID: "tr-1"},    // seq 5
+		{Message: "t2-only", TraceID: "tr-2"}, // seq 6
+		{Message: "raw"},                      // seq 7
+		{Message: "t1-c", TraceID: "tr-1"},    // seq 8
+	}
+	s.AppendBatch(entries)
+
+	st, rows = s.SnapshotTrace("tr-1")
+	if st.OldestSeq != 3 || st.NewestSeq != 8 || st.LiveEntries != 6 || st.ActiveTraces != 3 {
+		t.Fatalf("unexpected stats: %+v", st)
+	}
+	if len(rows) != 3 || rows[0].Seq != 3 || rows[1].Seq != 5 || rows[2].Seq != 8 {
+		t.Fatalf("SnapshotTrace(tr-1) = %+v, want seqs [3, 5, 8]", rows)
+	}
+	if rows[0].Entry.Message != "t1-a" || rows[1].Entry.Message != "t1-b" || rows[2].Entry.Message != "t1-c" {
+		t.Fatalf("unexpected messages: %q, %q, %q", rows[0].Entry.Message, rows[1].Entry.Message, rows[2].Entry.Message)
+	}
+
+	// Unknown trace returns consistent live stats and nil rows.
+	st, rows = s.SnapshotTrace("unknown")
+	if st.LiveEntries != 6 || rows != nil {
+		t.Fatalf("SnapshotTrace(unknown) = (%+v, %v), want LiveEntries=6 and nil", st, rows)
+	}
+
+	// Concurrent writer causing evictions: every returned entry must fall within
+	// [st.OldestSeq, st.NewestSeq] and match the requested traceID.
+	stop := make(chan struct{})
+	var writerWG sync.WaitGroup
+	writerWG.Add(1)
+	go func() {
+		defer writerWG.Done()
+		for i := 9; ; i++ {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			tid := "tr-1"
+			if i%2 == 0 {
+				tid = fmt.Sprintf("tr-%d", i%5)
+			}
+			s.Append(parser.Entry{Message: fmt.Sprintf("m%d", i), TraceID: tid})
+		}
+	}()
+
+	for i := 0; i < 400; i++ {
+		gotStats, gotRows := s.SnapshotTrace("tr-1")
+		var prevSeq uint64
+		for _, r := range gotRows {
+			if r.Entry.TraceID != "tr-1" {
+				close(stop)
+				writerWG.Wait()
+				t.Fatalf("iter %d: wrong traceID %q", i, r.Entry.TraceID)
+			}
+			if r.Seq < gotStats.OldestSeq || r.Seq > gotStats.NewestSeq {
+				close(stop)
+				writerWG.Wait()
+				t.Fatalf("iter %d: seq %d outside live [%d, %d]", i, r.Seq, gotStats.OldestSeq, gotStats.NewestSeq)
+			}
+			if r.Seq <= prevSeq {
+				close(stop)
+				writerWG.Wait()
+				t.Fatalf("iter %d: non-increasing seq %d after %d", i, r.Seq, prevSeq)
+			}
+			prevSeq = r.Seq
+		}
+	}
+
+	close(stop)
+	writerWG.Wait()
+}
