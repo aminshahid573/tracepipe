@@ -18,6 +18,7 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/theme"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/inspector"
+	"github.com/aminshahid573/tracepipe/internal/ui/components/sparkline"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/table"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/waterfall"
 	"github.com/aminshahid573/tracepipe/internal/ui/overlays"
@@ -26,10 +27,21 @@ import (
 // DefaultBatchInterval is the default UI batching interval for live store updates.
 const DefaultBatchInterval = 50 * time.Millisecond
 
+// DefaultSparklineInterval is the default decay tick cadence for the 60-second
+// header sparkline while live/paused streams are idle.
+const DefaultSparklineInterval = time.Second
+
 const (
 	filterScanChunkSize = 4096
 	maxSearchChipWidth  = 24
 	maxSearchCharLimit  = 256
+
+	sparklineMinWidth    = 70
+	sparklineMedWidth    = 100
+	sparklineWideWidth   = 140
+	sparklineCompactBars = 10
+	sparklineMedBars     = 15
+	sparklineWideBars    = 20
 )
 
 // SourceMode identifies where log entries are ingested from.
@@ -76,6 +88,10 @@ type Config struct {
 	// ingestion bursts. Values <= 0 default to DefaultBatchInterval (50ms).
 	BatchInterval time.Duration
 
+	// SparklineInterval controls the idle decay refresh cadence for the 60 s
+	// header sparkline. Values <= 0 default to DefaultSparklineInterval (1s).
+	SparklineInterval time.Duration
+
 	// Theme optionally pins an explicit theme (for example theme.NoColor() or
 	// a named built-in palette). When nil, NewModel respects NO_COLOR and
 	// otherwise tracks light/dark terminal background changes automatically.
@@ -91,6 +107,12 @@ type StoreUpdatedMsg struct{}
 
 // BatchTickMsg triggers a single coalesced UI refresh from Store for generation Gen.
 type BatchTickMsg struct {
+	Gen uint64
+}
+
+// SparklineTickMsg triggers a single-flight 60 s sparkline decay refresh for
+// generation Gen while a live or paused stream is idle.
+type SparklineTickMsg struct {
 	Gen uint64
 }
 
@@ -148,27 +170,31 @@ type searchEditSnapshot struct {
 
 // Model is the root Bubble Tea v2 model coordinating TracePipe's TUI.
 type Model struct {
-	ctx           context.Context
-	store         *store.Store
-	mode          SourceMode
-	sources       []string
-	doneCh        <-chan error
-	keys          KeyMap
-	width         int
-	height        int
-	isDark        bool
-	ascii         bool
-	theme         theme.Theme
-	explicitTheme bool
-	eof           bool
-	ingestErr     string
-	stats         store.Stats
-	table         table.Model
-	waterfall     waterfall.Model
-	batchInterval time.Duration
-	batchPending  bool
-	batchGen      uint64
-	paused        bool
+	ctx                  context.Context
+	store                *store.Store
+	mode                 SourceMode
+	sources              []string
+	doneCh               <-chan error
+	keys                 KeyMap
+	width                int
+	height               int
+	isDark               bool
+	ascii                bool
+	theme                theme.Theme
+	explicitTheme        bool
+	eof                  bool
+	ingestErr            string
+	stats                store.Stats
+	table                table.Model
+	waterfall            waterfall.Model
+	sparkline            sparkline.Model
+	batchInterval        time.Duration
+	batchPending         bool
+	batchGen             uint64
+	sparklineInterval    time.Duration
+	sparklineTickPending bool
+	sparklineGen         uint64
+	paused               bool
 	// pausedAtSeq is the newest Seq displayed in the table when pause began
 	// (0 if no live entries were present at pause time).
 	pausedAtSeq uint64
@@ -217,6 +243,11 @@ func NewModel(cfg Config) Model {
 		batchInterval = DefaultBatchInterval
 	}
 
+	sparklineInterval := cfg.SparklineInterval
+	if sparklineInterval <= 0 {
+		sparklineInterval = DefaultSparklineInterval
+	}
+
 	var sources []string
 	if len(cfg.Sources) > 0 {
 		sources = make([]string, len(cfg.Sources))
@@ -251,25 +282,27 @@ func NewModel(cfg Config) Model {
 
 	keys := DefaultKeyMap()
 	m := Model{
-		ctx:           ctx,
-		store:         cfg.Store,
-		mode:          cfg.Mode,
-		sources:       sources,
-		doneCh:        cfg.IngestDone,
-		keys:          keys,
-		isDark:        isDark,
-		ascii:         ascii,
-		theme:         th,
-		explicitTheme: explicitTheme,
-		table:         table.NewWithTheme(th),
-		waterfall:     waterfall.NewWithTheme(th),
-		batchInterval: batchInterval,
-		searchInput:   ti,
-		inspector:     inspector.NewWithTheme(th),
-		servicePicker: overlays.NewServicePickerWithTheme(th),
-		themePicker:   overlays.NewThemePickerWithTheme(th),
-		help:          overlays.NewHelpWithTheme(th, keys.HelpSectionsForIcons(th.Icons)),
-		quit:          overlays.NewQuitWithTheme(th),
+		ctx:               ctx,
+		store:             cfg.Store,
+		mode:              cfg.Mode,
+		sources:           sources,
+		doneCh:            cfg.IngestDone,
+		keys:              keys,
+		isDark:            isDark,
+		ascii:             ascii,
+		theme:             th,
+		explicitTheme:     explicitTheme,
+		table:             table.NewWithTheme(th),
+		waterfall:         waterfall.NewWithTheme(th),
+		sparkline:         sparkline.NewWithTheme(th),
+		batchInterval:     batchInterval,
+		sparklineInterval: sparklineInterval,
+		searchInput:       ti,
+		inspector:         inspector.NewWithTheme(th),
+		servicePicker:     overlays.NewServicePickerWithTheme(th),
+		themePicker:       overlays.NewThemePickerWithTheme(th),
+		help:              overlays.NewHelpWithTheme(th, keys.HelpSectionsForIcons(th.Icons)),
+		quit:              overlays.NewQuitWithTheme(th),
 	}
 	m.applySearchInputStyles()
 	m.syncFromStore()
@@ -281,7 +314,13 @@ func NewModel(cfg Config) Model {
 func (m Model) Init() tea.Cmd {
 	cmds := []tea.Cmd{tea.RequestBackgroundColor}
 	if m.store != nil {
-		cmds = append(cmds, waitStoreUpdateCmd(m.ctx, m.store.Notify()))
+		cmds = append(cmds, waitStoreOrSparklineCmd(
+			m.ctx,
+			m.store.Notify(),
+			m.sparklineInterval,
+			m.sparklineGen,
+			!m.eof && m.sparkline.HasActivity(),
+		))
 	}
 	if m.doneCh != nil {
 		cmds = append(cmds, waitIngestDoneCmd(m.ctx, m.doneCh))
@@ -508,6 +547,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.servicePicker.SetSize(m.width, m.height)
 		m.themePicker.SetSize(m.width, m.height)
 		m.help.SetSize(m.width, m.height)
+		m.resizeSparkline()
 		m.resizeTable()
 		m.syncFromStore()
 
@@ -550,6 +590,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.batchPending {
 			return m, nil
 		}
+		m.sparklineTickPending = false
+		m.sparklineGen++
 		m.syncFromStore()
 		m.batchPending = true
 		m.batchGen++
@@ -568,15 +610,34 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.eof {
 			return m, nil
 		}
-		return m, waitStoreUpdateCmd(m.ctx, m.store.Notify())
+		decayActive := m.sparkline.HasActivity()
+		m.sparklineTickPending = decayActive
+		m.sparklineGen++
+		return m, waitStoreOrSparklineCmd(m.ctx, m.store.Notify(), m.sparklineInterval, m.sparklineGen, decayActive)
+
+	case SparklineTickMsg:
+		if m.quitting || m.eof || m.batchPending || m.store == nil || msg.Gen != m.sparklineGen {
+			return m, nil
+		}
+		m.syncSparkline()
+		decayActive := m.sparkline.HasActivity()
+		m.sparklineTickPending = decayActive
+		m.sparklineGen++
+		return m, waitStoreOrSparklineCmd(m.ctx, m.store.Notify(), m.sparklineInterval, m.sparklineGen, decayActive)
 
 	case IngestDoneMsg:
 		if m.quitting {
 			return m, nil
 		}
+		// Capture the final 60 s sparkline snapshot before freezing at EOF.
+		if m.store != nil {
+			m.syncSparkline()
+		}
 		m.eof = true
 		m.batchPending = false
 		m.batchGen++
+		m.sparklineTickPending = false
+		m.sparklineGen++
 		if msg.Err != nil {
 			m.ingestErr = ingest.StripControl(msg.Err.Error())
 		}
@@ -1467,86 +1528,104 @@ func (m Model) renderHeader(width int) string {
 	}
 	leftStr := leftBuf.String()
 
-	// Build right-side segments in priority order: active level chip first
-	// (positioned after tracepipe and the diagonal filler), followed by whole
-	// metric tokens: matches, entries, dropped, evicted, traces, total, mode.
-	type statusMetric struct {
-		text  string
-		style lipgloss.Style
+	// Build right-side segments in display order (chips, sparkline, counts, mode)
+	// while selecting them in inclusion priority order so the sparkline never
+	// displaces active filter chips or core counts (matches, entries, dropped,
+	// evicted) on tight widths.
+	type headerItem struct {
+		rendered string
+		width    int
+		priority int
 	}
-	metrics := make([]statusMetric, 0, 7)
+	items := make([]headerItem, 0, 10)
+	if lvlChipW > 0 {
+		items = append(items, headerItem{rendered: lvlChip, width: lvlChipW, priority: 1})
+	}
+	if svcChipW > 0 {
+		items = append(items, headerItem{rendered: svcChip, width: svcChipW, priority: 2})
+	}
+	if sparkW := m.sparkline.Width(); sparkW > 0 {
+		items = append(items, headerItem{rendered: m.sparkline.View(), width: sparkW, priority: 7})
+	}
 	if m.filterActive() {
-		metrics = append(metrics, statusMetric{
-			text:  fmt.Sprintf("matches:%d/%d", m.table.TotalRows(), m.visibleSourceCount()),
-			style: metricStyle,
-		})
+		txt := fmt.Sprintf("matches:%d/%d", m.table.TotalRows(), m.visibleSourceCount())
+		items = append(items, headerItem{rendered: metricStyle.Render(txt), width: lipgloss.Width(txt), priority: 3})
 	}
-	metrics = append(metrics, statusMetric{
-		text:  fmt.Sprintf("entries:%d", m.stats.LiveEntries),
-		style: metricStyle,
-	})
+	{
+		txt := fmt.Sprintf("entries:%d", m.stats.LiveEntries)
+		items = append(items, headerItem{rendered: metricStyle.Render(txt), width: lipgloss.Width(txt), priority: 4})
+	}
 	if m.stats.Dropped > 0 {
-		metrics = append(metrics, statusMetric{
-			text:  fmt.Sprintf("dropped:%d", m.stats.Dropped),
-			style: droppedStyle,
-		})
+		txt := fmt.Sprintf("dropped:%d", m.stats.Dropped)
+		items = append(items, headerItem{rendered: droppedStyle.Render(txt), width: lipgloss.Width(txt), priority: 5})
 	}
 	if evicted := m.stats.EvictedByCount + m.stats.EvictedByBytes; evicted > 0 {
-		metrics = append(metrics, statusMetric{
-			text:  fmt.Sprintf("evicted:%d", evicted),
-			style: evictedStyle,
-		})
+		txt := fmt.Sprintf("evicted:%d", evicted)
+		items = append(items, headerItem{rendered: evictedStyle.Render(txt), width: lipgloss.Width(txt), priority: 6})
 	}
-	metrics = append(metrics,
-		statusMetric{text: fmt.Sprintf("traces:%d", m.stats.ActiveTraces), style: metricStyle},
-		statusMetric{text: fmt.Sprintf("total:%d", m.stats.TotalIngested), style: metricStyle},
-		statusMetric{text: "mode:" + m.mode.String(), style: metricStyle},
-	)
+	{
+		txt := fmt.Sprintf("traces:%d", m.stats.ActiveTraces)
+		items = append(items, headerItem{rendered: metricStyle.Render(txt), width: lipgloss.Width(txt), priority: 8})
+	}
+	{
+		txt := fmt.Sprintf("total:%d", m.stats.TotalIngested)
+		items = append(items, headerItem{rendered: metricStyle.Render(txt), width: lipgloss.Width(txt), priority: 9})
+	}
+	{
+		txt := "mode:" + m.mode.String()
+		items = append(items, headerItem{rendered: metricStyle.Render(txt), width: lipgloss.Width(txt), priority: 10})
+	}
 
-	// Pack active filter chips + as many whole right-side metrics as fit while
-	// preserving at least a 1-cell gap after the left section.
+	// Pack items by priority while preserving at least a 1-cell gap after the
+	// left section, then render accepted items in display order.
 	availRight := innerW - leftW - 1
-	metricSep := fillStyle.Render("  ")
-	var rightBuf strings.Builder
+	var order [10]int
+	for i := range items {
+		order[i] = i
+	}
+	for i := 1; i < len(items); i++ {
+		idx := order[i]
+		j := i - 1
+		for j >= 0 && items[order[j]].priority > items[idx].priority {
+			order[j+1] = order[j]
+			j--
+		}
+		order[j+1] = idx
+	}
+
+	var included [10]bool
 	rightW := 0
 	rightCount := 0
-	appendRightChip := func(chip string, chipW int) {
-		if chipW <= 0 {
-			return
+	for k := 0; k < len(items); k++ {
+		idx := order[k]
+		w := items[idx].width
+		if w <= 0 {
+			continue
 		}
-		needed := chipW
-		if rightCount > 0 {
-			needed += 2
-		}
-		if rightW+needed > availRight {
-			return
-		}
-		if rightCount > 0 {
-			rightBuf.WriteString(metricSep)
-			rightW += 2
-		}
-		rightBuf.WriteString(chip)
-		rightW += chipW
-		rightCount++
-	}
-	appendRightChip(lvlChip, lvlChipW)
-	appendRightChip(svcChip, svcChipW)
-	for _, mt := range metrics {
-		tw := lipgloss.Width(mt.text)
-		needed := tw
+		needed := w
 		if rightCount > 0 {
 			needed += 2
 		}
 		if rightW+needed > availRight {
 			continue
 		}
-		if rightCount > 0 {
-			rightBuf.WriteString(metricSep)
-			rightW += 2
-		}
-		rightBuf.WriteString(mt.style.Render(mt.text))
-		rightW += tw
+		included[idx] = true
+		rightW += needed
 		rightCount++
+	}
+
+	metricSep := fillStyle.Render("  ")
+	var rightBuf strings.Builder
+	emitted := 0
+	for i := range items {
+		if !included[i] {
+			continue
+		}
+		if emitted > 0 {
+			rightBuf.WriteString(metricSep)
+		}
+		rightBuf.WriteString(items[i].rendered)
+		emitted++
 	}
 	rightStr := rightBuf.String()
 
@@ -1589,6 +1668,7 @@ func (m *Model) setTheme(t theme.Theme) {
 	m.theme = t
 	m.table.SetTheme(t)
 	m.waterfall.SetTheme(t)
+	m.sparkline.SetTheme(t)
 	m.inspector.SetTheme(t)
 	m.servicePicker.SetTheme(t)
 	m.themePicker.SetTheme(t)
@@ -2533,9 +2613,37 @@ func pausedRowCount(st store.Stats, pausedAtSeq uint64) int {
 	return n
 }
 
+func sparklineLayoutForWidth(width int) (bars int, showLabel bool) {
+	switch {
+	case width >= sparklineWideWidth:
+		return sparklineWideBars, true
+	case width >= sparklineMedWidth:
+		return sparklineMedBars, false
+	case width >= sparklineMinWidth:
+		return sparklineCompactBars, false
+	default:
+		return 0, false
+	}
+}
+
+func (m *Model) resizeSparkline() {
+	bars, showLabel := sparklineLayoutForWidth(m.width)
+	m.sparkline.SetLayout(bars, showLabel)
+}
+
+func (m *Model) syncSparkline() {
+	if m.store == nil {
+		return
+	}
+	m.sparkline.SetSnapshot(m.store.Sparkline())
+}
+
 func (m *Model) syncFromStore() bool {
 	if m.store == nil {
 		return false
+	}
+	if !m.eof {
+		m.syncSparkline()
 	}
 	if m.contextActive() {
 		return m.syncContextStore()
@@ -2758,6 +2866,13 @@ func (m Model) Store() *store.Store { return m.store }
 // Table returns a value copy of the table component model.
 func (m Model) Table() table.Model { return m.table }
 
+// Sparkline returns a value copy of the header 60-second sparkline component.
+func (m Model) Sparkline() sparkline.Model { return m.sparkline }
+
+// SparklineTickPending reports whether an idle 60 s sparkline decay tick is
+// currently scheduled alongside the store notification wait.
+func (m Model) SparklineTickPending() bool { return m.sparklineTickPending }
+
 // BatchPending reports whether a single-flight batch tick is currently active.
 func (m Model) BatchPending() bool { return m.batchPending }
 
@@ -2850,6 +2965,8 @@ func (m Model) initiateQuit() (tea.Model, tea.Cmd) {
 	m.quitOpen = false
 	m.batchPending = false
 	m.batchGen++
+	m.sparklineTickPending = false
+	m.sparklineGen++
 	m.filter.pending = false
 	m.filter.gen++
 	return m, tea.Quit
@@ -3109,7 +3226,29 @@ func filterStoreCmd(
 }
 
 func waitStoreUpdateCmd(ctx context.Context, notify <-chan struct{}) tea.Cmd {
+	return waitStoreOrSparklineCmd(ctx, notify, 0, 0, false)
+}
+
+func waitStoreOrSparklineCmd(
+	ctx context.Context,
+	notify <-chan struct{},
+	sparkInterval time.Duration,
+	sparkGen uint64,
+	decayActive bool,
+) tea.Cmd {
 	return func() tea.Msg {
+		if !decayActive {
+			select {
+			case <-ctx.Done():
+				return nil
+			case _, ok := <-notify:
+				if !ok {
+					return nil
+				}
+				return StoreUpdatedMsg{}
+			}
+		}
+		// Fast-path: deliver any already-pending store notification immediately.
 		select {
 		case <-ctx.Done():
 			return nil
@@ -3118,6 +3257,23 @@ func waitStoreUpdateCmd(ctx context.Context, notify <-chan struct{}) tea.Cmd {
 				return nil
 			}
 			return StoreUpdatedMsg{}
+		default:
+		}
+		if sparkInterval <= 0 {
+			sparkInterval = DefaultSparklineInterval
+		}
+		timer := time.NewTimer(sparkInterval)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return nil
+		case _, ok := <-notify:
+			if !ok {
+				return nil
+			}
+			return StoreUpdatedMsg{}
+		case <-timer.C:
+			return SparklineTickMsg{Gen: sparkGen}
 		}
 	}
 }

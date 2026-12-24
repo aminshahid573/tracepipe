@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/aminshahid573/tracepipe/internal/parser"
 )
@@ -35,6 +36,10 @@ type Config struct {
 	// MaxBytes bounds the estimated heap bytes retained in the ring buffer.
 	// Values <= 0 default to DefaultMaxBytes (128 MiB).
 	MaxBytes int64
+
+	// Now returns the current wall-clock time used for 60-second sparkline
+	// ingestion bucketing. When nil, time.Now is used.
+	Now func() time.Time
 }
 
 // Stats is a point-in-time snapshot of Store state and eviction/drop counters.
@@ -58,6 +63,8 @@ type Store struct {
 	index          *CorrelationIndex
 	services       *ServiceIndex
 	errors         *ErrorIndex
+	sparkline      *SparklineSampler
+	nowFn          func() time.Time
 	totalIngested  uint64
 	evictedByCount uint64
 	evictedByBytes uint64
@@ -67,12 +74,18 @@ type Store struct {
 
 // New creates a Store configured with cfg.
 func New(cfg Config) *Store {
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
 	return &Store{
-		ring:     NewRingBuffer(cfg.MaxEntries, cfg.MaxBytes),
-		index:    NewCorrelationIndex(),
-		services: NewServiceIndex(),
-		errors:   NewErrorIndex(),
-		notifyCh: make(chan struct{}, 1),
+		ring:      NewRingBuffer(cfg.MaxEntries, cfg.MaxBytes),
+		index:     NewCorrelationIndex(),
+		services:  NewServiceIndex(),
+		errors:    NewErrorIndex(),
+		sparkline: NewSparklineSampler(),
+		nowFn:     nowFn,
+		notifyCh:  make(chan struct{}, 1),
 	}
 }
 
@@ -84,8 +97,9 @@ func New(cfg Config) *Store {
 // EvictedByBytes for each) and the entry is kept as the sole live entry until
 // the next append evicts it.
 func (s *Store) Append(entry parser.Entry) StoredEntry {
+	now := s.nowFn()
 	s.mu.Lock()
-	stored := s.appendLocked(entry)
+	stored := s.appendLocked(entry, now)
 	s.mu.Unlock()
 	s.signal()
 	return stored
@@ -99,9 +113,10 @@ func (s *Store) AppendBatch(entries []parser.Entry) (firstSeq, lastSeq uint64) {
 	if len(entries) == 0 {
 		return 0, 0
 	}
+	now := s.nowFn()
 	s.mu.Lock()
 	for i := range entries {
-		stored := s.appendLocked(entries[i])
+		stored := s.appendLocked(entries[i], now)
 		if i == 0 {
 			firstSeq = stored.Seq
 		}
@@ -112,7 +127,7 @@ func (s *Store) AppendBatch(entries []parser.Entry) (firstSeq, lastSeq uint64) {
 	return firstSeq, lastSeq
 }
 
-func (s *Store) appendLocked(entry parser.Entry) StoredEntry {
+func (s *Store) appendLocked(entry parser.Entry, now time.Time) StoredEntry {
 	stored := s.ring.Push(entry, func(ev Eviction) {
 		switch ev.Reason {
 		case EvictByCount:
@@ -129,9 +144,11 @@ func (s *Store) appendLocked(entry parser.Entry) StoredEntry {
 	s.totalIngested++
 	s.index.Add(stored.Entry.TraceID, stored.Seq)
 	s.services.Add(stored.Entry.Service, stored.Entry.Level)
-	if stored.Entry.Level == parser.LevelError {
+	isErr := stored.Entry.Level == parser.LevelError
+	if isErr {
 		s.errors.Add(stored.Seq)
 	}
+	s.sparkline.Record(now, isErr)
 	return stored
 }
 
@@ -615,17 +632,30 @@ func (s *Store) Services() []ServiceSummary {
 	return out
 }
 
-// Reset clears all live entries, resets the correlation and service indexes,
-// and zeroes all Stats counters (TotalIngested, LiveEntries, LiveBytes,
-// EvictedByCount, EvictedByBytes, Dropped, OldestSeq, NewestSeq, ActiveTraces)
-// while keeping future Seq numbers strictly monotonic so previously observed
-// sequence IDs never alias newly appended entries. Signals Notify().
+// Sparkline returns a read-only point-in-time snapshot of the trailing
+// 60-second ingestion volume and error counts ending at the store's current
+// clock. It never mutates sampler state under the read lock.
+func (s *Store) Sparkline() SparklineSnapshot {
+	now := s.nowFn()
+	s.mu.RLock()
+	snap := s.sparkline.Snapshot(now)
+	s.mu.RUnlock()
+	return snap
+}
+
+// Reset clears all live entries, resets the correlation, service, error, and
+// sparkline state, and zeroes all Stats counters (TotalIngested, LiveEntries,
+// LiveBytes, EvictedByCount, EvictedByBytes, Dropped, OldestSeq, NewestSeq,
+// ActiveTraces) while keeping future Seq numbers strictly monotonic so
+// previously observed sequence IDs never alias newly appended entries.
+// Signals Notify().
 func (s *Store) Reset() {
 	s.mu.Lock()
 	s.ring.Clear()
 	s.index.Clear()
 	s.services.Clear()
 	s.errors.Clear()
+	s.sparkline.Clear()
 	s.totalIngested = 0
 	s.evictedByCount = 0
 	s.evictedByBytes = 0

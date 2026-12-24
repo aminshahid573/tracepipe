@@ -59,6 +59,8 @@ type Icons struct {
 	ArrowLeft    string
 	ArrowRight   string
 	Arrow        string
+	SparkEmpty   string
+	SparkLevels  [8]string
 }
 
 // UnicodeIcons returns the default Unicode glyph set and rounded dialog border.
@@ -91,6 +93,8 @@ func UnicodeIcons() Icons {
 		ArrowLeft:    "←",
 		ArrowRight:   "→",
 		Arrow:        "→",
+		SparkEmpty:   "·",
+		SparkLevels:  [8]string{"▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"},
 	}
 }
 
@@ -124,6 +128,8 @@ func ASCIIIcons() Icons {
 		ArrowLeft:    "left",
 		ArrowRight:   "right",
 		Arrow:        "->",
+		SparkEmpty:   ".",
+		SparkLevels:  [8]string{"_", "-", "~", "=", "+", "*", "#", "@"},
 	}
 }
 
