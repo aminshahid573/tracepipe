@@ -3,7 +3,11 @@ package store
 import (
 	"fmt"
 	"slices"
+	"strings"
+	"sync"
 	"testing"
+
+	"github.com/aminshahid573/tracepipe/internal/parser"
 )
 
 func TestCorrelationIndexBasicAndDefensiveCopies(t *testing.T) {
@@ -152,4 +156,142 @@ func TestCorrelationIndexOutOfOrderAndDuplicateRemove(t *testing.T) {
 	if idx.TraceCount() != 0 || idx.Seqs("t1") != nil {
 		t.Fatalf("expected empty index after Clear")
 	}
+}
+
+func TestServiceIndexBasicEvictionAndMapReset(t *testing.T) {
+	idx := NewServiceIndex()
+
+	// Empty service names are ignored.
+	idx.Add("", parser.LevelError)
+	idx.Remove("", parser.LevelError)
+	if idx.Count() != 0 || idx.Summaries() != nil {
+		t.Fatalf("expected empty ServiceIndex after empty service add/remove")
+	}
+
+	idx.Add("payment", parser.LevelError)
+	idx.Add("auth", parser.LevelInfo)
+	idx.Add("payment", parser.LevelInfo)
+	idx.Add("orders", parser.LevelWarn)
+
+	want := []ServiceSummary{
+		{Name: "auth", Count: 1, ErrorCount: 0},
+		{Name: "orders", Count: 1, ErrorCount: 0},
+		{Name: "payment", Count: 2, ErrorCount: 1},
+	}
+	if got := idx.Summaries(); !slices.Equal(got, want) {
+		t.Fatalf("Summaries() = %+v, want %+v", got, want)
+	}
+
+	// Evict payment error -> count drops to 1, error count drops to 0.
+	idx.Remove("payment", parser.LevelError)
+	idx.Remove("missing", parser.LevelError)
+	want2 := []ServiceSummary{
+		{Name: "auth", Count: 1, ErrorCount: 0},
+		{Name: "orders", Count: 1, ErrorCount: 0},
+		{Name: "payment", Count: 1, ErrorCount: 0},
+	}
+	if got := idx.Summaries(); !slices.Equal(got, want2) {
+		t.Fatalf("Summaries() after remove = %+v, want %+v", got, want2)
+	}
+
+	// Removing last entry deletes key.
+	idx.Remove("payment", parser.LevelInfo)
+	if idx.Count() != 2 {
+		t.Fatalf("Count() = %d, want 2", idx.Count())
+	}
+
+	// High-cardinality spike and full drain resets backing map.
+	idx.Clear()
+	for i := 0; i < 1200; i++ {
+		idx.Add(fmt.Sprintf("svc-%04d", i), parser.LevelInfo)
+	}
+	if idx.Count() != 1200 {
+		t.Fatalf("Count() = %d, want 1200", idx.Count())
+	}
+	for i := 0; i < 1200; i++ {
+		idx.Remove(fmt.Sprintf("svc-%04d", i), parser.LevelInfo)
+	}
+	if idx.Count() != 0 || idx.peakKeys != 0 {
+		t.Fatalf("after drain: count=%d peakKeys=%d, want 0/0", idx.Count(), idx.peakKeys)
+	}
+
+	// Nil receiver safety.
+	var nilIdx *ServiceIndex
+	nilIdx.Add("api", parser.LevelError)
+	nilIdx.Remove("api", parser.LevelError)
+	nilIdx.Clear()
+	if nilIdx.Count() != 0 || nilIdx.Summaries() != nil {
+		t.Fatal("nil ServiceIndex should return zero values")
+	}
+}
+
+func TestStoreServicesEvictionResetAndConcurrency(t *testing.T) {
+	s := New(Config{MaxEntries: 4, MaxBytes: DefaultMaxBytes})
+	s.AppendBatch([]parser.Entry{
+		{Service: "auth", Level: parser.LevelError, Message: "e1"},
+		{Service: "", Level: parser.LevelError, Message: "untagged"},
+		{Service: "payment", Level: parser.LevelInfo, Message: "p1"},
+		{Service: "payment", Level: parser.LevelError, Message: "p2"},
+	})
+	want := []ServiceSummary{
+		{Name: "auth", Count: 1, ErrorCount: 1},
+		{Name: "payment", Count: 2, ErrorCount: 1},
+	}
+	if got := s.Services(); !slices.Equal(got, want) {
+		t.Fatalf("Services() = %+v, want %+v", got, want)
+	}
+
+	// Pushing 2 more evicts seq 1 (auth error) and seq 2 (untagged).
+	s.AppendBatch([]parser.Entry{
+		{Service: "orders", Level: parser.LevelInfo, Message: "o1"},
+		{Service: "orders", Level: parser.LevelError, Message: "o2"},
+	})
+	wantAfterEvict := []ServiceSummary{
+		{Name: "orders", Count: 2, ErrorCount: 1},
+		{Name: "payment", Count: 2, ErrorCount: 1},
+	}
+	if got := s.Services(); !slices.Equal(got, wantAfterEvict) {
+		t.Fatalf("Services() after count eviction = %+v, want %+v", got, wantAfterEvict)
+	}
+
+	// Byte eviction clears prior services.
+	small := parser.Entry{Service: "api", Level: parser.LevelInfo, Message: "ok", Raw: "ok"}
+	maxBytes := EstimateEntryBytes(small)*2 + 10
+	bs := New(Config{MaxEntries: 20, MaxBytes: maxBytes})
+	bs.Append(small)
+	bs.Append(parser.Entry{Service: "huge", Level: parser.LevelError, Message: strings.Repeat("x", int(maxBytes)+200), Raw: "big"})
+	wantByteEvict := []ServiceSummary{
+		{Name: "huge", Count: 1, ErrorCount: 1},
+	}
+	if got := bs.Services(); !slices.Equal(got, wantByteEvict) {
+		t.Fatalf("Services() after byte eviction = %+v, want %+v", got, wantByteEvict)
+	}
+
+	// Reset clears services.
+	s.Reset()
+	if got := s.Services(); got != nil {
+		t.Fatalf("Services() after Reset = %+v, want nil", got)
+	}
+
+	// Concurrent append + Services reads stay race-free.
+	cs := New(Config{MaxEntries: 16})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			cs.Append(parser.Entry{
+				Service: fmt.Sprintf("svc-%d", i%5),
+				Level:   parser.LevelError,
+				Message: "msg",
+			})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 200; i++ {
+			_ = cs.Services()
+		}
+	}()
+	wg.Wait()
 }

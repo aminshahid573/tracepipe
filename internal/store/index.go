@@ -1,5 +1,11 @@
 package store
 
+import (
+	"sort"
+
+	"github.com/aminshahid573/tracepipe/internal/parser"
+)
+
 const (
 	initialSeqQueueCap = 2
 	minShrinkQueueCap  = 64
@@ -205,4 +211,124 @@ func (q *seqQueue) copyAll() []uint64 {
 		copy(out[firstLen:], q.buf[:q.count-firstLen])
 	}
 	return out
+}
+
+// ServiceSummary describes live entry and error counts for a single service.
+type ServiceSummary struct {
+	Name       string
+	Count      int
+	ErrorCount int
+}
+
+type serviceCounts struct {
+	count      int
+	errorCount int
+}
+
+// ServiceIndex tracks live entry and error counts per distinct non-empty
+// service name (Entry.Service).
+//
+// Like CorrelationIndex, it is eviction-safe: decrementing counts on ring
+// eviction deletes empty service keys immediately and resets the backing map
+// after draining from a high-cardinality peak.
+//
+// ServiceIndex is not safe for concurrent use; callers requiring concurrency
+// should use Store.
+type ServiceIndex struct {
+	byService map[string]*serviceCounts
+	peakKeys  int
+}
+
+// NewServiceIndex returns an empty ServiceIndex.
+func NewServiceIndex() *ServiceIndex {
+	return &ServiceIndex{
+		byService: make(map[string]*serviceCounts),
+	}
+}
+
+// Add records a live entry for service with severity level. Entries with an
+// empty service name are ignored.
+func (idx *ServiceIndex) Add(service string, level parser.Level) {
+	if idx == nil || service == "" {
+		return
+	}
+	c, ok := idx.byService[service]
+	if !ok {
+		c = &serviceCounts{}
+		idx.byService[service] = c
+		if len(idx.byService) > idx.peakKeys {
+			idx.peakKeys = len(idx.byService)
+		}
+	}
+	c.count++
+	if level == parser.LevelError {
+		c.errorCount++
+	}
+}
+
+// Remove decrements counts for an evicted entry belonging to service with
+// severity level. Empty service keys are deleted immediately.
+func (idx *ServiceIndex) Remove(service string, level parser.Level) {
+	if idx == nil || service == "" {
+		return
+	}
+	c, ok := idx.byService[service]
+	if !ok {
+		return
+	}
+	if c.count > 0 {
+		c.count--
+	}
+	if level == parser.LevelError && c.errorCount > 0 {
+		c.errorCount--
+	}
+	if c.count == 0 {
+		delete(idx.byService, service)
+		if len(idx.byService) == 0 && idx.peakKeys >= mapResetThreshold {
+			idx.byService = make(map[string]*serviceCounts)
+			idx.peakKeys = 0
+		}
+	}
+}
+
+// Summaries returns all indexed services sorted ascending by Name.
+func (idx *ServiceIndex) Summaries() []ServiceSummary {
+	if idx == nil || len(idx.byService) == 0 {
+		return nil
+	}
+	out := make([]ServiceSummary, 0, len(idx.byService))
+	for name, c := range idx.byService {
+		if c.count <= 0 {
+			continue
+		}
+		out = append(out, ServiceSummary{
+			Name:       name,
+			Count:      c.count,
+			ErrorCount: c.errorCount,
+		})
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Name < out[j].Name
+	})
+	return out
+}
+
+// Count returns the number of distinct non-empty services currently indexed.
+func (idx *ServiceIndex) Count() int {
+	if idx == nil {
+		return 0
+	}
+	return len(idx.byService)
+}
+
+// Clear removes all indexed services and releases backing map memory.
+func (idx *ServiceIndex) Clear() {
+	if idx == nil {
+		return
+	}
+	idx.byService = make(map[string]*serviceCounts)
+	idx.peakKeys = 0
 }

@@ -56,6 +56,7 @@ type Store struct {
 	mu             sync.RWMutex
 	ring           *RingBuffer
 	index          *CorrelationIndex
+	services       *ServiceIndex
 	totalIngested  uint64
 	evictedByCount uint64
 	evictedByBytes uint64
@@ -68,6 +69,7 @@ func New(cfg Config) *Store {
 	return &Store{
 		ring:     NewRingBuffer(cfg.MaxEntries, cfg.MaxBytes),
 		index:    NewCorrelationIndex(),
+		services: NewServiceIndex(),
 		notifyCh: make(chan struct{}, 1),
 	}
 }
@@ -117,9 +119,11 @@ func (s *Store) appendLocked(entry parser.Entry) StoredEntry {
 			s.evictedByBytes++
 		}
 		s.index.Remove(ev.Entry.Entry.TraceID, ev.Entry.Seq)
+		s.services.Remove(ev.Entry.Entry.Service, ev.Entry.Entry.Level)
 	})
 	s.totalIngested++
 	s.index.Add(stored.Entry.TraceID, stored.Seq)
+	s.services.Add(stored.Entry.Service, stored.Entry.Level)
 	return stored
 }
 
@@ -390,15 +394,25 @@ func (s *Store) TraceLen(traceID string) int {
 	return n
 }
 
-// Reset clears all live entries, resets the correlation index, and zeroes all
-// Stats counters (TotalIngested, LiveEntries, LiveBytes, EvictedByCount,
-// EvictedByBytes, Dropped, OldestSeq, NewestSeq, ActiveTraces) while keeping
-// future Seq numbers strictly monotonic so previously observed sequence IDs
-// never alias newly appended entries. Signals Notify().
+// Services returns live entry and error counts for every non-empty service
+// currently present in the ring buffer, sorted ascending by service name.
+func (s *Store) Services() []ServiceSummary {
+	s.mu.RLock()
+	out := s.services.Summaries()
+	s.mu.RUnlock()
+	return out
+}
+
+// Reset clears all live entries, resets the correlation and service indexes,
+// and zeroes all Stats counters (TotalIngested, LiveEntries, LiveBytes,
+// EvictedByCount, EvictedByBytes, Dropped, OldestSeq, NewestSeq, ActiveTraces)
+// while keeping future Seq numbers strictly monotonic so previously observed
+// sequence IDs never alias newly appended entries. Signals Notify().
 func (s *Store) Reset() {
 	s.mu.Lock()
 	s.ring.Clear()
 	s.index.Clear()
+	s.services.Clear()
 	s.totalIngested = 0
 	s.evictedByCount = 0
 	s.evictedByBytes = 0

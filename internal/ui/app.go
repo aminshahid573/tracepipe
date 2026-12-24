@@ -117,11 +117,12 @@ type FilterResultMsg struct {
 }
 
 // filterState is the single filtered-sequence seam feeding the table when any
-// filter is active (search, level toggles, and future structured filter
-// expressions in M5.2 compose into this same seam).
+// filter is active (search, level toggles, service picker, and future
+// structured filter expressions in M5.2 compose into this same seam).
 type filterState struct {
 	search        filter.Search
 	levels        filter.LevelFilter
+	services      filter.ServiceFilter
 	seqs          []uint64
 	upToSeq       uint64
 	gen           uint64
@@ -185,6 +186,8 @@ type Model struct {
 	notice             string
 	inspectorOpen      bool
 	inspector          inspector.Model
+	servicePickerOpen  bool
+	servicePicker      overlays.ServicePicker
 	helpOpen           bool
 	help               overlays.Help
 	quitOpen           bool
@@ -250,6 +253,7 @@ func NewModel(cfg Config) Model {
 		batchInterval: batchInterval,
 		searchInput:   ti,
 		inspector:     inspector.NewWithTheme(th),
+		servicePicker: overlays.NewServicePickerWithTheme(th),
 		help:          overlays.NewHelpWithTheme(th, keys.HelpSections()),
 		quit:          overlays.NewQuitWithTheme(th),
 	}
@@ -291,6 +295,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.inspectorOpen {
 			return m.updateInspectorKey(msg)
 		}
+		if m.servicePickerOpen {
+			return m.updateServicePickerKey(msg)
+		}
 		if m.searchOpen {
 			return m.updateSearchKey(msg)
 		}
@@ -322,6 +329,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.openWaterfall()
 			return m, nil
 		}
+		if key.Matches(msg, m.keys.ServicePicker) {
+			cmd := m.openServicePicker()
+			return m, cmd
+		}
 		if key.Matches(msg, m.keys.Search) {
 			cmd := m.openSearch()
 			return m, cmd
@@ -349,7 +360,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.PasteMsg:
-		if m.quitting || m.quitOpen || m.helpOpen || m.inspectorOpen || !m.searchOpen {
+		if m.quitting || m.quitOpen || m.helpOpen || m.inspectorOpen {
+			return m, nil
+		}
+		if m.servicePickerOpen {
+			cmd := m.servicePicker.UpdateInput(msg)
+			return m, cmd
+		}
+		if !m.searchOpen {
 			return m, nil
 		}
 		return m.updateSearchInput(msg)
@@ -380,6 +398,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.servicePickerOpen {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				m.servicePicker.MoveUp(1)
+			case tea.MouseWheelDown:
+				m.servicePicker.MoveDown(1)
+			}
+			return m, nil
+		}
 		if m.waterfallActive() {
 			switch msg.Button {
 			case tea.MouseWheelUp:
@@ -401,7 +428,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseClickMsg:
-		if m.quitting || m.quitOpen || m.helpOpen || m.inspectorOpen || msg.Button != tea.MouseLeft {
+		if m.quitting || m.quitOpen || m.helpOpen || m.inspectorOpen || m.servicePickerOpen || msg.Button != tea.MouseLeft {
 			return m, nil
 		}
 		lay := m.currentLayout()
@@ -425,6 +452,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.height = msg.Height
 		m.quit.SetSize(m.width, m.height)
 		m.inspector.SetSize(m.width, m.height)
+		m.servicePicker.SetSize(m.width, m.height)
 		m.help.SetSize(m.width, m.height)
 		m.resizeTable()
 		m.syncFromStore()
@@ -527,6 +555,10 @@ func (m Model) View() tea.View {
 		}
 		if m.inspectorOpen {
 			v.SetContent(m.inspector.PlainText())
+			return v
+		}
+		if m.servicePickerOpen {
+			v.SetContent(m.servicePicker.PlainText())
 			return v
 		}
 		if m.waterfallActive() {
@@ -649,7 +681,7 @@ func (m Model) View() tea.View {
 		bar, cursor := m.renderSearchBar(lay.contentW, lay.marginX, lay.searchY)
 		sections = append(sections, frameRow(bar))
 		lineCount++
-		if m.searchOpen && cursor != nil && !m.helpOpen && !m.inspectorOpen && !m.quitOpen {
+		if m.searchOpen && cursor != nil && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.quitOpen {
 			v.Cursor = cursor
 		}
 	}
@@ -679,7 +711,7 @@ func (m Model) View() tea.View {
 	}
 
 	baseContent := strings.Join(sections, "\n")
-	if m.inspectorOpen || m.helpOpen || m.quitOpen {
+	if m.inspectorOpen || m.servicePickerOpen || m.helpOpen || m.quitOpen {
 		v.Cursor = nil
 		layers := []*lipgloss.Layer{
 			lipgloss.NewLayer(baseContent).X(0).Y(0).Z(0),
@@ -687,6 +719,14 @@ func (m Model) View() tea.View {
 		if m.inspectorOpen {
 			if box, ix, iy := m.inspector.Render(); box != "" {
 				layers = append(layers, lipgloss.NewLayer(box).X(ix).Y(iy).Z(1))
+			}
+		}
+		if m.servicePickerOpen {
+			if pickerBox, px, py, pCur := m.servicePicker.Render(); pickerBox != "" {
+				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(1))
+				if !m.helpOpen && !m.quitOpen && pCur != nil {
+					v.Cursor = pCur
+				}
 			}
 		}
 		if m.helpOpen {
@@ -788,6 +828,16 @@ func (m Model) footerHints() []footerHint {
 			{key: "ctrl+c", desc: "quit"},
 		}
 	}
+	if m.servicePickerOpen {
+		return []footerHint{
+			{key: "enter", desc: "apply"},
+			{key: "tab", desc: "toggle"},
+			{key: "↑/↓", desc: "move"},
+			{key: "esc", desc: "cancel"},
+			{key: "?", desc: "help"},
+			{key: "ctrl+c", desc: "quit"},
+		}
+	}
 	if m.searchOpen {
 		return []footerHint{
 			{key: m.keys.Confirm.Help().Key, desc: "apply"},
@@ -816,18 +866,13 @@ func (m Model) footerHints() []footerHint {
 
 	if m.traceActive() {
 		if m.filterActive() {
-			clearDesc := "clear filters"
-			if !m.filter.levels.Active() {
-				clearDesc = "clear search"
-			} else if !m.filter.search.Active() {
-				clearDesc = "clear levels"
-			}
 			return []footerHint{
-				{key: m.keys.Back.Help().Key, desc: clearDesc},
+				{key: m.keys.Back.Help().Key, desc: m.clearFilterDesc()},
 				{key: "j/k", desc: "move"},
 				{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
 				{key: m.keys.Search.Help().Key, desc: m.keys.Search.Help().Desc},
 				{key: "1-4/e", desc: "levels"},
+				{key: m.keys.ServicePicker.Help().Key, desc: "services"},
 				{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 				{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 				{key: "q", desc: "quit"},
@@ -841,6 +886,7 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
 			{key: m.keys.Search.Help().Key, desc: m.keys.Search.Help().Desc},
 			{key: "1-4/e", desc: "levels"},
+			{key: m.keys.ServicePicker.Help().Key, desc: "services"},
 			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
@@ -848,20 +894,15 @@ func (m Model) footerHints() []footerHint {
 	}
 
 	if m.filterActive() {
-		clearDesc := "clear filters"
-		if !m.filter.levels.Active() {
-			clearDesc = "clear search"
-		} else if !m.filter.search.Active() {
-			clearDesc = "clear levels"
-		}
 		return []footerHint{
-			{key: m.keys.Back.Help().Key, desc: clearDesc},
+			{key: m.keys.Back.Help().Key, desc: m.clearFilterDesc()},
 			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 			{key: m.keys.Search.Help().Key, desc: m.keys.Search.Help().Desc},
 			{key: "1-4/e", desc: "levels"},
 			{key: "j/k", desc: "move"},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
+			{key: m.keys.ServicePicker.Help().Key, desc: "services"},
 			{key: m.keys.TracePivot.Help().Key, desc: "trace"},
 			{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
 			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
@@ -876,6 +917,7 @@ func (m Model) footerHints() []footerHint {
 			{key: "1-4/e", desc: "levels"},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
+			{key: m.keys.ServicePicker.Help().Key, desc: "services"},
 			{key: m.keys.TracePivot.Help().Key, desc: "trace"},
 			{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
 			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
@@ -889,11 +931,38 @@ func (m Model) footerHints() []footerHint {
 		{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 		{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 		{key: "q", desc: "quit"},
+		{key: m.keys.ServicePicker.Help().Key, desc: "services"},
 		{key: m.keys.TracePivot.Help().Key, desc: "trace"},
 		{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
 		{key: m.keys.Confirm.Help().Key, desc: "inspect"},
 		{key: "g/G", desc: "top/bottom"},
 		{key: "ctrl+u/d", desc: "½ page"},
+	}
+}
+
+func (m Model) clearFilterDesc() string {
+	activeKinds := 0
+	if m.filter.search.Active() {
+		activeKinds++
+	}
+	if m.filter.levels.Active() {
+		activeKinds++
+	}
+	if m.filter.services.Active() {
+		activeKinds++
+	}
+	if activeKinds > 1 {
+		return "clear filters"
+	}
+	switch {
+	case m.filter.search.Active():
+		return "clear search"
+	case m.filter.levels.Active():
+		return "clear levels"
+	case m.filter.services.Active():
+		return "clear service"
+	default:
+		return "clear filters"
 	}
 }
 
@@ -911,7 +980,7 @@ func (m Model) renderFooter(width int) string {
 	const sepW = 3
 	space := baseStyle.Render(" ")
 
-	if !m.quitOpen && !m.helpOpen && !m.inspectorOpen && !m.searchOpen && m.notice != "" {
+	if !m.quitOpen && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.searchOpen && m.notice != "" {
 		pad := ""
 		avail := width
 		if width >= 24 {
@@ -964,6 +1033,10 @@ func (m Model) levelChipLabel() string {
 	return m.filter.levels.String()
 }
 
+func (m Model) serviceChipLabel() string {
+	return sanitizeInline(m.filter.services.String())
+}
+
 func (m Model) searchChipLabel() string {
 	return m.searchChipLabelCapped(maxSearchChipWidth)
 }
@@ -980,16 +1053,17 @@ func (m Model) searchChipLabelCapped(maxQueryW int) string {
 }
 
 func (m Model) activeFilterSummary() string {
-	lvl := m.levelChipLabel()
-	srch := m.searchChipLabel()
-	switch {
-	case lvl != "" && srch != "":
-		return lvl + " + " + srch
-	case lvl != "":
-		return lvl
-	default:
-		return srch
+	parts := make([]string, 0, 3)
+	if lvl := m.levelChipLabel(); lvl != "" {
+		parts = append(parts, lvl)
 	}
+	if svc := m.serviceChipLabel(); svc != "" {
+		parts = append(parts, svc)
+	}
+	if srch := m.searchChipLabel(); srch != "" {
+		parts = append(parts, srch)
+	}
+	return strings.Join(parts, " + ")
 }
 
 func (m Model) visibleSourceCount() int {
@@ -1038,8 +1112,40 @@ func (m Model) plainStatusLine() string {
 	if chip := m.levelChipLabel(); chip != "" {
 		fmt.Fprintf(&b, " %s", chip)
 	}
+	if chip := m.serviceChipLabel(); chip != "" {
+		fmt.Fprintf(&b, " %s", chip)
+	}
 	b.WriteString(m.statusMetrics())
 	return b.String()
+}
+
+func (m Model) renderServiceChip(barWidth int) string {
+	if !m.filter.services.Active() {
+		return ""
+	}
+	padStyle := m.theme.Status.ServiceChipPad
+	svcStyle := m.theme.Status.ServiceChip
+
+	svcs := m.filter.services.Services()
+	var val string
+	if len(svcs) == 1 {
+		maxName := 18
+		if barWidth < 44 {
+			maxName = 10
+		}
+		val = truncateInline(sanitizeInline(svcs[0]), maxName)
+	} else {
+		if barWidth < 44 {
+			val = fmt.Sprintf("%d", len(svcs))
+		} else {
+			first := truncateInline(sanitizeInline(svcs[0]), 12)
+			val = fmt.Sprintf("%s,+%d", first, len(svcs)-1)
+		}
+	}
+	if barWidth < 24 {
+		return svcStyle.Render(val)
+	}
+	return padStyle.Render("svc:") + svcStyle.Render(val)
 }
 
 func (m Model) renderLevelChip(barWidth int) string {
@@ -1198,6 +1304,8 @@ func (m Model) renderHeader(width int) string {
 
 	lvlChip := m.renderLevelChip(width)
 	lvlChipW := lipgloss.Width(lvlChip)
+	svcChip := m.renderServiceChip(width)
+	svcChipW := lipgloss.Width(svcChip)
 
 	wordmark := st.Wordmark
 	wordmarkW := lipgloss.Width(wordmark)
@@ -1206,11 +1314,14 @@ func (m Model) renderHeader(width int) string {
 	if pausedBadgeW > 0 {
 		extrasW += 1 + pausedBadgeW
 	}
-	lvlReserve := 0
+	chipReserve := 0
 	if lvlChipW > 0 {
-		lvlReserve = 1 + lvlChipW
+		chipReserve += 1 + lvlChipW
 	}
-	showWordmark := width >= 20 && pillW+1+wordmarkW+extrasW+lvlReserve <= innerW
+	if svcChipW > 0 {
+		chipReserve += 1 + svcChipW
+	}
+	showWordmark := width >= 20 && pillW+1+wordmarkW+extrasW+chipReserve <= innerW
 
 	var leftBuf strings.Builder
 	leftBuf.WriteString(pillRendered)
@@ -1269,18 +1380,34 @@ func (m Model) renderHeader(width int) string {
 		statusMetric{text: "mode:" + m.mode.String(), style: metricStyle},
 	)
 
-	// Pack level chip + as many whole right-side metrics as fit while
+	// Pack active filter chips + as many whole right-side metrics as fit while
 	// preserving at least a 1-cell gap after the left section.
 	availRight := innerW - leftW - 1
 	metricSep := fillStyle.Render("  ")
 	var rightBuf strings.Builder
 	rightW := 0
 	rightCount := 0
-	if lvlChipW > 0 && lvlChipW <= availRight {
-		rightBuf.WriteString(lvlChip)
-		rightW = lvlChipW
-		rightCount = 1
+	appendRightChip := func(chip string, chipW int) {
+		if chipW <= 0 {
+			return
+		}
+		needed := chipW
+		if rightCount > 0 {
+			needed += 2
+		}
+		if rightW+needed > availRight {
+			return
+		}
+		if rightCount > 0 {
+			rightBuf.WriteString(metricSep)
+			rightW += 2
+		}
+		rightBuf.WriteString(chip)
+		rightW += chipW
+		rightCount++
 	}
+	appendRightChip(lvlChip, lvlChipW)
+	appendRightChip(svcChip, svcChipW)
 	for _, mt := range metrics {
 		tw := lipgloss.Width(mt.text)
 		needed := tw
@@ -1335,6 +1462,7 @@ func (m *Model) setTheme(t theme.Theme) {
 	m.table.SetTheme(t)
 	m.waterfall.SetTheme(t)
 	m.inspector.SetTheme(t)
+	m.servicePicker.SetTheme(t)
 	m.help.SetTheme(t)
 	m.quit.SetTheme(t)
 	m.applySearchInputStyles()
@@ -1758,12 +1886,157 @@ func (m *Model) applyLevelFilter(next filter.LevelFilter) tea.Cmd {
 	return m.startFilterScan()
 }
 
+func (m *Model) openServicePicker() tea.Cmd {
+	m.servicePickerOpen = true
+	m.servicePicker.SetSize(m.width, m.height)
+	opts, emptyMsg := m.servicePickerOptions()
+	return m.servicePicker.Open(opts, m.filter.services.Services(), emptyMsg)
+}
+
+func (m *Model) refreshServicePickerOptions() {
+	if !m.servicePickerOpen {
+		return
+	}
+	opts, _ := m.servicePickerOptions()
+	m.servicePicker.Refresh(opts, m.filter.services.Services())
+}
+
+func (m Model) servicePickerOptions() ([]overlays.ServiceOption, string) {
+	if m.traceActive() {
+		counts := make(map[string]overlays.ServiceOption)
+		for i := range m.trace.entries {
+			e := m.trace.entries[i].Entry
+			if e.Service == "" {
+				continue
+			}
+			opt := counts[e.Service]
+			opt.Name = e.Service
+			opt.Count++
+			if e.Level == parser.LevelError {
+				opt.ErrorCount++
+			}
+			counts[e.Service] = opt
+		}
+		if len(counts) == 0 {
+			return nil, "No services in this trace."
+		}
+		opts := make([]overlays.ServiceOption, 0, len(counts))
+		for _, opt := range counts {
+			opts = append(opts, opt)
+		}
+		return opts, "No services in this trace."
+	}
+
+	if m.store == nil {
+		return nil, "No services found in live buffer."
+	}
+	summaries := m.store.Services()
+	if len(summaries) == 0 {
+		return nil, "No services found in live buffer."
+	}
+	opts := make([]overlays.ServiceOption, len(summaries))
+	for i, s := range summaries {
+		opts[i] = overlays.ServiceOption{
+			Name:       s.Name,
+			Count:      s.Count,
+			ErrorCount: s.ErrorCount,
+		}
+	}
+	return opts, "No services found in live buffer."
+}
+
+func (m Model) updateServicePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case key.Matches(msg, m.keys.Back):
+		m.servicePickerOpen = false
+		m.servicePicker.Close()
+		return m, nil
+
+	case key.Matches(msg, m.keys.Help):
+		m.helpOpen = true
+		m.help.SetSize(m.width, m.height)
+		m.help.ResetScroll()
+		return m, nil
+
+	case key.Matches(msg, m.keys.Confirm):
+		selected, apply := m.servicePicker.Confirm()
+		if !apply {
+			return m, nil
+		}
+		m.servicePickerOpen = false
+		m.servicePicker.Close()
+		return m, m.applyServiceFilter(filter.NewServiceFilter(selected...))
+	}
+
+	// Note: ctrl+p is intentionally NOT bound here; it is reserved for the
+	// command palette (M5.6).
+	switch msg.String() {
+	case "tab":
+		m.servicePicker.ToggleSelected()
+		return m, nil
+	case "up", "ctrl+k":
+		m.servicePicker.MoveUp(1)
+		return m, nil
+	case "down", "ctrl+j":
+		m.servicePicker.MoveDown(1)
+		return m, nil
+	case "pgup":
+		m.servicePicker.PageUp()
+		return m, nil
+	case "pgdown":
+		m.servicePicker.PageDown()
+		return m, nil
+	case "home":
+		m.servicePicker.GotoTop()
+		return m, nil
+	case "end":
+		m.servicePicker.GotoBottom()
+		return m, nil
+	case "ctrl+p":
+		return m, nil
+	}
+
+	cmd := m.servicePicker.UpdateInput(msg)
+	return m, cmd
+}
+
+func (m *Model) applyServiceFilter(next filter.ServiceFilter) tea.Cmd {
+	if next.Equal(m.filter.services) {
+		return nil
+	}
+	// Capture preFilterScroll only on the unfiltered -> filtered transition so
+	// switching or refining an active service filter never overwrites it.
+	if !m.filterActive() {
+		snap := m.captureScroll()
+		m.preFilterScroll = &snap
+	}
+	m.filter.services = next
+	if m.traceActive() {
+		m.resetFilterCache()
+		if !m.filterActive() {
+			m.preFilterScroll = nil
+		}
+		m.syncFromStore()
+		m.updateEmptyText()
+		return nil
+	}
+	if !m.filterActive() {
+		m.resetFilterCache()
+		m.preFilterScroll = nil
+		m.syncFromStore()
+		m.updateEmptyText()
+		return nil
+	}
+	return m.startFilterScan()
+}
+
 func (m *Model) clearFiltersAndRestore() {
 	m.searchErr = ""
 	m.searchRegex = false
 	m.searchInput.SetValue("")
 	m.filter.search = filter.Search{}
 	m.filter.levels = filter.AllLevels()
+	m.filter.services = filter.AllServices()
 	m.preErrorsLevels = filter.AllLevels()
 	m.hasPreErrorsLevels = false
 	m.applySearchInputStyles()
@@ -1780,22 +2053,30 @@ func (m *Model) clearFiltersAndRestore() {
 }
 
 // filterActive reports whether any filter in the single filtered-sequence seam
-// is active (search, level toggles, and future structured expressions).
+// is active (search, level toggles, service picker, and future structured
+// expressions).
 func (m Model) filterActive() bool {
-	return m.filter.levels.Active() || m.filter.search.Active()
+	return m.filter.levels.Active() || m.filter.services.Active() || m.filter.search.Active()
 }
 
 // activeFilterMatcher returns the composed predicate for the single
-// filtered-sequence seam.
+// filtered-sequence seam in cheapest-first short-circuit order.
 func (m Model) activeFilterMatcher() filter.Matcher {
-	switch {
-	case m.filter.levels.Active() && m.filter.search.Active():
-		return filter.And(m.filter.levels, m.filter.search)
-	case m.filter.levels.Active():
-		return m.filter.levels
-	default:
-		return m.filter.search
+	var matchers [3]filter.Matcher
+	n := 0
+	if m.filter.levels.Active() {
+		matchers[n] = m.filter.levels
+		n++
 	}
+	if m.filter.services.Active() {
+		matchers[n] = m.filter.services
+		n++
+	}
+	if m.filter.search.Active() {
+		matchers[n] = m.filter.search
+		n++
+	}
+	return filter.And(matchers[:n]...)
 }
 
 func (m *Model) resetFilterCache() {
@@ -1925,11 +2206,7 @@ func (m *Model) updateEmptyText() {
 				m.table.SetEmptyText("No levels enabled (lvl:NONE; unleveled lines hidden). Press 1-4, e, or esc.")
 				return
 			}
-			if m.filter.levels.Active() {
-				m.table.SetEmptyText(fmt.Sprintf("No trace entries match %s (unleveled lines hidden).", m.activeFilterSummary()))
-				return
-			}
-			m.table.SetEmptyText(fmt.Sprintf("No trace entries match %s.", m.activeFilterSummary()))
+			m.table.SetEmptyText(m.formatNoMatchText("trace entries"))
 			return
 		}
 		return
@@ -1952,11 +2229,7 @@ func (m *Model) updateEmptyText() {
 				m.table.SetEmptyText("No levels enabled (lvl:NONE; unleveled lines hidden). Press 1-4, e, or esc.")
 				return
 			}
-			if m.filter.levels.Active() {
-				m.table.SetEmptyText(fmt.Sprintf("No paused entries match %s (unleveled lines hidden).", m.activeFilterSummary()))
-				return
-			}
-			m.table.SetEmptyText(fmt.Sprintf("No paused entries match %s.", m.activeFilterSummary()))
+			m.table.SetEmptyText(m.formatNoMatchText("paused entries"))
 			return
 		}
 		if m.pausedNew > 0 {
@@ -1979,11 +2252,7 @@ func (m *Model) updateEmptyText() {
 			m.table.SetEmptyText("No levels enabled (lvl:NONE; unleveled lines hidden). Press 1-4, e, or esc.")
 			return
 		}
-		if m.filter.levels.Active() {
-			m.table.SetEmptyText(fmt.Sprintf("No entries match %s (unleveled lines hidden).", m.activeFilterSummary()))
-			return
-		}
-		m.table.SetEmptyText(fmt.Sprintf("No entries match %s.", m.activeFilterSummary()))
+		m.table.SetEmptyText(m.formatNoMatchText("entries"))
 		return
 	}
 	if m.eof {
@@ -1991,6 +2260,19 @@ func (m *Model) updateEmptyText() {
 		return
 	}
 	m.table.SetEmptyText("Waiting for log entries...")
+}
+
+func (m Model) formatNoMatchText(subject string) string {
+	switch {
+	case m.filter.levels.Active() && m.filter.services.Active():
+		return fmt.Sprintf("No %s match %s (unleveled/untagged lines hidden).", subject, m.activeFilterSummary())
+	case m.filter.levels.Active():
+		return fmt.Sprintf("No %s match %s (unleveled lines hidden).", subject, m.activeFilterSummary())
+	case m.filter.services.Active():
+		return fmt.Sprintf("No %s match %s (untagged lines hidden).", subject, m.activeFilterSummary())
+	default:
+		return fmt.Sprintf("No %s match %s.", subject, m.activeFilterSummary())
+	}
 }
 
 func pausedRowCount(st store.Stats, pausedAtSeq uint64) int {
@@ -2041,6 +2323,9 @@ func (m *Model) syncUnfilteredStore() bool {
 	m.stats = st
 	m.updatePausedCounter(st)
 	m.table.ApplySnapshot(totalRows, st.OldestSeq, fetchStart, windowStart, fetched)
+	if m.servicePickerOpen {
+		m.refreshServicePickerOptions()
+	}
 	return st != prev
 }
 
@@ -2056,6 +2341,9 @@ func (m *Model) syncFilteredStore() bool {
 			st := m.store.Stats()
 			m.stats = st
 			m.updatePausedCounter(st)
+			if m.servicePickerOpen {
+				m.refreshServicePickerOptions()
+			}
 			return st != prev
 		}
 		return m.snapshotFilteredViewport(prev)
@@ -2120,6 +2408,9 @@ func (m *Model) snapshotFilteredViewport(prev store.Stats) bool {
 	m.filter.seqs = pruneEvictedSeqs(m.filter.seqs, st.OldestSeq)
 	m.updatePausedCounter(st)
 	m.table.ApplyFilteredSnapshot(totalRows, anchorIdx, fetchStart, windowStart, fetched)
+	if m.servicePickerOpen {
+		m.refreshServicePickerOptions()
+	}
 	m.updateEmptyText()
 	return st != prev
 }
@@ -2266,6 +2557,15 @@ func (m Model) ActiveSearch() filter.Search { return m.filter.search }
 
 // ActiveLevels returns the currently active level filter.
 func (m Model) ActiveLevels() filter.LevelFilter { return m.filter.levels }
+
+// ActiveServices returns the currently active service filter.
+func (m Model) ActiveServices() filter.ServiceFilter { return m.filter.services }
+
+// ServicePickerOpen reports whether the floating service picker modal is open.
+func (m Model) ServicePickerOpen() bool { return m.servicePickerOpen }
+
+// ServicePicker returns a value copy of the service picker overlay model.
+func (m Model) ServicePicker() overlays.ServicePicker { return m.servicePicker }
 
 // ErrorsOnly reports whether ERROR is currently the sole enabled level.
 func (m Model) ErrorsOnly() bool { return m.filter.levels.IsErrorsOnly() }
