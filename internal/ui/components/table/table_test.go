@@ -1234,3 +1234,132 @@ func TestTableJumpToAndAnchorMarkerAlignment(t *testing.T) {
 		})
 	}
 }
+
+func TestTableServiceDeltaSelectionAndASCIIAcrossAllThemes(t *testing.T) {
+	base := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	rows := []store.StoredEntry{
+		{Seq: 1, Entry: parser.Entry{Time: base, HasTime: true, Level: parser.LevelInfo, Service: "gateway", TraceID: "a94f1234567890abcdef1234567890c2", Message: "first request with a very long message that gets truncated on 80 cols"}},
+		{Seq: 2, Entry: parser.Entry{Time: base.Add(20 * time.Millisecond), HasTime: true, Level: parser.LevelInfo, Service: "auth", TraceID: "a94f1234567890abcdef1234567890c2", Message: "fast delta"}},
+		{Seq: 3, Entry: parser.Entry{Time: base.Add(170 * time.Millisecond), HasTime: true, Level: parser.LevelWarn, Service: "orders", TraceID: "a94f1234567890abcdef1234567890c2", Message: "medium delta"}},
+		{Seq: 4, Entry: parser.Entry{Time: base.Add(870 * time.Millisecond), HasTime: true, Level: parser.LevelError, Service: "payments", TraceID: "a94f1234567890abcdef1234567890c2", Message: "slow delta"}},
+		{Seq: 5, Entry: parser.Entry{Time: base.Add(860 * time.Millisecond), HasTime: true, Level: parser.LevelDebug, Service: "postgres", TraceID: "a94f1234567890abcdef1234567890c2", Message: "negative delta"}},
+	}
+
+	sgrFG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("38;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+	sgrBG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("48;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+
+	allNames := append(append([]string(nil), theme.BuiltinNames()...), "no-color")
+	for _, name := range allNames {
+		t.Run(name, func(t *testing.T) {
+			th, err := theme.ByName(name)
+			if err != nil {
+				t.Fatalf("ByName(%q): %v", name, err)
+			}
+			m := NewWithTheme(th)
+			m.SetLocation(time.UTC)
+			m.SetSize(80, 7) // header + 6 body rows
+			m.SetWindow(len(rows), 1, 0, rows, time.Time{}, false)
+
+			// Verify service color matches theme engine directly.
+			if !th.IsNoColor() {
+				if got, want := m.styles.ServiceStyle("payments").GetForeground(), th.ServiceColor("payments"); got != want {
+					t.Errorf("ServiceStyle(payments) FG = %v, want %v", got, want)
+				}
+			}
+
+			out := m.View()
+			lines := strings.Split(out, "\n")
+			if len(lines) != 7 {
+				t.Fatalf("len(lines) = %d, want 7", len(lines))
+			}
+			for i, l := range lines {
+				if w := lipgloss.Width(l); w != 80 {
+					t.Errorf("line %d width = %d, want 80", i, w)
+				}
+			}
+
+			// Row 4 (Seq 5) is selected; non-color marker must be present in every theme.
+			if !strings.HasPrefix(ingest.StripControl(lines[5]), "> ") {
+				t.Errorf("selected row missing '> ' marker: %q", ingest.StripControl(lines[5]))
+			}
+
+			if th.IsNoColor() {
+				if strings.Contains(out, "\x1b") {
+					t.Fatalf("no-color emitted ANSI: %q", out)
+				}
+				return
+			}
+
+			p := th.Palette
+			// Normal row (index 0 -> lines[1]): BgBase.
+			if !strings.Contains(lines[1], sgrBG(p.BgBase)) {
+				t.Errorf("normal row missing BgBase: %q", lines[1])
+			}
+			// Zebra row (index 1 -> lines[2]): BgLeastVisible + fast delta (<50ms) uses Success.
+			if !strings.Contains(lines[2], sgrBG(p.BgLeastVisible)) {
+				t.Errorf("zebra row missing BgLeastVisible: %q", lines[2])
+			}
+			if !strings.Contains(lines[2], sgrFG(p.Success)) {
+				t.Errorf("fast delta row (20ms) missing Success FG %q: %q", sgrFG(p.Success), lines[2])
+			}
+			// Medium delta row (index 2 -> lines[3], 150ms): Warning.
+			if !strings.Contains(lines[3], sgrFG(p.Warning)) {
+				t.Errorf("medium delta row (150ms) missing Warning FG %q: %q", sgrFG(p.Warning), lines[3])
+			}
+			// Slow delta row (index 3 -> lines[4], 700ms): Destructive.
+			if !strings.Contains(lines[4], sgrFG(p.Destructive)) {
+				t.Errorf("slow delta row (700ms) missing Destructive FG %q: %q", sgrFG(p.Destructive), lines[4])
+			}
+			// Selected row (index 4 -> lines[5]): Primary BG + OnPrimary FG.
+			if !strings.Contains(lines[5], sgrBG(p.Primary)) || !strings.Contains(lines[5], sgrFG(p.OnPrimary)) {
+				t.Errorf("selected row missing Primary/OnPrimary (%q/%q): %q", sgrBG(p.Primary), sgrFG(p.OnPrimary), lines[5])
+			}
+		})
+	}
+
+	// ASCII fallback: both colored and combined with NO_COLOR.
+	for _, tc := range []struct {
+		name string
+		th   theme.Theme
+	}{
+		{"color_ascii", theme.Default(true).WithASCII(true)},
+		{"nocolor_ascii", theme.NoColor().WithASCII(true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewWithTheme(tc.th)
+			m.SetLocation(time.UTC)
+			m.SetSize(80, 7)
+			m.SetWindow(len(rows), 1, 0, rows, time.Time{}, false)
+
+			out := m.View()
+			if tc.th.IsNoColor() && strings.Contains(out, "\x1b") {
+				t.Fatalf("%s emitted ANSI: %q", tc.name, out)
+			}
+			if !tc.th.IsNoColor() && !strings.Contains(out, "\x1b") {
+				t.Fatalf("%s expected ANSI colors", tc.name)
+			}
+			plain := ingest.StripControl(out)
+			for i := 0; i < len(plain); i++ {
+				if plain[i] > 0x7e {
+					t.Fatalf("%s emitted non-ASCII byte 0x%02x in:\n%s", tc.name, plain[i], plain)
+				}
+			}
+			if !strings.Contains(plain, "#a94..c2") {
+				t.Errorf("%s missing ASCII middle-truncated trace ID '#a94..c2':\n%s", tc.name, plain)
+			}
+			if !strings.Contains(plain, "...") {
+				t.Errorf("%s missing ASCII ellipsis '...' on truncated message:\n%s", tc.name, plain)
+			}
+		})
+	}
+}

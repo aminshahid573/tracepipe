@@ -93,7 +93,7 @@ func NewServicePickerWithTheme(t theme.Theme) ServicePicker {
 
 // SetDark updates the picker's light/dark theme.
 func (sp *ServicePicker) SetDark(isDark bool) {
-	sp.SetTheme(theme.Default(isDark))
+	sp.SetTheme(theme.Default(isDark).WithASCII(sp.theme.IsASCII()))
 }
 
 // SetTheme updates the picker's cached theme and input styles.
@@ -393,7 +393,8 @@ func (sp ServicePicker) PlainText() string {
 			}
 		}
 	}
-	b.WriteString("\nenter apply • tab toggle • ↑/↓ move • esc cancel")
+	ic := sp.theme.Icons
+	b.WriteString("\nenter apply" + ic.Sep + "tab toggle" + ic.Sep + ic.ArrowUp + "/" + ic.ArrowDown + " move" + ic.Sep + "esc cancel")
 	return b.String()
 }
 
@@ -442,10 +443,11 @@ func (sp ServicePicker) Render() (content string, x, y int, cursor *tea.Cursor) 
 		titleInfo = fmt.Sprintf("%d svcs", len(sp.allOpts))
 	}
 
+	ic := sp.theme.Icons
 	hints := []Hint{
 		{Key: "enter", Desc: "apply"},
 		{Key: "tab", Desc: "toggle"},
-		{Key: "↑/↓", Desc: "move"},
+		{Key: ic.ArrowUp + "/" + ic.ArrowDown, Desc: "move"},
 		{Key: "esc", Desc: "cancel"},
 	}
 
@@ -471,7 +473,7 @@ func (sp ServicePicker) renderInputLine(width int) (string, *tea.Cursor) {
 	ti := sp.input
 	promptW := lipgloss.Width(ti.Prompt)
 	if width <= promptW+1 {
-		return ds.PrimaryText.Render(padRightText(sanitizeLine(ti.Prompt+ti.Value()), width)), nil
+		return ds.PrimaryText.Render(padRightTextWithIcons(sanitizeLine(ti.Prompt+ti.Value()), width, sp.theme.Icons)), nil
 	}
 
 	// textinput renders Prompt + (Width + 1) cells; reserve 1 cell for the cursor slot.

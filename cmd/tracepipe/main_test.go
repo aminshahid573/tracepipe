@@ -737,6 +737,130 @@ func TestRunThemeFlagPrecedenceAndAllBuiltins(t *testing.T) {
 	})
 }
 
+func TestRunASCIIFlagPrecedenceAndOrthogonalToNoColor(t *testing.T) {
+	// --help documents --ascii.
+	var helpBuf bytes.Buffer
+	writeUsage(&helpBuf)
+	if !strings.Contains(helpBuf.String(), "--ascii") {
+		t.Fatalf("usage missing --ascii flag:\n%s", helpBuf.String())
+	}
+
+	cases := []struct {
+		name        string
+		args        []string
+		env         map[string]string
+		wantASCII   bool
+		wantNoColor bool
+		wantTheme   string
+		wantDisplay string
+	}{
+		{
+			name:        "explicit --ascii overrides TRACEPIPE_ASCII=0 and utf8",
+			args:        []string{"--ascii"},
+			env:         map[string]string{"TRACEPIPE_ASCII": "0", "TERM": "xterm-256color", "LANG": "en_US.UTF-8"},
+			wantASCII:   true,
+			wantNoColor: false,
+			wantTheme:   "tracepipe-conduit",
+			wantDisplay: "Tracepipe Conduit",
+		},
+		{
+			name:        "explicit --ascii=false overrides TRACEPIPE_ASCII=1 dumb TERM and C locale",
+			args:        []string{"--ascii=false"},
+			env:         map[string]string{"TRACEPIPE_ASCII": "1", "TERM": "dumb", "LC_ALL": "C"},
+			wantASCII:   false,
+			wantNoColor: false,
+			wantTheme:   "tracepipe-conduit",
+			wantDisplay: "Tracepipe Conduit",
+		},
+		{
+			name:        "TRACEPIPE_ASCII=1 overrides utf8 and xterm",
+			env:         map[string]string{"TRACEPIPE_ASCII": "1", "TERM": "xterm-256color", "LANG": "en_US.UTF-8"},
+			wantASCII:   true,
+			wantNoColor: false,
+			wantTheme:   "tracepipe-conduit",
+			wantDisplay: "Tracepipe Conduit",
+		},
+		{
+			name:        "TRACEPIPE_ASCII=0 overrides dumb TERM and C locale",
+			env:         map[string]string{"TRACEPIPE_ASCII": "0", "TERM": "dumb", "LC_ALL": "C"},
+			wantASCII:   false,
+			wantNoColor: false,
+			wantTheme:   "tracepipe-conduit",
+			wantDisplay: "Tracepipe Conduit",
+		},
+		{
+			name:        "auto-detect enables ASCII on TERM=dumb",
+			env:         map[string]string{"TERM": "dumb", "LANG": "en_US.UTF-8"},
+			wantASCII:   true,
+			wantNoColor: false,
+			wantTheme:   "tracepipe-conduit",
+			wantDisplay: "Tracepipe Conduit",
+		},
+		{
+			name:        "auto-detect enables ASCII on non-UTF-8 locale",
+			env:         map[string]string{"TERM": "xterm-256color", "LC_ALL": "C"},
+			wantASCII:   true,
+			wantNoColor: false,
+			wantTheme:   "tracepipe-conduit",
+			wantDisplay: "Tracepipe Conduit",
+		},
+		{
+			name:        "auto-detect stays Unicode on xterm-256color + UTF-8",
+			env:         map[string]string{"TERM": "xterm-256color", "LANG": "en_US.UTF-8"},
+			wantASCII:   false,
+			wantNoColor: false,
+			wantTheme:   "tracepipe-conduit",
+			wantDisplay: "Tracepipe Conduit",
+		},
+		{
+			name:        "ASCII orthogonal to NO_COLOR (both active)",
+			args:        []string{"--ascii"},
+			env:         map[string]string{"NO_COLOR": "1", "TERM": "xterm-256color", "LANG": "en_US.UTF-8"},
+			wantASCII:   true,
+			wantNoColor: true,
+			wantTheme:   "no-color",
+			wantDisplay: "No Color",
+		},
+		{
+			name:        "--theme rose-pine --ascii keeps canonical ID and ASCII display name",
+			args:        []string{"--theme", "rose-pine", "--ascii"},
+			env:         map[string]string{"TERM": "xterm-256color", "LANG": "en_US.UTF-8"},
+			wantASCII:   true,
+			wantNoColor: false,
+			wantTheme:   "rose-pine",
+			wantDisplay: "Rose Pine",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, k := range []string{"NO_COLOR", "TRACEPIPE_ASCII", "TERM", "LC_ALL", "LC_CTYPE", "LANG"} {
+				t.Setenv(k, tc.env[k])
+			}
+			var got theme.Theme
+			deps := newTestDeps(t, strings.NewReader(`{"msg":"hi"}`+"\n"), false, func(m tea.Model, _, _ io.Writer) error {
+				got = m.(ui.Model).Theme()
+				return nil
+			})
+			if code := run(tc.args, deps); code != 0 {
+				t.Fatalf("run(%v) exit code = %d, want 0", tc.args, code)
+			}
+			if got.IsASCII() != tc.wantASCII {
+				t.Errorf("IsASCII() = %v, want %v", got.IsASCII(), tc.wantASCII)
+			}
+			if got.IsNoColor() != tc.wantNoColor {
+				t.Errorf("IsNoColor() = %v, want %v", got.IsNoColor(), tc.wantNoColor)
+			}
+			if got.Name() != tc.wantTheme {
+				t.Errorf("Name() = %q, want %q", got.Name(), tc.wantTheme)
+			}
+			if got.DisplayName() != tc.wantDisplay {
+				t.Errorf("DisplayName() = %q, want %q", got.DisplayName(), tc.wantDisplay)
+			}
+		})
+	}
+}
+
 func TestIsTerminalFileNonTerminals(t *testing.T) {
 	if isTerminalFile(nil) {
 		t.Error("nil file must not be detected as terminal")

@@ -83,7 +83,7 @@ func RenderListRow(t theme.Theme, item ListItem, selected bool, width int, hideI
 
 	innerW := width - lipgloss.Width(prefix) - lipgloss.Width(rightPad)
 	if innerW <= 0 {
-		return rowStyle.Render(padRightText(prefix, width))
+		return rowStyle.Render(padRightTextWithIcons(prefix, width, t.Icons))
 	}
 
 	infoRendered := ""
@@ -91,14 +91,14 @@ func RenderListRow(t theme.Theme, item ListItem, selected bool, width int, hideI
 	if info != "" && innerW >= 6 {
 		maxInfo := innerW / 2
 		if maxInfo >= 2 {
-			trimmedInfo := truncateText(info, maxInfo-1)
+			trimmedInfo := truncateTextWithIcons(info, maxInfo-1, t.Icons)
 			infoW = lipgloss.Width(trimmedInfo) + 1
 			infoRendered = rowStyle.Render(" ") + infoStyle.Render(trimmedInfo)
 		}
 	}
 
 	labelAvail := innerW - infoW
-	trimmedLabel := truncateText(label, labelAvail)
+	trimmedLabel := truncateTextWithIcons(label, labelAvail, t.Icons)
 	labelW := lipgloss.Width(trimmedLabel)
 	gapW := innerW - labelW - infoW
 	if gapW < 0 {
@@ -136,7 +136,7 @@ func RenderList(
 		if width < 4 {
 			prefix = ""
 		}
-		lines[0] = ds.MutedText.Render(padRightText(prefix+msg, width))
+		lines[0] = ds.MutedText.Render(padRightTextWithIcons(prefix+msg, width, t.Icons))
 		for i := 1; i < height; i++ {
 			lines[i] = blank
 		}

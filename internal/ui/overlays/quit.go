@@ -43,7 +43,7 @@ func NewQuitWithTheme(t theme.Theme) Quit {
 
 // SetDark updates the dialog's default light/dark theme.
 func (q *Quit) SetDark(isDark bool) {
-	q.SetTheme(theme.Default(isDark))
+	q.SetTheme(theme.Default(isDark).WithASCII(q.theme.IsASCII()))
 }
 
 // SetTheme updates the dialog's cached theme and button styles.
@@ -131,13 +131,13 @@ func (q Quit) Render() (content string, x, y int) {
 		switch {
 		case h >= 3:
 			rows = []string{
-				ds.PrimaryText.Render(padRightText(quitQuestionText, w)),
+				ds.PrimaryText.Render(padRightTextWithIcons(quitQuestionText, w, q.theme.Icons)),
 				ds.Surface.Render(strings.Repeat(" ", w)),
 				q.renderButtons(w),
 			}
 		case h == 2:
 			rows = []string{
-				ds.PrimaryText.Render(padRightText(quitQuestionText, w)),
+				ds.PrimaryText.Render(padRightTextWithIcons(quitQuestionText, w, q.theme.Icons)),
 				q.renderButtons(w),
 			}
 		default:
@@ -202,7 +202,7 @@ func (q Quit) renderCenteredPrompt(width int) string {
 		return ""
 	}
 	ds := q.theme.Dialog
-	text := truncateText(quitQuestionText, width)
+	text := truncateTextWithIcons(quitQuestionText, width, q.theme.Icons)
 	tw := lipgloss.Width(text)
 	if tw >= width {
 		return ds.PrimaryText.Render(text)
@@ -281,7 +281,7 @@ func (q Quit) renderButtons(width int) string {
 
 	totalW := lipgloss.Width(yepLabel) + gapW + lipgloss.Width(nopeLabel)
 	if totalW > width {
-		return ds.PrimaryText.Render(padRightText(yepLabel+" "+nopeLabel, width))
+		return ds.PrimaryText.Render(padRightTextWithIcons(yepLabel+" "+nopeLabel, width, q.theme.Icons))
 	}
 
 	leftPad := (width - totalW) / 2

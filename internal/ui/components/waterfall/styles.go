@@ -1,7 +1,6 @@
 package waterfall
 
 import (
-	"hash/fnv"
 	"image/color"
 
 	"charm.land/lipgloss/v2"
@@ -32,12 +31,11 @@ type rowCellStyles struct {
 }
 
 func (r rowCellStyles) serviceStyle(name string) lipgloss.Style {
-	if name == "" || len(r.services) == 0 {
+	idx := theme.ServiceColorIndex(name, len(r.services))
+	if idx < 0 {
 		return r.label
 	}
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(name))
-	return r.services[int(h.Sum32())%len(r.services)]
+	return r.services[idx]
 }
 
 // Styles holds precomputed, cached Lip Gloss styles for the waterfall view.
@@ -114,15 +112,7 @@ func StylesFromTheme(t theme.Theme) Styles {
 	}
 
 	p := t.Palette
-	svcPalette := []color.Color{
-		p.Primary,
-		p.Accent,
-		p.Secondary,
-		p.Keyword,
-		p.Info,
-		p.Success,
-		p.Warning,
-	}
+	svcPalette := t.ServicePalette()
 
 	buildRow := func(bg, fgOverride color.Color) rowCellStyles {
 		mk := func(fg color.Color) lipgloss.Style {

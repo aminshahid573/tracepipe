@@ -837,3 +837,102 @@ func TestWaterfallJumpErrorPreOrderWrapAndViewport(t *testing.T) {
 		t.Fatalf("no-error JumpError = (%v, %v, %v), want (false, false, false)", moved, wrapped, found)
 	}
 }
+
+func TestWaterfallServiceColorsSelectionAndASCIIFallback(t *testing.T) {
+	tr := loadSpansFixtureTrace(t, "a94f1c8e2b0d4f7a91c3e5b7d9f1a2c2")
+
+	sgrBG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("48;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+	sgrFG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("38;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+
+	// Verify consistent service colors and selection styling across all built-in themes.
+	for _, name := range theme.BuiltinNames() {
+		th, err := theme.ByName(name)
+		if err != nil {
+			t.Fatalf("ByName(%q): %v", name, err)
+		}
+		st := StylesFromTheme(th)
+		if got, want := st.normalRow.serviceStyle("payments").GetForeground(), th.ServiceColor("payments"); got != want {
+			t.Errorf("theme %q waterfall service color = %v, want %v", name, got, want)
+		}
+
+		m := NewWithTheme(th)
+		m.SetSize(120, 20)
+		m.SetTraceWithAnchor(tr, 0)
+		lines := strings.Split(m.View(), "\n")
+		lay := m.Layout()
+		selLine := lines[lay.BodyStartRow]
+		if !strings.HasPrefix(ingest.StripControl(selLine), "> ") {
+			t.Errorf("theme %q selected span missing '> ' marker: %q", name, ingest.StripControl(selLine))
+		}
+		if !strings.Contains(selLine, sgrBG(th.Palette.Primary)) || !strings.Contains(selLine, sgrFG(th.Palette.OnPrimary)) {
+			t.Errorf("theme %q selected span missing Primary/OnPrimary styling: %q", name, selLine)
+		}
+	}
+
+	// ASCII fallback on full waterfall + dynamic SetTheme toggle + banner mode, both colored and NO_COLOR.
+	for _, tc := range []struct {
+		name string
+		th   theme.Theme
+	}{
+		{"color_ascii", theme.Default(true).WithASCII(true)},
+		{"nocolor_ascii", theme.NoColor().WithASCII(true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Start in Unicode mode, load trace, then switch to ASCII via SetTheme to verify cache rebuild.
+			m := NewWithTheme(theme.Default(true))
+			m.SetSize(120, 20)
+			m.SetTraceWithAnchor(tr, 0)
+			m.SetTheme(tc.th)
+
+			out := m.View()
+			if tc.th.IsNoColor() && strings.Contains(out, "\x1b") {
+				t.Fatalf("%s emitted ANSI: %q", tc.name, out)
+			}
+			if !tc.th.IsNoColor() && !strings.Contains(out, "\x1b") {
+				t.Fatalf("%s expected ANSI colors", tc.name)
+			}
+			plain := ingest.StripControl(out)
+			for i := 0; i < len(plain); i++ {
+				if plain[i] > 0x7e {
+					t.Fatalf("%s emitted non-ASCII byte 0x%02x in:\n%s", tc.name, plain[i], plain)
+				}
+			}
+			for _, want := range []string{"|- ", "`- ", "# crit~", "! err", "= span", "* point", " | "} {
+				if !strings.Contains(plain, want) {
+					t.Errorf("%s missing ASCII token %q:\n%s", tc.name, want, plain)
+				}
+			}
+
+			// Fallback mode with diagnostic banner and point markers also emits pure ASCII.
+			base := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+			pts := trace.Build("tr-pt", makeStoredEntries(
+				parser.Entry{Time: base, HasTime: true, Service: "gw", Message: "start", TraceID: "tr-pt"},
+				parser.Entry{Time: base.Add(30 * time.Millisecond), HasTime: true, Service: "db", Message: "end", TraceID: "tr-pt"},
+			))
+			m.SetTraceWithAnchor(pts, 0)
+			banners := strings.Join(m.BannerLines(), "\n")
+			if !strings.Contains(banners, " - point markers only") || strings.Contains(banners, "—") {
+				t.Errorf("%s event-timeline banner should use ASCII dash: %q", tc.name, banners)
+			}
+			ptOut := ingest.StripControl(m.View())
+			for i := 0; i < len(ptOut); i++ {
+				if ptOut[i] > 0x7e {
+					t.Fatalf("%s event-timeline emitted non-ASCII byte 0x%02x in:\n%s", tc.name, ptOut[i], ptOut)
+				}
+			}
+			if !strings.Contains(ptOut, "*") || !strings.Contains(ptOut, "...") {
+				t.Errorf("%s event-timeline missing ASCII point/ellipsis:\n%s", tc.name, ptOut)
+			}
+		})
+	}
+}

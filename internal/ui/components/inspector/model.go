@@ -120,7 +120,7 @@ func (m *Model) Clear() {
 
 // SetDark updates the inspector's default light/dark theme.
 func (m *Model) SetDark(isDark bool) {
-	m.SetTheme(theme.Default(isDark))
+	m.SetTheme(theme.Default(isDark).WithASCII(m.theme.IsASCII()))
 }
 
 // SetTheme updates the inspector's cached theme and styles, rebuilding

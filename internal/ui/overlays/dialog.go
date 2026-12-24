@@ -439,7 +439,7 @@ func renderDialogTitleLine(t theme.Theme, title, titleInfo string, width int) st
 	}
 
 	if titleW >= width {
-		return ds.Title.Render(padRightText(cleanTitle, width))
+		return ds.Title.Render(padRightTextWithIcons(cleanTitle, width, t.Icons))
 	}
 
 	// Reserve space for optional right-aligned TitleInfo + leading space.
@@ -450,11 +450,16 @@ func renderDialogTitleLine(t theme.Theme, title, titleInfo string, width int) st
 		infoRendered = ds.Surface.Render(" ") + ds.TitleInfo.Render(cleanInfo)
 	}
 
+	ruleGlyph := t.Icons.TitleRule
+	if ruleGlyph == "" {
+		ruleGlyph = titleRuleGlyph
+	}
+
 	var b strings.Builder
 	b.WriteString(ds.Title.Render(cleanTitle))
 	if ruleArea >= 2 {
 		b.WriteString(ds.Surface.Render(" "))
-		b.WriteString(t.RenderGradientRule(ruleArea-1, titleRuleGlyph, ds.TitleGradFrom, ds.TitleGradTo, ds.SurfaceBG))
+		b.WriteString(t.RenderGradientRule(ruleArea-1, ruleGlyph, ds.TitleGradFrom, ds.TitleGradTo, ds.SurfaceBG))
 	} else if ruleArea == 1 {
 		b.WriteString(ds.Surface.Render(" "))
 	}
@@ -472,15 +477,19 @@ func RenderSectionRule(t theme.Theme, title string, width int) string {
 	clean := sanitizeLine(title)
 	tw := lipgloss.Width(clean)
 	if tw >= width {
-		return ds.SectionTitle.Render(padRightText(clean, width))
+		return ds.SectionTitle.Render(padRightTextWithIcons(clean, width, t.Icons))
 	}
 	rem := width - tw
 	if rem == 1 {
 		return ds.SectionTitle.Render(clean) + ds.Surface.Render(" ")
 	}
+	ruleGlyph := t.Icons.SectionRule
+	if ruleGlyph == "" {
+		ruleGlyph = sectionRuleGlyph
+	}
 	return ds.SectionTitle.Render(clean) +
 		ds.Surface.Render(" ") +
-		ds.SectionRule.Render(strings.Repeat(sectionRuleGlyph, rem-1))
+		ds.SectionRule.Render(strings.Repeat(ruleGlyph, rem-1))
 }
 
 // RenderScrollbarColumn returns height single-cell strings representing a thin
@@ -514,8 +523,16 @@ func RenderScrollbarColumn(t theme.Theme, height, total, viewport, offset int) [
 		}
 	}
 
-	thumbCell := t.Dialog.ScrollThumb.Render(scrollbarThumbIcon)
-	trackCell := t.Dialog.ScrollTrack.Render(scrollbarTrackIcon)
+	thumbGlyph := t.Icons.ScrollThumb
+	if thumbGlyph == "" {
+		thumbGlyph = scrollbarThumbIcon
+	}
+	trackGlyph := t.Icons.ScrollTrack
+	if trackGlyph == "" {
+		trackGlyph = scrollbarTrackIcon
+	}
+	thumbCell := t.Dialog.ScrollThumb.Render(thumbGlyph)
+	trackCell := t.Dialog.ScrollTrack.Render(trackGlyph)
 
 	col := make([]string, height)
 	for i := range height {
@@ -536,7 +553,7 @@ func RenderHintLine(t theme.Theme, hints []Hint, width int) string {
 		return ""
 	}
 	ds := t.Dialog
-	line, keptEsc := packDialogHints(ds, hints, width)
+	line, keptEsc := packDialogHints(t, hints, width)
 	if !keptEsc {
 		for i, h := range hints {
 			if isEscHint(h.Key) {
@@ -544,7 +561,7 @@ func RenderHintLine(t theme.Theme, hints []Hint, width int) string {
 				reordered = append(reordered, h)
 				reordered = append(reordered, hints[:i]...)
 				reordered = append(reordered, hints[i+1:]...)
-				line, _ = packDialogHints(ds, reordered, width)
+				line, _ = packDialogHints(t, reordered, width)
 				break
 			}
 		}
@@ -559,7 +576,8 @@ func isEscHint(k string) bool {
 	return strings.EqualFold(strings.TrimSpace(k), "esc")
 }
 
-func packDialogHints(ds theme.DialogStyles, hints []Hint, width int) (string, bool) {
+func packDialogHints(t theme.Theme, hints []Hint, width int) (string, bool) {
+	ds := t.Dialog
 	hasEsc := false
 	for _, h := range hints {
 		if isEscHint(h.Key) {
@@ -571,9 +589,19 @@ func packDialogHints(ds theme.DialogStyles, hints []Hint, width int) (string, bo
 		return "", !hasEsc
 	}
 
-	sep := ds.HintSep.Render(hintSeparatorText)
-	sepW := lipgloss.Width(hintSeparatorText)
-	ellipsis := ds.HintEllipsis.Render("…")
+	sepText := t.Icons.Sep
+	if sepText == "" {
+		sepText = hintSeparatorText
+	}
+	sep := ds.HintSep.Render(sepText)
+	sepW := lipgloss.Width(sepText)
+
+	ellipText := t.Icons.Ellipsis
+	if ellipText == "" {
+		ellipText = "…"
+	}
+	ellipW := lipgloss.Width(ellipText)
+	ellipsis := ds.HintEllipsis.Render(ellipText)
 
 	type seg struct {
 		rendered   string
@@ -613,10 +641,10 @@ func packDialogHints(ds theme.DialogStyles, hints []Hint, width int) (string, bo
 			// Append ellipsis if room allows, without ever evicting an esc hint.
 			for {
 				tail := ellipsis
-				tailW := 1
+				tailW := ellipW
 				if len(segs) > 0 {
 					tail = ds.Surface.Render(" ") + ellipsis
-					tailW = 2
+					tailW = ellipW + 1
 				}
 				if totalW+tailW <= width {
 					segs = append(segs, seg{rendered: tail, width: tailW, isEllipsis: true})
@@ -681,24 +709,22 @@ func sanitizeLine(s string) string {
 }
 
 func truncateText(s string, maxW int) string {
-	if maxW <= 0 {
-		return ""
-	}
-	if lipgloss.Width(s) <= maxW {
-		return s
-	}
-	if maxW == 1 {
-		return "…"
-	}
-	prefix := lipgloss.NewStyle().MaxWidth(maxW - 1).TabWidth(1).Render(s)
-	return prefix + "…"
+	return truncateTextWithIcons(s, maxW, theme.UnicodeIcons())
+}
+
+func truncateTextWithIcons(s string, maxW int, ic theme.Icons) string {
+	return ic.Truncate(s, maxW)
 }
 
 func padRightText(s string, width int) string {
+	return padRightTextWithIcons(s, width, theme.UnicodeIcons())
+}
+
+func padRightTextWithIcons(s string, width int, ic theme.Icons) string {
 	if width <= 0 {
 		return ""
 	}
-	trimmed := truncateText(s, width)
+	trimmed := ic.Truncate(s, width)
 	w := lipgloss.Width(trimmed)
 	if w >= width {
 		return trimmed

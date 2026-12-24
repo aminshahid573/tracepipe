@@ -117,13 +117,19 @@ func (m *Model) SetSize(width, height int) {
 
 // SetDark switches the component's default light or dark theme.
 func (m *Model) SetDark(isDark bool) {
-	m.SetTheme(theme.Default(isDark))
+	m.SetTheme(theme.Default(isDark).WithASCII(m.theme.IsASCII()))
 }
 
-// SetTheme updates cached theme styles.
+// SetTheme updates cached theme styles and rebuilds precomputed icon text if
+// ASCII mode changed.
 func (m *Model) SetTheme(t theme.Theme) {
+	asciiChanged := m.theme.IsASCII() != t.IsASCII()
 	m.theme = t
 	m.styles = StylesFromTheme(t)
+	if asciiChanged && m.tr != nil && len(m.tr.Spans) > 0 {
+		m.banners = buildDiagnosticBanners(m.tr, m.mode, m.theme.Icons)
+		m.rows = buildSpanRows(m.tr, m.theme.Icons)
+	}
 }
 
 // SetEmptyText sets the fallback text shown when the trace has zero spans.
@@ -168,8 +174,8 @@ func (m *Model) applyTrace(tr *trace.Trace, targetSeq uint64, resetIfMissing boo
 	}
 
 	m.mode = classifyFallbackMode(tr)
-	m.banners = buildDiagnosticBanners(tr, m.mode)
-	m.rows = buildSpanRows(tr)
+	m.banners = buildDiagnosticBanners(tr, m.mode, m.theme.Icons)
+	m.rows = buildSpanRows(tr, m.theme.Icons)
 
 	matched := -1
 	if targetSeq != 0 {
@@ -231,9 +237,14 @@ func classifyFallbackMode(tr *trace.Trace) FallbackMode {
 	return ModeEventTimeline
 }
 
-func buildDiagnosticBanners(tr *trace.Trace, mode FallbackMode) []bannerLine {
+func buildDiagnosticBanners(tr *trace.Trace, mode FallbackMode, ic theme.Icons) []bannerLine {
 	if tr == nil || len(tr.Spans) == 0 {
 		return nil
+	}
+
+	dash := ic.EmDash
+	if dash == "" {
+		dash = "-"
 	}
 
 	var out []bannerLine
@@ -254,24 +265,24 @@ func buildDiagnosticBanners(tr *trace.Trace, mode FallbackMode) []bannerLine {
 	case ModeEventTimeline:
 		if !tr.HasSpanIDs {
 			out = append(out, bannerLine{
-				text: "Flat event timeline: no span_id/spanId, parent_span_id/parentSpanId, or duration fields (duration_ms, latency_ms, elapsed_ms, duration) — point markers only",
+				text: "Flat event timeline: no span_id/spanId, parent_span_id/parentSpanId, or duration fields (duration_ms, latency_ms, elapsed_ms, duration) " + dash + " point markers only",
 				warn: true,
 			})
 		} else if len(tr.Spans) > 1 {
 			out = append(out, bannerLine{
-				text: "Flat event timeline: no parent_span_id/parentSpanId links or duration fields (duration_ms, latency_ms, elapsed_ms, duration) — point markers only",
+				text: "Flat event timeline: no parent_span_id/parentSpanId links or duration fields (duration_ms, latency_ms, elapsed_ms, duration) " + dash + " point markers only",
 				warn: true,
 			})
 		} else {
 			out = append(out, bannerLine{
-				text: "Event timeline: no duration fields (duration_ms, latency_ms, elapsed_ms, duration, elapsed, latency) — point markers only",
+				text: "Event timeline: no duration fields (duration_ms, latency_ms, elapsed_ms, duration, elapsed, latency) " + dash + " point markers only",
 				warn: true,
 			})
 		}
 
 	case ModeNestedTimeline:
 		out = append(out, bannerLine{
-			text: "Nested point timeline: no duration fields (duration_ms, latency_ms, elapsed_ms, duration, elapsed, latency) — critical path unavailable",
+			text: "Nested point timeline: no duration fields (duration_ms, latency_ms, elapsed_ms, duration, elapsed, latency) " + dash + " critical path unavailable",
 			warn: true,
 		})
 
@@ -284,7 +295,7 @@ func buildDiagnosticBanners(tr *trace.Trace, mode FallbackMode) []bannerLine {
 			})
 		case tr.OrphanCount > 0:
 			out = append(out, bannerLine{
-				text: "Flat duration bars: parent_span_id/parentSpanId targets missing — spans promoted to roots",
+				text: "Flat duration bars: parent_span_id/parentSpanId targets missing " + dash + " spans promoted to roots",
 				warn: true,
 			})
 		default:
@@ -295,7 +306,7 @@ func buildDiagnosticBanners(tr *trace.Trace, mode FallbackMode) []bannerLine {
 		}
 	}
 
-	if anomaly := formatAnomalySummary(tr); anomaly != "" {
+	if anomaly := formatAnomalySummary(tr, ic); anomaly != "" {
 		out = append(out, bannerLine{
 			text: "Notes: " + anomaly,
 			warn: false,
@@ -305,7 +316,7 @@ func buildDiagnosticBanners(tr *trace.Trace, mode FallbackMode) []bannerLine {
 	return out
 }
 
-func formatAnomalySummary(tr *trace.Trace) string {
+func formatAnomalySummary(tr *trace.Trace, ic theme.Icons) string {
 	if tr == nil {
 		return ""
 	}
@@ -331,11 +342,15 @@ func formatAnomalySummary(tr *trace.Trace) string {
 			parts = append(parts, fmt.Sprintf("%d cycles broken", tr.CycleBreakCount))
 		}
 	}
-	return strings.Join(parts, " • ")
+	sep := ic.Sep
+	if sep == "" {
+		sep = " | "
+	}
+	return strings.Join(parts, sep)
 }
 
-func buildSpanRows(tr *trace.Trace) []spanRow {
-	prefixes := computeTreePrefixes(tr)
+func buildSpanRows(tr *trace.Trace, ic theme.Icons) []spanRow {
+	prefixes := computeTreePrefixes(tr, ic)
 	rows := make([]spanRow, len(tr.Spans))
 	for i, sp := range tr.Spans {
 		svc := sanitizeSingleLine(sp.Entry.Entry.Service)
@@ -357,7 +372,7 @@ func buildSpanRows(tr *trace.Trace) []spanRow {
 		}
 
 		flagsText := formatSpanFlags(sp)
-		detailText := formatSpanDetail(sp, tr.HasTimeline, svc, durText, offsetText)
+		detailText := formatSpanDetail(sp, tr.HasTimeline, svc, durText, offsetText, ic)
 
 		rows[i] = spanRow{
 			span:       sp,
@@ -373,7 +388,7 @@ func buildSpanRows(tr *trace.Trace) []spanRow {
 	return rows
 }
 
-func computeTreePrefixes(tr *trace.Trace) []string {
+func computeTreePrefixes(tr *trace.Trace, ic theme.Icons) []string {
 	n := len(tr.Spans)
 	prefixes := make([]string, n)
 	if n == 0 || !tr.HasParentLinks {
@@ -410,15 +425,15 @@ func computeTreePrefixes(tr *trace.Trace) []string {
 		b.Reset()
 		for d := 0; d < sp.Depth-1; d++ {
 			if hasMoreAtDepth[d] {
-				b.WriteString("│  ")
+				b.WriteString(ic.TreeVert)
 			} else {
 				b.WriteString("   ")
 			}
 		}
 		if last {
-			b.WriteString("└─ ")
+			b.WriteString(ic.TreeLast)
 		} else {
-			b.WriteString("├─ ")
+			b.WriteString(ic.TreeBranch)
 		}
 		prefixes[i] = b.String()
 	}
@@ -473,7 +488,7 @@ func formatSpanFlags(sp *trace.Span) string {
 	return strings.Join(parts, " ")
 }
 
-func formatSpanDetail(sp *trace.Span, hasTimeline bool, svc, durText, offsetText string) string {
+func formatSpanDetail(sp *trace.Span, hasTimeline bool, svc, durText, offsetText string, ic theme.Icons) string {
 	var parts []string
 	if svc != "" {
 		parts = append(parts, svc)
@@ -513,7 +528,11 @@ func formatSpanDetail(sp *trace.Span, hasTimeline bool, svc, durText, offsetText
 	if len(parts) == 0 {
 		return "(no span metadata)"
 	}
-	return strings.Join(parts, " • ")
+	sep := ic.Sep
+	if sep == "" {
+		sep = " | "
+	}
+	return strings.Join(parts, sep)
 }
 
 func sanitizeSingleLine(s string) string {

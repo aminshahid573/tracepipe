@@ -38,11 +38,13 @@ var builtinThemeOrder = []string{
 }
 
 type themeEntry struct {
-	name             string
-	displayName      string
-	lowerName        string
-	lowerDisplayName string
-	resolved         theme.Theme
+	name                  string
+	displayName           string
+	asciiDisplayName      string
+	lowerName             string
+	lowerDisplayName      string
+	lowerASCIIDisplayName string
+	resolved              theme.Theme
 }
 
 // ThemePicker is a standalone, filterable modal dialog modeled on Crush's
@@ -95,12 +97,15 @@ func loadBuiltinThemeEntries() []themeEntry {
 		}
 		canon := resolved.Name()
 		display := resolved.DisplayName()
+		asciiDisplay := resolved.WithASCII(true).DisplayName()
 		entries = append(entries, themeEntry{
-			name:             canon,
-			displayName:      display,
-			lowerName:        strings.ToLower(canon),
-			lowerDisplayName: strings.ToLower(display),
-			resolved:         resolved,
+			name:                  canon,
+			displayName:           display,
+			asciiDisplayName:      asciiDisplay,
+			lowerName:             strings.ToLower(canon),
+			lowerDisplayName:      strings.ToLower(display),
+			lowerASCIIDisplayName: strings.ToLower(asciiDisplay),
+			resolved:              resolved,
 		})
 	}
 	return entries
@@ -108,7 +113,7 @@ func loadBuiltinThemeEntries() []themeEntry {
 
 // SetDark updates the picker's light/dark theme.
 func (tp *ThemePicker) SetDark(isDark bool) {
-	tp.SetTheme(theme.Default(isDark))
+	tp.SetTheme(theme.Default(isDark).WithASCII(tp.theme.IsASCII()))
 }
 
 // SetTheme updates the picker's cached theme and filter input styles.
@@ -279,12 +284,13 @@ func (tp ThemePicker) Confirm() (theme.Theme, bool) {
 	return tp.SelectedTheme()
 }
 
-// SelectedTheme returns the currently highlighted built-in theme.
+// SelectedTheme returns the currently highlighted built-in theme, preserving
+// the picker's active ASCII icon fallback mode.
 func (tp ThemePicker) SelectedTheme() (theme.Theme, bool) {
 	if len(tp.visible) == 0 || tp.cursor < 0 || tp.cursor >= len(tp.visible) {
 		return theme.Theme{}, false
 	}
-	return tp.visible[tp.cursor].resolved, true
+	return tp.visible[tp.cursor].resolved.WithASCII(tp.theme.IsASCII()), true
 }
 
 // SelectedName returns the canonical ID of the highlighted theme.
@@ -343,7 +349,8 @@ func (tp ThemePicker) PlainText() string {
 			}
 		}
 	}
-	b.WriteString("\nenter confirm • esc exit • ↑/↓ choose")
+	ic := tp.theme.Icons
+	b.WriteString("\nenter confirm" + ic.Sep + "esc exit" + ic.Sep + ic.ArrowUp + "/" + ic.ArrowDown + " choose")
 	return b.String()
 }
 
@@ -395,11 +402,12 @@ func (tp ThemePicker) Render() (content string, x, y int, cursor *tea.Cursor) {
 		}
 	}
 
+	ic := tp.theme.Icons
 	inputLine, inCur := tp.renderInputLine(lay.InputW)
 	hints := []Hint{
 		{Key: "enter", Desc: "confirm"},
 		{Key: "esc", Desc: "exit"},
-		{Key: "↑/↓", Desc: "choose"},
+		{Key: ic.ArrowUp + "/" + ic.ArrowDown, Desc: "choose"},
 	}
 
 	return RenderDialog(tp.theme, lay, DialogSpec{
@@ -455,7 +463,7 @@ func renderThemeRow(t theme.Theme, item ListItem, selected bool, width int, hide
 
 	innerW := width - lipgloss.Width(leftPad) - lipgloss.Width(rightPad)
 	if innerW <= 0 {
-		return rowStyle.Render(padRightText(leftPad, width))
+		return rowStyle.Render(padRightTextWithIcons(leftPad, width, t.Icons))
 	}
 
 	infoRendered := ""
@@ -463,14 +471,14 @@ func renderThemeRow(t theme.Theme, item ListItem, selected bool, width int, hide
 	if info != "" && innerW >= 6 {
 		maxInfo := innerW / 2
 		if maxInfo >= 2 {
-			trimmedInfo := truncateText(info, maxInfo-1)
+			trimmedInfo := truncateTextWithIcons(info, maxInfo-1, t.Icons)
 			infoW = lipgloss.Width(trimmedInfo) + 1
 			infoRendered = rowStyle.Render(" ") + infoStyle.Render(trimmedInfo)
 		}
 	}
 
 	labelAvail := innerW - infoW
-	trimmedLabel := truncateText(label, labelAvail)
+	trimmedLabel := truncateTextWithIcons(label, labelAvail, t.Icons)
 	labelW := lipgloss.Width(trimmedLabel)
 	gapW := innerW - labelW - infoW
 	if gapW < 0 {
@@ -490,7 +498,7 @@ func (tp ThemePicker) renderInputLine(width int) (string, *tea.Cursor) {
 	ti := tp.input
 	promptW := lipgloss.Width(ti.Prompt)
 	if width <= promptW+1 {
-		return ds.PrimaryText.Render(padRightText(sanitizeLine(ti.Prompt+ti.Value()), width)), nil
+		return ds.PrimaryText.Render(padRightTextWithIcons(sanitizeLine(ti.Prompt+ti.Value()), width, tp.theme.Icons)), nil
 	}
 
 	// textinput renders Prompt + (Width + 1) cells; reserve 1 cell for the cursor slot.
@@ -505,8 +513,12 @@ func (tp ThemePicker) entryToListItem(e themeEntry) ListItem {
 	if strings.EqualFold(e.name, tp.currentName) {
 		info = themeCurrentTag
 	}
+	label := e.displayName
+	if tp.theme.IsASCII() {
+		label = e.asciiDisplayName
+	}
 	return ListItem{
-		Label: e.displayName,
+		Label: label,
 		Info:  info,
 	}
 }
@@ -601,7 +613,9 @@ func (tp *ThemePicker) rebuildVisible() {
 	}
 	rows := make([]themeEntry, 0, len(tp.allEntries))
 	for _, e := range tp.allEntries {
-		if strings.Contains(e.lowerDisplayName, query) || strings.Contains(e.lowerName, query) {
+		if strings.Contains(e.lowerDisplayName, query) ||
+			strings.Contains(e.lowerASCIIDisplayName, query) ||
+			strings.Contains(e.lowerName, query) {
 			rows = append(rows, e)
 		}
 	}

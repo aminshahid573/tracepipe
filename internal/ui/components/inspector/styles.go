@@ -37,6 +37,8 @@ type Styles struct {
 	StackFrame  lipgloss.Style
 	RawText     lipgloss.Style
 	Notice      lipgloss.Style
+
+	Services []lipgloss.Style
 }
 
 // DefaultStyles returns the default inspector styles for light or dark mode.
@@ -70,6 +72,7 @@ func StylesFromTheme(t theme.Theme) Styles {
 			StackFrame:   plain,
 			RawText:      plain,
 			Notice:       plain,
+			Services:     []lipgloss.Style{plain},
 		}
 	}
 
@@ -80,6 +83,12 @@ func StylesFromTheme(t theme.Theme) Styles {
 			st = st.Foreground(fg)
 		}
 		return st
+	}
+
+	svcPalette := t.ServicePalette()
+	services := make([]lipgloss.Style, len(svcPalette))
+	for i, c := range svcPalette {
+		services[i] = onSurface(c)
 	}
 
 	return Styles{
@@ -107,7 +116,19 @@ func StylesFromTheme(t theme.Theme) Styles {
 		StackFrame:  onSurface(p.FgSubtle),
 		RawText:     onSurface(p.FgBase),
 		Notice:      onSurface(p.FgMoreSubtle),
+
+		Services: services,
 	}
+}
+
+// ServiceStyle returns the deterministic role style for a service name on the
+// dialog surface.
+func (s Styles) ServiceStyle(name string) lipgloss.Style {
+	idx := theme.ServiceColorIndex(name, len(s.Services))
+	if idx < 0 {
+		return s.MetaValue
+	}
+	return s.Services[idx]
 }
 
 // LevelStyle returns the semantic style for lvl on the dialog surface.

@@ -548,7 +548,7 @@ func (m Model) renderContextBar(width int) string {
 	badge := ts.Badge.Render(badgeLabel)
 	badgeW := lipgloss.Width(badge)
 	if badgeW > innerW {
-		badge = ts.Badge.Render(truncateInline(shortBadge, innerW))
+		badge = ts.Badge.Render(truncateInlineWithIcons(shortBadge, innerW, m.theme.Icons))
 		badgeW = lipgloss.Width(badge)
 	}
 
@@ -563,7 +563,7 @@ func (m Model) renderContextBar(width int) string {
 		lineText = "1 line"
 	}
 	tokens = append(tokens, metricToken{text: lineText, style: ts.Metric})
-	tokens = append(tokens, metricToken{text: fmt.Sprintf("±%d", ContextRadius), style: ts.Muted})
+	tokens = append(tokens, metricToken{text: fmt.Sprintf("%s%d", m.theme.Icons.PlusMinus, ContextRadius), style: ts.Muted})
 	if m.context.errorCnt > 0 {
 		tokens = append(tokens, metricToken{
 			text:  fmt.Sprintf("%d err", m.context.errorCnt),
@@ -583,8 +583,12 @@ func (m Model) renderContextBar(width int) string {
 		availForRight = 0
 	}
 
-	sep := ts.Sep.Render(" • ")
-	const sepW = 3
+	sepText := m.theme.Icons.Sep
+	if sepText == "" {
+		sepText = " | "
+	}
+	sep := ts.Sep.Render(sepText)
+	sepW := lipgloss.Width(sepText)
 	var rightBuf strings.Builder
 	rightW := 0
 	rightCount := 0
@@ -621,7 +625,7 @@ func (m Model) renderContextBar(width int) string {
 	leftBuf.WriteString(badge)
 	leftW := badgeW
 	if scopeBudget > 0 && scopeFull != "" {
-		scopeShown := truncateInline(scopeFull, scopeBudget)
+		scopeShown := truncateInlineWithIcons(scopeFull, scopeBudget, m.theme.Icons)
 		scopeW := lipgloss.Width(scopeShown)
 		if leftW+1+scopeW <= innerW-rightW {
 			leftBuf.WriteString(space)
