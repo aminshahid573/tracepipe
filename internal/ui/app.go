@@ -179,6 +179,8 @@ type Model struct {
 	hasPreErrorsLevels bool
 	preFilterScroll    *scrollSnapshot
 	editCancel         *searchEditSnapshot
+	trace              *traceState
+	notice             string
 	inspectorOpen      bool
 	inspector          inspector.Model
 	helpOpen           bool
@@ -273,6 +275,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.quitting {
 			return m, nil
 		}
+		m.notice = ""
 		if m.quitOpen {
 			return m.updateQuitKey(msg)
 		}
@@ -305,6 +308,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if key.Matches(msg, m.keys.TracePivot) {
+			m.pivotToSelectedTrace()
+			return m, nil
+		}
 		if key.Matches(msg, m.keys.Search) {
 			cmd := m.openSearch()
 			return m, cmd
@@ -312,6 +319,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if key.Matches(msg, m.keys.Back) {
 			if m.filterActive() {
 				m.clearFiltersAndRestore()
+				return m, nil
+			}
+			if m.traceActive() {
+				cmd := m.exitTraceView()
+				return m, cmd
 			}
 			return m, nil
 		}
@@ -401,7 +413,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case FilterResultMsg:
-		if m.quitting || msg.Gen != m.filter.gen || !m.filterActive() {
+		if m.quitting || m.traceActive() || msg.Gen != m.filter.gen || !m.filterActive() {
 			return m, nil
 		}
 		seqs := msg.Seqs
@@ -497,6 +509,13 @@ func (m Model) View() tea.View {
 		var b strings.Builder
 		b.WriteString(m.plainStatusLine())
 		b.WriteByte('\n')
+		if m.traceActive() {
+			if m.filterActive() {
+				fmt.Fprintf(&b, "trace #%s (%d/%d events)\n", sanitizeInline(m.trace.id), len(m.trace.filtered), len(m.trace.entries))
+			} else {
+				fmt.Fprintf(&b, "trace #%s (%d events)\n", sanitizeInline(m.trace.id), len(m.trace.entries))
+			}
+		}
 		if m.searchOpen || m.filter.search.Active() {
 			isRegex := m.searchRegex
 			query := m.searchInput.Value()
@@ -538,8 +557,13 @@ func (m Model) View() tea.View {
 		} else {
 			fmt.Fprintf(&b, "Streaming (%d entries buffered)...\n", m.stats.LiveEntries)
 		}
+		if m.notice != "" {
+			fmt.Fprintf(&b, "notice: %s\n", sanitizeInline(m.notice))
+		}
 		if m.searchOpen {
 			b.WriteString("\nenter apply • ctrl+r toggle regex • esc cancel • ctrl+c quit")
+		} else if m.traceActive() {
+			b.WriteString("\nesc back • / search • 1-4/e levels • ? help • q/ctrl+c quit")
 		} else if m.paused {
 			b.WriteString("\n/ search • 1-4/e levels • space resume • ? help • q/ctrl+c quit")
 		} else {
@@ -573,7 +597,7 @@ func (m Model) View() tea.View {
 		return strings.Join(parts, "\n")
 	}
 
-	sections := make([]string, 0, 9)
+	sections := make([]string, 0, 10)
 	lineCount := 0
 	if lay.marginY > 0 {
 		sections = append(sections, blankBgLine)
@@ -583,6 +607,10 @@ func (m Model) View() tea.View {
 	lineCount++
 	if lay.showHeaderRule {
 		sections = append(sections, frameRow(m.renderHeaderRule(lay.contentW)))
+		lineCount++
+	}
+	if lay.showTrace {
+		sections = append(sections, frameRow(m.renderTraceBar(lay.contentW)))
 		lineCount++
 	}
 	if lay.showSearch {
@@ -738,6 +766,37 @@ func (m Model) footerHints() []footerHint {
 		pauseDesc = "resume"
 	}
 
+	if m.traceActive() {
+		if m.filterActive() {
+			clearDesc := "clear filters"
+			if !m.filter.levels.Active() {
+				clearDesc = "clear search"
+			} else if !m.filter.search.Active() {
+				clearDesc = "clear levels"
+			}
+			return []footerHint{
+				{key: m.keys.Back.Help().Key, desc: clearDesc},
+				{key: "j/k", desc: "move"},
+				{key: m.keys.Search.Help().Key, desc: m.keys.Search.Help().Desc},
+				{key: "1-4/e", desc: "levels"},
+				{key: m.keys.Pause.Help().Key, desc: pauseDesc},
+				{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
+				{key: "q", desc: "quit"},
+				{key: m.keys.Confirm.Help().Key, desc: "inspect"},
+			}
+		}
+		return []footerHint{
+			{key: m.keys.Back.Help().Key, desc: "back"},
+			{key: "j/k", desc: "move"},
+			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
+			{key: m.keys.Search.Help().Key, desc: m.keys.Search.Help().Desc},
+			{key: "1-4/e", desc: "levels"},
+			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
+			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
+			{key: "q", desc: "quit"},
+		}
+	}
+
 	if m.filterActive() {
 		clearDesc := "clear filters"
 		if !m.filter.levels.Active() {
@@ -753,6 +812,7 @@ func (m Model) footerHints() []footerHint {
 			{key: "j/k", desc: "move"},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
+			{key: m.keys.TracePivot.Help().Key, desc: "trace"},
 			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
 		}
 	}
@@ -765,6 +825,7 @@ func (m Model) footerHints() []footerHint {
 			{key: "1-4/e", desc: "levels"},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
+			{key: m.keys.TracePivot.Help().Key, desc: "trace"},
 			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
 		}
 	}
@@ -776,6 +837,7 @@ func (m Model) footerHints() []footerHint {
 		{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 		{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 		{key: "q", desc: "quit"},
+		{key: m.keys.TracePivot.Help().Key, desc: "trace"},
 		{key: m.keys.Confirm.Help().Key, desc: "inspect"},
 		{key: "g/G", desc: "top/bottom"},
 		{key: "ctrl+u/d", desc: "½ page"},
@@ -795,6 +857,21 @@ func (m Model) renderFooter(width int) string {
 	sep := sepStyle.Render(" • ")
 	const sepW = 3
 	space := baseStyle.Render(" ")
+
+	if !m.quitOpen && !m.helpOpen && !m.inspectorOpen && !m.searchOpen && m.notice != "" {
+		pad := ""
+		avail := width
+		if width >= 24 {
+			pad = space
+			avail = width - 1
+		}
+		txt := truncateInline(sanitizeInline(m.notice), avail)
+		out := pad + fs.Notice.Render(txt)
+		if rem := width - lipgloss.Width(out); rem > 0 {
+			out += baseStyle.Render(strings.Repeat(" ", rem))
+		}
+		return out
+	}
 
 	var b strings.Builder
 	usedW := 0
@@ -863,6 +940,9 @@ func (m Model) activeFilterSummary() string {
 }
 
 func (m Model) visibleSourceCount() int {
+	if m.traceActive() {
+		return len(m.trace.entries)
+	}
 	if m.paused {
 		return pausedRowCount(m.stats, m.pausedAtSeq)
 	}
@@ -1476,6 +1556,12 @@ func (m *Model) applySearchQuery(query string, isRegex bool) tea.Cmd {
 		return nil
 	}
 	m.filter.search = compiled
+	if m.traceActive() {
+		m.resetFilterCache()
+		m.syncFromStore()
+		m.updateEmptyText()
+		return nil
+	}
 	if !m.filterActive() {
 		m.resetFilterCache()
 		m.syncFromStore()
@@ -1515,6 +1601,15 @@ func (m *Model) cancelSearchEdit() tea.Cmd {
 
 	m.filter.search = saved.search
 	m.table.RestorePosition(saved.scroll.follow, saved.scroll.selectedSeq, saved.scroll.cursor, saved.scroll.offset)
+	if m.traceActive() {
+		m.resetFilterCache()
+		if !m.filterActive() {
+			m.preFilterScroll = nil
+		}
+		m.syncFromStore()
+		m.updateEmptyText()
+		return nil
+	}
 	if !m.filterActive() {
 		m.resetFilterCache()
 		m.preFilterScroll = nil
@@ -1590,6 +1685,15 @@ func (m *Model) applyLevelFilter(next filter.LevelFilter) tea.Cmd {
 		m.preFilterScroll = &snap
 	}
 	m.filter.levels = next
+	if m.traceActive() {
+		m.resetFilterCache()
+		if !m.filterActive() {
+			m.preFilterScroll = nil
+		}
+		m.syncFromStore()
+		m.updateEmptyText()
+		return nil
+	}
 	if !m.filterActive() {
 		m.resetFilterCache()
 		m.preFilterScroll = nil
@@ -1694,7 +1798,7 @@ func (m Model) currentLayout() screenLayout {
 	hasSources := m.mode == ModeFiles && len(m.sources) > 0
 	hasErr := m.ingestErr != ""
 	showSearchBar := m.searchOpen || m.filter.search.Active()
-	return computeLayout(m.width, m.height, showSearchBar, hasSources, hasErr)
+	return computeScreenLayout(m.width, m.height, m.traceActive(), showSearchBar, hasSources, hasErr)
 }
 
 func (m *Model) resizeTable() {
@@ -1717,7 +1821,9 @@ func (m *Model) togglePause() {
 	}
 
 	var frozenCount int
-	if m.filterActive() {
+	if m.traceActive() {
+		frozenCount = len(m.trace.filtered)
+	} else if m.filterActive() {
 		frozenCount = len(filterSeqBounds(m.filter.seqs, m.stats.OldestSeq, m.pausedAtSeq))
 	} else {
 		frozenCount = pausedRowCount(m.stats, m.pausedAtSeq)
@@ -1741,6 +1847,34 @@ func (m *Model) togglePause() {
 }
 
 func (m *Model) updateEmptyText() {
+	if m.traceActive() {
+		if m.paused {
+			if m.pausedAtSeq > 0 && pausedRowCount(m.stats, m.pausedAtSeq) == 0 {
+				m.table.SetEmptyText("Pre-pause entries evicted from buffer. Press space to resume or esc to go back.")
+				return
+			}
+			if len(m.trace.entries) == 0 {
+				m.table.SetEmptyText(fmt.Sprintf("No paused entries for trace #%s. Press space to resume or esc to go back.", sanitizeInline(m.trace.id)))
+				return
+			}
+		} else if len(m.trace.entries) == 0 {
+			m.table.SetEmptyText(fmt.Sprintf("Trace #%s has no live entries in buffer. Press esc to go back.", sanitizeInline(m.trace.id)))
+			return
+		}
+		if m.filterActive() {
+			if m.filter.levels.NoneEnabled() {
+				m.table.SetEmptyText("No levels enabled (lvl:NONE; unleveled lines hidden). Press 1-4, e, or esc.")
+				return
+			}
+			if m.filter.levels.Active() {
+				m.table.SetEmptyText(fmt.Sprintf("No trace entries match %s (unleveled lines hidden).", m.activeFilterSummary()))
+				return
+			}
+			m.table.SetEmptyText(fmt.Sprintf("No trace entries match %s.", m.activeFilterSummary()))
+			return
+		}
+		return
+	}
 	if m.paused {
 		if m.pausedAtSeq > 0 && pausedRowCount(m.stats, m.pausedAtSeq) == 0 {
 			m.table.SetEmptyText("Pre-pause entries evicted from buffer. Press space to resume.")
@@ -1823,6 +1957,9 @@ func pausedRowCount(st store.Stats, pausedAtSeq uint64) int {
 func (m *Model) syncFromStore() bool {
 	if m.store == nil {
 		return false
+	}
+	if m.traceActive() {
+		return m.syncTraceStore()
 	}
 	if m.filterActive() {
 		return m.syncFilteredStore()

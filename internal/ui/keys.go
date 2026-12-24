@@ -26,6 +26,7 @@ type KeyMap struct {
 	ToggleWarn      key.Binding
 	ToggleError     key.Binding
 	ErrorsOnly      key.Binding
+	TracePivot      key.Binding
 	Confirm         key.Binding
 	ToggleRaw       key.Binding
 	ScrollLeft      key.Binding
@@ -112,6 +113,10 @@ func DefaultKeyMap() KeyMap {
 		ErrorsOnly: key.NewBinding(
 			key.WithKeys("e"),
 			key.WithHelp("e", "errors only"),
+		),
+		TracePivot: key.NewBinding(
+			key.WithKeys("t"),
+			key.WithHelp("t", "isolate trace"),
 		),
 		Confirm: key.NewBinding(
 			key.WithKeys("enter"),
@@ -205,6 +210,7 @@ func (k KeyMap) HelpSections() []overlays.HelpSection {
 				k.ToggleWarn,
 				k.ToggleError,
 				k.ErrorsOnly,
+				k.TracePivot,
 				k.Back,
 			),
 		},

@@ -39,6 +39,17 @@ type StatusStyles struct {
 	LevelChipError lipgloss.Style
 }
 
+// TraceStyles holds cached styles for the trace pivot context bar.
+type TraceStyles struct {
+	Bar    lipgloss.Style
+	Badge  lipgloss.Style
+	ID     lipgloss.Style
+	Metric lipgloss.Style
+	Muted  lipgloss.Style
+	Error  lipgloss.Style
+	Sep    lipgloss.Style
+}
+
 // SearchStyles holds cached styles for the incremental search bar and its
 // textinput states (both editable and locked/applied read-only display).
 type SearchStyles struct {
@@ -64,6 +75,7 @@ type FooterStyles struct {
 	Desc     lipgloss.Style
 	Sep      lipgloss.Style
 	Ellipsis lipgloss.Style
+	Notice   lipgloss.Style
 }
 
 // DialogStyles holds cached styles for floating modal dialogs and overlays.
@@ -160,6 +172,7 @@ func Build(pal Palette) Theme {
 	liveInk := ContrastInk(pal.Success, pal.BgBase, pal.FgBase)
 	pausedInk := ContrastInk(pal.Warning, pal.BgBase, pal.FgBase)
 	eofInk := ContrastInk(pal.BgLessVisible, pal.FgSubtle, pal.BgBase)
+	traceInk := ContrastInk(pal.Accent, pal.BgBase, pal.FgBase)
 
 	th := Theme{
 		Palette: pal,
@@ -188,6 +201,15 @@ func Build(pal Palette) Theme {
 			LevelChipWarn:  styleOn(pal.Warning, pal.BgBase).Bold(true),
 			LevelChipError: styleOn(pal.Destructive, pal.BgBase).Bold(true),
 		},
+		Trace: TraceStyles{
+			Bar:    styleOn(pal.FgBase, pal.BgLeastVisible),
+			Badge:  styleOn(traceInk, pal.Accent).Bold(true),
+			ID:     styleOn(pal.FgBase, pal.BgLeastVisible).Bold(true),
+			Metric: styleOn(pal.FgSubtle, pal.BgLeastVisible),
+			Muted:  styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
+			Error:  styleOn(pal.Destructive, pal.BgLeastVisible).Bold(true),
+			Sep:    styleOn(pal.Separator, pal.BgLeastVisible),
+		},
 		Search: SearchStyles{
 			Bar:          styleOn(pal.FgBase, pal.BgLeastVisible),
 			Muted:        styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
@@ -209,6 +231,7 @@ func Build(pal Palette) Theme {
 			Desc:     styleOn(pal.FgMostSubtle, pal.BgBase),
 			Sep:      styleOn(pal.Separator, pal.BgBase),
 			Ellipsis: styleOn(pal.Separator, pal.BgBase),
+			Notice:   styleOn(pal.Warning, pal.BgBase),
 		},
 		Dialog: DialogStyles{
 			Frame: lipgloss.NewStyle().
@@ -296,6 +319,15 @@ func buildNoColor(pal Palette) Theme {
 			LevelChipWarn:  plain,
 			LevelChipError: plain,
 		},
+		Trace: TraceStyles{
+			Bar:    plain,
+			Badge:  plain,
+			ID:     plain,
+			Metric: plain,
+			Muted:  plain,
+			Error:  plain,
+			Sep:    plain,
+		},
 		Search: SearchStyles{
 			Bar:          plain,
 			Muted:        plain,
@@ -316,6 +348,7 @@ func buildNoColor(pal Palette) Theme {
 			Desc:     plain,
 			Sep:      plain,
 			Ellipsis: plain,
+			Notice:   plain,
 		},
 		Dialog: DialogStyles{
 			Frame:           lipgloss.NewStyle().Border(lipgloss.RoundedBorder()),
