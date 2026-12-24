@@ -295,3 +295,96 @@ func TestStoreServicesEvictionResetAndConcurrency(t *testing.T) {
 	}()
 	wg.Wait()
 }
+
+func TestErrorIndexNextPrevEvictionAndClear(t *testing.T) {
+	var nilIdx *ErrorIndex
+	if seq, wrapped, found := nilIdx.Next(0, 0); found || wrapped || seq != 0 {
+		t.Fatalf("nil Next = (%d, %v, %v), want (0, false, false)", seq, wrapped, found)
+	}
+	if seq, wrapped, found := nilIdx.Prev(0, 0); found || wrapped || seq != 0 {
+		t.Fatalf("nil Prev = (%d, %v, %v), want (0, false, false)", seq, wrapped, found)
+	}
+
+	idx := NewErrorIndex()
+	idx.Add(0) // ignored
+	if idx.Count() != 0 {
+		t.Fatalf("Count after Add(0) = %d, want 0", idx.Count())
+	}
+	if _, _, found := idx.Next(5, 0); found {
+		t.Fatal("empty Next should report found=false")
+	}
+	if _, _, found := idx.Prev(5, 0); found {
+		t.Fatal("empty Prev should report found=false")
+	}
+
+	// Single error at seq 20.
+	idx.Add(20)
+	if seq, wrapped, found := idx.Next(10, 0); !found || wrapped || seq != 20 {
+		t.Fatalf("single Next(10) = (%d, %v, %v), want (20, false, true)", seq, wrapped, found)
+	}
+	if seq, wrapped, found := idx.Next(20, 0); !found || wrapped || seq != 20 {
+		t.Fatalf("single Next(20) = (%d, %v, %v), want (20, false, true)", seq, wrapped, found)
+	}
+	if seq, wrapped, found := idx.Next(25, 0); !found || !wrapped || seq != 20 {
+		t.Fatalf("single Next(25) = (%d, %v, %v), want (20, true, true)", seq, wrapped, found)
+	}
+	if seq, wrapped, found := idx.Prev(25, 0); !found || wrapped || seq != 20 {
+		t.Fatalf("single Prev(25) = (%d, %v, %v), want (20, false, true)", seq, wrapped, found)
+	}
+	if seq, wrapped, found := idx.Prev(20, 0); !found || wrapped || seq != 20 {
+		t.Fatalf("single Prev(20) = (%d, %v, %v), want (20, false, true)", seq, wrapped, found)
+	}
+	if seq, wrapped, found := idx.Prev(10, 0); !found || !wrapped || seq != 20 {
+		t.Fatalf("single Prev(10) = (%d, %v, %v), want (20, true, true)", seq, wrapped, found)
+	}
+
+	// Multiple errors: [10, 20, 30].
+	idx.Clear()
+	idx.Add(10)
+	idx.Add(20)
+	idx.Add(30)
+
+	if seq, wrapped, found := idx.Next(10, 0); !found || wrapped || seq != 20 {
+		t.Fatalf("Next(10) = (%d, %v, %v), want (20, false, true)", seq, wrapped, found)
+	}
+	if seq, wrapped, found := idx.Next(15, 0); !found || wrapped || seq != 20 {
+		t.Fatalf("Next(15) = (%d, %v, %v), want (20, false, true)", seq, wrapped, found)
+	}
+	if seq, wrapped, found := idx.Next(30, 0); !found || !wrapped || seq != 10 {
+		t.Fatalf("Next(30) = (%d, %v, %v), want (10, true, true)", seq, wrapped, found)
+	}
+	if seq, wrapped, found := idx.Prev(30, 0); !found || wrapped || seq != 20 {
+		t.Fatalf("Prev(30) = (%d, %v, %v), want (20, false, true)", seq, wrapped, found)
+	}
+	if seq, wrapped, found := idx.Prev(10, 0); !found || !wrapped || seq != 30 {
+		t.Fatalf("Prev(10) = (%d, %v, %v), want (30, true, true)", seq, wrapped, found)
+	}
+	if seq, wrapped, found := idx.Prev(0, 0); !found || wrapped || seq != 30 {
+		t.Fatalf("Prev(0) = (%d, %v, %v), want (30, false, true)", seq, wrapped, found)
+	}
+
+	// Pause cap maxSeq = 20 restricts visible errors to [10, 20].
+	if seq, wrapped, found := idx.Next(20, 20); !found || !wrapped || seq != 10 {
+		t.Fatalf("Next(20, max=20) = (%d, %v, %v), want (10, true, true)", seq, wrapped, found)
+	}
+	if seq, wrapped, found := idx.Prev(10, 20); !found || !wrapped || seq != 20 {
+		t.Fatalf("Prev(10, max=20) = (%d, %v, %v), want (20, true, true)", seq, wrapped, found)
+	}
+	if _, _, found := idx.Next(0, 5); found {
+		t.Fatal("Next with maxSeq below all errors should report found=false")
+	}
+
+	// FIFO eviction removes head cleanly.
+	idx.Remove(10)
+	if idx.Count() != 2 {
+		t.Fatalf("Count after Remove(10) = %d, want 2", idx.Count())
+	}
+	if seq, wrapped, found := idx.Next(30, 0); !found || !wrapped || seq != 20 {
+		t.Fatalf("after evicting 10, Next(30) = (%d, %v, %v), want (20, true, true)", seq, wrapped, found)
+	}
+
+	idx.Clear()
+	if idx.Count() != 0 {
+		t.Fatalf("Count after Clear = %d, want 0", idx.Count())
+	}
+}

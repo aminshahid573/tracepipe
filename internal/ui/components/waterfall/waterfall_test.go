@@ -782,3 +782,58 @@ func TestNavigationAnchoringResizeNoColorAndSanitization(t *testing.T) {
 		}
 	}
 }
+
+func TestWaterfallJumpErrorPreOrderWrapAndViewport(t *testing.T) {
+	base := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	entries := makeStoredEntries(
+		parser.Entry{Time: base.Add(300 * time.Millisecond), HasTime: true, Duration: 300 * time.Millisecond, HasDuration: true, Level: parser.LevelInfo, Service: "gw", TraceID: "tr-e", SpanID: "s0", Message: "root"},
+		parser.Entry{Time: base.Add(50 * time.Millisecond), HasTime: true, Duration: 40 * time.Millisecond, HasDuration: true, Level: parser.LevelError, Service: "auth", TraceID: "tr-e", SpanID: "s1", ParentSpanID: "s0", Message: "err-1"},
+		parser.Entry{Time: base.Add(100 * time.Millisecond), HasTime: true, Duration: 40 * time.Millisecond, HasDuration: true, Level: parser.LevelInfo, Service: "ord", TraceID: "tr-e", SpanID: "s2", ParentSpanID: "s0", Message: "ok-2"},
+		parser.Entry{Time: base.Add(200 * time.Millisecond), HasTime: true, Duration: 40 * time.Millisecond, HasDuration: true, Level: parser.LevelError, Service: "pay", TraceID: "tr-e", SpanID: "s3", ParentSpanID: "s0", Message: "err-3"},
+	)
+	tr := trace.Build("tr-e", entries)
+
+	m := NewWithTheme(theme.NoColor())
+	m.SetSize(80, 10)
+	m.SetTraceWithAnchor(tr, 0) // starts at row 0 (root, INFO)
+
+	// Forward: row 0 -> row 1 (err-1, no wrap) -> row 3 (err-3, no wrap) -> row 1 (wrapped).
+	moved, wrapped, found := m.JumpError(true)
+	if !found || !moved || wrapped || m.Cursor() != 1 || m.SelectedSeq() != 2 {
+		t.Fatalf("1st next error = (%v, %v, %v) cur=%d seq=%d, want (true, false, true) cur=1 seq=2", moved, wrapped, found, m.Cursor(), m.SelectedSeq())
+	}
+	moved, wrapped, found = m.JumpError(true)
+	if !found || !moved || wrapped || m.Cursor() != 3 || m.SelectedSeq() != 4 {
+		t.Fatalf("2nd next error = (%v, %v, %v) cur=%d seq=%d, want (true, false, true) cur=3 seq=4", moved, wrapped, found, m.Cursor(), m.SelectedSeq())
+	}
+	moved, wrapped, found = m.JumpError(true)
+	if !found || !moved || !wrapped || m.Cursor() != 1 || m.SelectedSeq() != 2 {
+		t.Fatalf("3rd next error (wrap) = (%v, %v, %v) cur=%d seq=%d, want (true, true, true) cur=1 seq=2", moved, wrapped, found, m.Cursor(), m.SelectedSeq())
+	}
+
+	// Backward from row 1 wraps to row 3.
+	moved, wrapped, found = m.JumpError(false)
+	if !found || !moved || !wrapped || m.Cursor() != 3 || m.SelectedSeq() != 4 {
+		t.Fatalf("prev error (wrap) = (%v, %v, %v) cur=%d seq=%d, want (true, true, true) cur=3 seq=4", moved, wrapped, found, m.Cursor(), m.SelectedSeq())
+	}
+
+	// Single error trace reports found=true, moved=false when already on that error.
+	single := trace.Build("tr-one", makeStoredEntries(
+		parser.Entry{Time: base, HasTime: true, Level: parser.LevelError, Service: "api", TraceID: "tr-one", SpanID: "only", Message: "boom"},
+	))
+	m.SetTraceWithAnchor(single, 0)
+	moved, wrapped, found = m.JumpError(true)
+	if !found || moved || wrapped {
+		t.Fatalf("sole error JumpError = (%v, %v, %v), want (false, false, true)", moved, wrapped, found)
+	}
+
+	// Error-free trace reports found=false.
+	noErr := trace.Build("tr-ok", makeStoredEntries(
+		parser.Entry{Time: base, HasTime: true, Level: parser.LevelInfo, Service: "api", TraceID: "tr-ok", SpanID: "ok", Message: "fine"},
+	))
+	m.SetTraceWithAnchor(noErr, 0)
+	moved, wrapped, found = m.JumpError(true)
+	if found || moved || wrapped {
+		t.Fatalf("no-error JumpError = (%v, %v, %v), want (false, false, false)", moved, wrapped, found)
+	}
+}

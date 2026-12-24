@@ -145,6 +145,84 @@ func (m *Model) ClickRow(relY int) bool {
 	return m.cursor != oldCursor
 }
 
+// JumpError moves selection to the next (forward == true) or previous
+// (forward == false) error span in visual pre-order, wrapping around the ends
+// of the span list. If the target error is off-screen, the viewport centers on
+// it; if already visible, the current offset is preserved.
+//
+// Return values:
+//   - found == false: no error spans exist in the waterfall
+//   - found == true, moved == false: the selected span is the sole error
+//   - found == true, moved == true: selection moved (wrapped == true on wrap)
+func (m *Model) JumpError(forward bool) (moved bool, wrapped bool, found bool) {
+	n := len(m.rows)
+	if n == 0 {
+		return false, false, false
+	}
+	cur := m.cursor
+	if cur < 0 {
+		cur = 0
+	}
+	if cur >= n {
+		cur = n - 1
+	}
+
+	target := -1
+	if forward {
+		for i := cur + 1; i < n; i++ {
+			if m.rows[i].span.IsError {
+				target = i
+				break
+			}
+		}
+		if target < 0 {
+			for i := 0; i < cur; i++ {
+				if m.rows[i].span.IsError {
+					target = i
+					wrapped = true
+					break
+				}
+			}
+		}
+	} else {
+		for i := cur - 1; i >= 0; i-- {
+			if m.rows[i].span.IsError {
+				target = i
+				break
+			}
+		}
+		if target < 0 {
+			for i := n - 1; i > cur; i-- {
+				if m.rows[i].span.IsError {
+					target = i
+					wrapped = true
+					break
+				}
+			}
+		}
+	}
+
+	if target < 0 {
+		if m.rows[cur].span.IsError {
+			return false, false, true
+		}
+		return false, false, false
+	}
+
+	m.cursor = target
+	bh := m.BodyHeight()
+	if bh <= 0 {
+		m.offset = m.cursor
+	} else if m.cursor < m.offset || m.cursor >= m.offset+bh {
+		m.offset = m.cursor - bh/2
+		m.clampViewport()
+	} else {
+		m.clampViewport()
+	}
+	m.syncSelectedSeq()
+	return true, wrapped, true
+}
+
 func (m *Model) scrollBy(delta int) bool {
 	if delta == 0 || len(m.rows) == 0 {
 		return false

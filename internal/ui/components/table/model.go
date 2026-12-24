@@ -22,6 +22,7 @@ type Model struct {
 	follow      bool
 	contiguous  bool
 	selectedSeq uint64
+	anchorSeq   uint64
 	windowStart int
 	rows        []store.StoredEntry
 	hasPrevTime bool
@@ -95,6 +96,15 @@ func (m *Model) SetFollow(follow bool) {
 	m.follow = follow
 	m.clampViewport()
 }
+
+// SetAnchorSeq sets an optional anchor sequence ID highlighted in the 2-cell
+// marker column ("* " when unselected, ">*" when selected). Pass 0 to clear.
+func (m *Model) SetAnchorSeq(seq uint64) {
+	m.anchorSeq = seq
+}
+
+// AnchorSeq returns the currently highlighted anchor sequence ID, or 0 if none.
+func (m Model) AnchorSeq() uint64 { return m.anchorSeq }
 
 // FetchBounds computes the logical range [fetchStart, end) to read from a
 // backing sequence of length totalRows starting at oldestSeq, along with the

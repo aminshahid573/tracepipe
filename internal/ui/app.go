@@ -183,6 +183,7 @@ type Model struct {
 	preFilterScroll    *scrollSnapshot
 	editCancel         *searchEditSnapshot
 	trace              *traceState
+	context            *contextState
 	notice             string
 	inspectorOpen      bool
 	inspector          inspector.Model
@@ -301,6 +302,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.searchOpen {
 			return m.updateSearchKey(msg)
 		}
+		if m.contextActive() {
+			return m.updateContextKey(msg)
+		}
 		if m.waterfallActive() {
 			return m.updateWaterfallKey(msg)
 		}
@@ -327,6 +331,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if key.Matches(msg, m.keys.Waterfall) {
 			m.openWaterfall()
+			return m, nil
+		}
+		if key.Matches(msg, m.keys.Context) {
+			m.openContext()
+			return m, nil
+		}
+		if key.Matches(msg, m.keys.NextError) {
+			m.jumpError(true)
+			return m, nil
+		}
+		if key.Matches(msg, m.keys.PrevError) {
+			m.jumpError(false)
 			return m, nil
 		}
 		if key.Matches(msg, m.keys.ServicePicker) {
@@ -464,7 +480,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case FilterResultMsg:
-		if m.quitting || m.traceActive() || msg.Gen != m.filter.gen || !m.filterActive() {
+		if m.quitting || m.contextActive() || m.traceActive() || msg.Gen != m.filter.gen || !m.filterActive() {
 			return m, nil
 		}
 		seqs := msg.Seqs
@@ -573,7 +589,9 @@ func (m Model) View() tea.View {
 		var b strings.Builder
 		b.WriteString(m.plainStatusLine())
 		b.WriteByte('\n')
-		if m.traceActive() {
+		if m.contextActive() {
+			fmt.Fprintf(&b, "CONTEXT %s (%d lines, ±%d)\n", m.contextScopeLabel(), len(m.context.entries), ContextRadius)
+		} else if m.traceActive() {
 			if m.filterActive() {
 				fmt.Fprintf(&b, "trace #%s (%d/%d events)\n", sanitizeInline(m.trace.id), len(m.trace.filtered), len(m.trace.entries))
 			} else {
@@ -626,6 +644,8 @@ func (m Model) View() tea.View {
 		}
 		if m.searchOpen {
 			b.WriteString("\nenter apply • ctrl+r toggle regex • esc cancel • ctrl+c quit")
+		} else if m.contextActive() {
+			b.WriteString("\nesc back • n/N error • enter inspect • t trace • w waterfall • ? help • q/ctrl+c quit")
 		} else if m.traceActive() {
 			b.WriteString("\nesc back • / search • 1-4/e levels • ? help • q/ctrl+c quit")
 		} else if m.paused {
@@ -674,7 +694,11 @@ func (m Model) View() tea.View {
 		lineCount++
 	}
 	if lay.showTrace {
-		sections = append(sections, frameRow(m.renderTraceBar(lay.contentW)))
+		if m.contextActive() {
+			sections = append(sections, frameRow(m.renderContextBar(lay.contentW)))
+		} else {
+			sections = append(sections, frameRow(m.renderTraceBar(lay.contentW)))
+		}
 		lineCount++
 	}
 	if lay.showSearch {
@@ -852,10 +876,26 @@ func (m Model) footerHints() []footerHint {
 		pauseDesc = "resume"
 	}
 
+	if m.contextActive() {
+		return []footerHint{
+			{key: m.keys.Back.Help().Key, desc: "back"},
+			{key: "j/k", desc: "move"},
+			{key: "n/N", desc: "error"},
+			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
+			{key: m.keys.TracePivot.Help().Key, desc: "trace"},
+			{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
+			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
+			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
+			{key: "q", desc: "quit"},
+		}
+	}
+
 	if m.waterfallActive() {
 		return []footerHint{
 			{key: m.keys.Back.Help().Key, desc: "back"},
 			{key: "j/k", desc: "move"},
+			{key: "n/N", desc: "error"},
+			{key: m.keys.Context.Help().Key, desc: "context"},
 			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
 			{key: m.keys.TracePivot.Help().Key, desc: "trace"},
 			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
@@ -876,6 +916,8 @@ func (m Model) footerHints() []footerHint {
 				{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 				{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 				{key: "q", desc: "quit"},
+				{key: m.keys.Context.Help().Key, desc: "context"},
+				{key: "n/N", desc: "error"},
 				{key: m.keys.Confirm.Help().Key, desc: "inspect"},
 			}
 		}
@@ -890,6 +932,8 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
+			{key: m.keys.Context.Help().Key, desc: "context"},
+			{key: "n/N", desc: "error"},
 		}
 	}
 
@@ -902,6 +946,8 @@ func (m Model) footerHints() []footerHint {
 			{key: "j/k", desc: "move"},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
+			{key: "n/N", desc: "error"},
+			{key: m.keys.Context.Help().Key, desc: "context"},
 			{key: m.keys.ServicePicker.Help().Key, desc: "services"},
 			{key: m.keys.TracePivot.Help().Key, desc: "trace"},
 			{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
@@ -917,6 +963,8 @@ func (m Model) footerHints() []footerHint {
 			{key: "1-4/e", desc: "levels"},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
+			{key: "n/N", desc: "error"},
+			{key: m.keys.Context.Help().Key, desc: "context"},
 			{key: m.keys.ServicePicker.Help().Key, desc: "services"},
 			{key: m.keys.TracePivot.Help().Key, desc: "trace"},
 			{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
@@ -931,6 +979,8 @@ func (m Model) footerHints() []footerHint {
 		{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 		{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 		{key: "q", desc: "quit"},
+		{key: "n/N", desc: "error"},
+		{key: m.keys.Context.Help().Key, desc: "context"},
 		{key: m.keys.ServicePicker.Help().Key, desc: "services"},
 		{key: m.keys.TracePivot.Help().Key, desc: "trace"},
 		{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
@@ -2132,8 +2182,9 @@ func (m *Model) handleNavKey(msg tea.KeyPressMsg) bool {
 func (m Model) currentLayout() screenLayout {
 	hasSources := m.mode == ModeFiles && len(m.sources) > 0
 	hasErr := m.ingestErr != ""
-	showSearchBar := !m.waterfallActive() && (m.searchOpen || m.filter.search.Active())
-	return computeScreenLayout(m.width, m.height, m.traceActive(), showSearchBar, hasSources, hasErr)
+	showBanner := m.contextActive() || m.traceActive()
+	showSearchBar := !m.waterfallActive() && !m.contextActive() && (m.searchOpen || m.filter.search.Active())
+	return computeScreenLayout(m.width, m.height, showBanner, showSearchBar, hasSources, hasErr)
 }
 
 func (m *Model) resizeTable() {
@@ -2157,7 +2208,9 @@ func (m *Model) togglePause() {
 	}
 
 	var frozenCount int
-	if m.traceActive() {
+	if m.contextActive() {
+		frozenCount = len(m.context.entries)
+	} else if m.traceActive() {
 		frozenCount = len(m.trace.filtered)
 	} else if m.filterActive() {
 		frozenCount = len(filterSeqBounds(m.filter.seqs, m.stats.OldestSeq, m.pausedAtSeq))
@@ -2183,6 +2236,18 @@ func (m *Model) togglePause() {
 }
 
 func (m *Model) updateEmptyText() {
+	if m.contextActive() {
+		if m.paused && m.pausedAtSeq > 0 && pausedRowCount(m.stats, m.pausedAtSeq) == 0 {
+			m.table.SetEmptyText("Pre-pause entries evicted from buffer. Press space to resume or esc to go back.")
+			return
+		}
+		if !m.context.anchorFound {
+			m.table.SetEmptyText("Context anchor entry was evicted from buffer. Press esc to go back.")
+			return
+		}
+		m.table.SetEmptyText("No context entries available. Press esc to go back.")
+		return
+	}
 	if m.waterfallActive() {
 		m.updateWaterfallEmptyText()
 		return
@@ -2298,6 +2363,9 @@ func pausedRowCount(st store.Stats, pausedAtSeq uint64) int {
 func (m *Model) syncFromStore() bool {
 	if m.store == nil {
 		return false
+	}
+	if m.contextActive() {
+		return m.syncContextStore()
 	}
 	if m.traceActive() {
 		return m.syncTraceStore()
@@ -2668,6 +2736,18 @@ func (m Model) updateWaterfallKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case key.Matches(msg, m.keys.Waterfall):
+		return m, nil
+
+	case key.Matches(msg, m.keys.Context):
+		m.openContextFromWaterfall()
+		return m, nil
+
+	case key.Matches(msg, m.keys.NextError):
+		m.jumpError(true)
+		return m, nil
+
+	case key.Matches(msg, m.keys.PrevError):
+		m.jumpError(false)
 		return m, nil
 
 	case key.Matches(msg, m.keys.Pause):

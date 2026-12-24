@@ -200,6 +200,10 @@ func (q *seqQueue) resize(newCap int) {
 	q.head = 0
 }
 
+func (q *seqQueue) at(i int) uint64 {
+	return q.buf[(q.head+i)%len(q.buf)]
+}
+
 func (q *seqQueue) copyAll() []uint64 {
 	out := make([]uint64, q.count)
 	firstLen := len(q.buf) - q.head
@@ -331,4 +335,118 @@ func (idx *ServiceIndex) Clear() {
 	}
 	idx.byService = make(map[string]*serviceCounts)
 	idx.peakKeys = 0
+}
+
+// ErrorIndex tracks the strictly ascending sequence IDs of live ERROR entries
+// currently retained in the ring buffer.
+//
+// Like CorrelationIndex, it is eviction-safe: pushing appends in O(1), FIFO
+// ring eviction pops from the front in O(1), and Next/Prev locate adjacent
+// errors via binary search in O(log E) with zero allocations.
+//
+// ErrorIndex is not safe for concurrent use; callers requiring concurrency
+// should use Store.
+type ErrorIndex struct {
+	seqs seqQueue
+}
+
+// NewErrorIndex returns an empty ErrorIndex.
+func NewErrorIndex() *ErrorIndex {
+	return &ErrorIndex{}
+}
+
+// Add records a live error sequence ID. Calls with seq == 0 are ignored.
+func (idx *ErrorIndex) Add(seq uint64) {
+	if idx == nil || seq == 0 {
+		return
+	}
+	idx.seqs.push(seq)
+}
+
+// Remove removes an evicted error sequence ID. Calls with seq == 0 are ignored.
+func (idx *ErrorIndex) Remove(seq uint64) {
+	if idx == nil || seq == 0 {
+		return
+	}
+	idx.seqs.remove(seq)
+}
+
+// Count returns the number of live error entries currently indexed.
+func (idx *ErrorIndex) Count() int {
+	if idx == nil {
+		return 0
+	}
+	return idx.seqs.count
+}
+
+// Clear removes all indexed error sequence IDs and releases backing memory.
+func (idx *ErrorIndex) Clear() {
+	if idx == nil {
+		return
+	}
+	idx.seqs = seqQueue{}
+}
+
+func (idx *ErrorIndex) boundedLen(maxSeq uint64) int {
+	if idx == nil || idx.seqs.count == 0 {
+		return 0
+	}
+	if maxSeq == 0 {
+		return idx.seqs.count
+	}
+	return sort.Search(idx.seqs.count, func(i int) bool {
+		return idx.seqs.at(i) > maxSeq
+	})
+}
+
+// Next returns the first live error sequence ID strictly greater than afterSeq
+// (and <= maxSeq when maxSeq > 0). If no error follows afterSeq, it wraps to
+// the earliest live error in range:
+//   - found == false: no live errors exist in range
+//   - found == true, seq == afterSeq, wrapped == false: afterSeq is the sole error
+//   - found == true, wrapped == true: wrapped from the bottom to the first error
+func (idx *ErrorIndex) Next(afterSeq, maxSeq uint64) (seq uint64, wrapped bool, found bool) {
+	n := idx.boundedLen(maxSeq)
+	if n == 0 {
+		return 0, false, false
+	}
+	pos := sort.Search(n, func(i int) bool {
+		return idx.seqs.at(i) > afterSeq
+	})
+	if pos < n {
+		return idx.seqs.at(pos), false, true
+	}
+	first := idx.seqs.at(0)
+	if first == afterSeq {
+		return first, false, true
+	}
+	return first, true, true
+}
+
+// Prev returns the last live error sequence ID strictly less than beforeSeq
+// (and <= maxSeq when maxSeq > 0). When beforeSeq == 0, it returns the latest
+// error in range without wrapping. If no error precedes beforeSeq, it wraps to
+// the latest live error in range:
+//   - found == false: no live errors exist in range
+//   - found == true, seq == beforeSeq, wrapped == false: beforeSeq is the sole error
+//   - found == true, wrapped == true: wrapped from the top to the last error
+func (idx *ErrorIndex) Prev(beforeSeq, maxSeq uint64) (seq uint64, wrapped bool, found bool) {
+	n := idx.boundedLen(maxSeq)
+	if n == 0 {
+		return 0, false, false
+	}
+	if beforeSeq == 0 {
+		return idx.seqs.at(n - 1), false, true
+	}
+	pos := sort.Search(n, func(i int) bool {
+		return idx.seqs.at(i) >= beforeSeq
+	})
+	if pos > 0 {
+		return idx.seqs.at(pos - 1), false, true
+	}
+	last := idx.seqs.at(n - 1)
+	if last == beforeSeq {
+		return last, false, true
+	}
+	return last, true, true
 }

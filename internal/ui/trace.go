@@ -52,12 +52,12 @@ type traceState struct {
 
 // TraceActive reports whether a trace pivot view (table or waterfall) is currently active.
 func (m Model) TraceActive() bool {
-	return m.trace != nil
+	return m.trace != nil && m.context == nil
 }
 
 // WaterfallActive reports whether the span waterfall view is currently active.
 func (m Model) WaterfallActive() bool {
-	return m.trace != nil && m.trace.waterfall
+	return m.trace != nil && m.trace.waterfall && m.context == nil
 }
 
 // Waterfall returns a value copy of the waterfall component model.
@@ -99,11 +99,11 @@ func (m Model) Notice() string {
 }
 
 func (m Model) traceActive() bool {
-	return m.trace != nil
+	return m.trace != nil && m.context == nil
 }
 
 func (m Model) waterfallActive() bool {
-	return m.trace != nil && m.trace.waterfall
+	return m.trace != nil && m.trace.waterfall && m.context == nil
 }
 
 func (m *Model) pivotToSelectedTrace() {

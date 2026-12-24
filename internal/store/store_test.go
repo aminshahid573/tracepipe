@@ -1023,3 +1023,165 @@ func TestStoreSnapshotTraceConsistentAndEvictionSafe(t *testing.T) {
 	close(stop)
 	writerWG.Wait()
 }
+
+func TestStoreErrorJumpAndFindInSeqs(t *testing.T) {
+	s := New(Config{MaxEntries: 6, MaxBytes: DefaultMaxBytes})
+
+	if _, _, _, found := s.NextError(0, 0); found {
+		t.Fatal("empty store NextError should not find error")
+	}
+	if _, _, _, found := s.PrevError(0, 0); found {
+		t.Fatal("empty store PrevError should not find error")
+	}
+
+	// Append 8 entries into capacity-6 ring -> seqs 1, 2 evicted; live [3..8].
+	// Errors at seq 1 (evicted), 4, 7.
+	levels := []parser.Level{
+		parser.LevelError, // 1 (evicted)
+		parser.LevelInfo,  // 2 (evicted)
+		parser.LevelInfo,  // 3
+		parser.LevelError, // 4
+		parser.LevelWarn,  // 5
+		parser.LevelInfo,  // 6
+		parser.LevelError, // 7
+		parser.LevelDebug, // 8
+	}
+	for i, lvl := range levels {
+		s.Append(parser.Entry{Level: lvl, Message: fmt.Sprintf("m%d", i+1)})
+	}
+
+	// Evicted seq 1 must not be returned.
+	seq, oldest, wrapped, found := s.NextError(3, 0)
+	if !found || wrapped || seq != 4 || oldest != 3 {
+		t.Fatalf("NextError(3) = (%d, oldest=%d, %v, %v), want (4, 3, false, true)", seq, oldest, wrapped, found)
+	}
+	seq, _, wrapped, found = s.NextError(4, 0)
+	if !found || wrapped || seq != 7 {
+		t.Fatalf("NextError(4) = (%d, %v, %v), want (7, false, true)", seq, wrapped, found)
+	}
+	seq, _, wrapped, found = s.NextError(7, 0)
+	if !found || !wrapped || seq != 4 {
+		t.Fatalf("NextError(7) = (%d, %v, %v), want (4, true, true)", seq, wrapped, found)
+	}
+	seq, _, wrapped, found = s.PrevError(4, 0)
+	if !found || !wrapped || seq != 7 {
+		t.Fatalf("PrevError(4) = (%d, %v, %v), want (7, true, true)", seq, wrapped, found)
+	}
+	// Pause cap maxSeq = 5 hides error at seq 7 -> seq 4 is sole error.
+	seq, _, wrapped, found = s.NextError(4, 5)
+	if !found || wrapped || seq != 4 {
+		t.Fatalf("NextError(4, max=5) = (%d, %v, %v), want (4, false, true)", seq, wrapped, found)
+	}
+
+	// FindErrorInSeqs over filtered subset [3, 4, 6, 7, 8].
+	seqs := []uint64{3, 4, 6, 7, 8}
+	idx, seq, wrapped, found := s.FindErrorInSeqs(seqs, 0, true)
+	if !found || wrapped || idx != 1 || seq != 4 {
+		t.Fatalf("FindErrorInSeqs(cur=0, fwd) = (%d, %d, %v, %v), want (1, 4, false, true)", idx, seq, wrapped, found)
+	}
+	idx, seq, wrapped, found = s.FindErrorInSeqs(seqs, 3, true)
+	if !found || !wrapped || idx != 1 || seq != 4 {
+		t.Fatalf("FindErrorInSeqs(cur=3, fwd) = (%d, %d, %v, %v), want (1, 4, true, true)", idx, seq, wrapped, found)
+	}
+	idx, seq, wrapped, found = s.FindErrorInSeqs(seqs, 1, false)
+	if !found || !wrapped || idx != 3 || seq != 7 {
+		t.Fatalf("FindErrorInSeqs(cur=1, back) = (%d, %d, %v, %v), want (3, 7, true, true)", idx, seq, wrapped, found)
+	}
+	// Subset with no errors.
+	if _, _, _, found := s.FindErrorInSeqs([]uint64{3, 5, 6, 8}, 0, true); found {
+		t.Fatal("FindErrorInSeqs on error-free subset should report found=false")
+	}
+	// Reset clears ErrorIndex.
+	s.Reset()
+	if _, _, _, found := s.NextError(0, 0); found {
+		t.Fatal("after Reset, NextError should report found=false")
+	}
+}
+
+func TestStoreContextSnapshotsServiceAndStreamWithPauseCap(t *testing.T) {
+	s := New(Config{MaxEntries: 40, MaxBytes: DefaultMaxBytes})
+
+	// Push 30 entries: alternating services ("api" on odd, "db" on even) plus
+	// untagged lines on multiples of 5.
+	for i := 1; i <= 30; i++ {
+		svc := "api"
+		if i%2 == 0 {
+			svc = "db"
+		}
+		if i%5 == 0 {
+			svc = ""
+		}
+		s.Append(parser.Entry{
+			Level:   parser.LevelInfo,
+			Service: svc,
+			Message: fmt.Sprintf("line-%d", i),
+		})
+	}
+
+	// Service context around seq 13 ("api") with radius 5:
+	// api seqs are odd numbers not divisible by 5: 1,3,7,9,11, [13], 17,19,21,23,27,29.
+	st, rows, ok := s.SnapshotContextByService(13, "api", 5, 0)
+	if !ok || st.LiveEntries != 30 {
+		t.Fatalf("SnapshotContextByService(13) ok=%v live=%d", ok, st.LiveEntries)
+	}
+	wantSvcSeqs := []uint64{1, 3, 7, 9, 11, 13, 17, 19, 21, 23, 27}
+	if len(rows) != len(wantSvcSeqs) {
+		t.Fatalf("service context len = %d, want %d", len(rows), len(wantSvcSeqs))
+	}
+	for i, want := range wantSvcSeqs {
+		if rows[i].Seq != want {
+			t.Fatalf("service context[%d].Seq = %d, want %d", i, rows[i].Seq, want)
+		}
+	}
+
+	// Service context with pausedAtSeq = 19 must cap strictly at <= 19.
+	_, pausedSvcRows, ok := s.SnapshotContextByService(13, "api", 5, 19)
+	if !ok {
+		t.Fatal("paused SnapshotContextByService(13, max=19) should succeed")
+	}
+	wantPausedSvc := []uint64{1, 3, 7, 9, 11, 13, 17, 19}
+	if len(pausedSvcRows) != len(wantPausedSvc) {
+		t.Fatalf("paused service context len = %d, want %d", len(pausedSvcRows), len(wantPausedSvc))
+	}
+	for i, want := range wantPausedSvc {
+		if pausedSvcRows[i].Seq != want {
+			t.Fatalf("paused service context[%d].Seq = %d, want %d", i, pausedSvcRows[i].Seq, want)
+		}
+	}
+	// Anchor above maxSeq is not found.
+	if _, _, ok := s.SnapshotContextByService(21, "api", 5, 19); ok {
+		t.Fatal("anchor above pausedAtSeq should return found=false")
+	}
+	// Wrong service for anchor is not found.
+	if _, _, ok := s.SnapshotContextByService(13, "db", 5, 0); ok {
+		t.Fatal("mismatched service should return found=false")
+	}
+
+	// Stream context around seq 15 (untagged) with radius 5: [10..20].
+	_, streamRows, ok := s.SnapshotContextStream(15, 5, 0)
+	if !ok || len(streamRows) != 11 || streamRows[0].Seq != 10 || streamRows[10].Seq != 20 {
+		t.Fatalf("stream context(15) = (ok=%v len=%d), want 11 rows [10..20]", ok, len(streamRows))
+	}
+	// Stream context with pausedAtSeq = 17 caps strictly at [10..17].
+	_, pausedStream, ok := s.SnapshotContextStream(15, 5, 17)
+	if !ok || len(pausedStream) != 8 || pausedStream[0].Seq != 10 || pausedStream[7].Seq != 17 {
+		t.Fatalf("paused stream context(15, max=17) = (ok=%v len=%d), want 8 rows [10..17]", ok, len(pausedStream))
+	}
+	// Stream context near start boundary (seq 2, radius 5) -> [1..7].
+	_, startStream, ok := s.SnapshotContextStream(2, 5, 0)
+	if !ok || len(startStream) != 7 || startStream[0].Seq != 1 || startStream[6].Seq != 7 {
+		t.Fatalf("start stream context(2) = (ok=%v len=%d), want 7 rows [1..7]", ok, len(startStream))
+	}
+
+	// Evict anchor seq 13 by filling a tiny ring -> both context methods report found=false.
+	tiny := New(Config{MaxEntries: 4, MaxBytes: DefaultMaxBytes})
+	for i := 1; i <= 10; i++ {
+		tiny.Append(parser.Entry{Service: "api", Message: fmt.Sprintf("m%d", i)})
+	}
+	if _, _, ok := tiny.SnapshotContextByService(2, "api", 5, 0); ok {
+		t.Fatal("evicted anchor in service context should return found=false")
+	}
+	if _, _, ok := tiny.SnapshotContextStream(2, 5, 0); ok {
+		t.Fatal("evicted anchor in stream context should return found=false")
+	}
+}
