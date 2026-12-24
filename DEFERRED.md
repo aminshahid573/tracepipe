@@ -22,6 +22,13 @@
 - Solve in: post-M1, if journald JSON input matters
 - Risk if ignored: Low, use `-o cat` or `-o short` for readable journal output.
 
+## [DEF-006] Add in-TUI session preferences (including configurable context radius ±N)
+- Found during: M3.6
+- Area: internal/ui/context.go, internal/ui/overlays/
+- What and why: Context view currently uses a fixed `ContextRadius = 5` (±5 lines). A lightweight Crush-style preferences overlay (accessible on its own or via the M5.6 command palette) would let users adjust session preferences live without config files: context radius (±N, default 5), theme, time zone display (local vs UTC), and future M5 toggles (slow-trace flag, pinned columns).
+- Solve in: M5 (alongside M5.6 command palette) or post-M5
+- Risk if ignored: Low, ±5 works out of the box and matches the v1 spec.
+
 ## Resolved
 
 ## [DEF-004] Zebra striping strobes on fast-scrolling transparent terminals
