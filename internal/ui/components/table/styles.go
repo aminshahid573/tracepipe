@@ -84,7 +84,7 @@ type Styles struct {
 }
 
 // DefaultStyles returns the default table styles using the rose-pine-dawn
-// (light) and charmtone-panther (dark) palettes.
+// (light) and tracepipe-conduit (dark) palettes.
 func DefaultStyles(isDark bool) Styles {
 	return StylesFromTheme(theme.Default(isDark))
 }

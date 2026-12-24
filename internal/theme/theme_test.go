@@ -10,13 +10,22 @@ import (
 
 func TestBuiltinPalettesAndLookup(t *testing.T) {
 	want := []string{
-		"charmtone-panther",
+		"deckard",
 		"gruvbox-dark",
-		"keanu",
-		"kitt",
+		"nostromo",
 		"rose-pine",
 		"rose-pine-dawn",
 		"rose-pine-moon",
+		"tracepipe-conduit",
+	}
+	wantDisplay := map[string]string{
+		"tracepipe-conduit": "Tracepipe Conduit",
+		"deckard":           "Deckard",
+		"nostromo":          "Nostromo",
+		"gruvbox-dark":      "Gruvbox Dark",
+		"rose-pine":         "Rosé Pine",
+		"rose-pine-moon":    "Rosé Pine Moon",
+		"rose-pine-dawn":    "Rosé Pine Dawn",
 	}
 
 	got := BuiltinNames()
@@ -36,6 +45,9 @@ func TestBuiltinPalettesAndLookup(t *testing.T) {
 		}
 		if th.Name() != name {
 			t.Errorf("ByName(%q).Name() = %q", name, th.Name())
+		}
+		if th.DisplayName() != wantDisplay[name] {
+			t.Errorf("ByName(%q).DisplayName() = %q, want %q", name, th.DisplayName(), wantDisplay[name])
 		}
 		if th.IsNoColor() {
 			t.Errorf("ByName(%q).IsNoColor() = true, want false", name)
@@ -77,31 +89,33 @@ func TestBuiltinPalettesAndLookup(t *testing.T) {
 	if th, err := ByName("  ROSE-PINE-DAWN "); err != nil || th.Name() != "rose-pine-dawn" || th.IsDark() {
 		t.Fatalf("ByName(ROSE-PINE-DAWN) = (%q, dark=%v, err=%v)", th.Name(), th.IsDark(), err)
 	}
-	if th, err := ByName(""); err != nil || th.Name() != "charmtone-panther" || !th.IsDark() {
+	if th, err := ByName(""); err != nil || th.Name() != "tracepipe-conduit" || !th.IsDark() {
 		t.Fatalf("ByName(empty) = (%q, dark=%v, err=%v)", th.Name(), th.IsDark(), err)
 	}
-	if th, err := ByName("no-color"); err != nil || !th.IsNoColor() {
-		t.Fatalf("ByName(no-color) = (noColor=%v, err=%v)", th.IsNoColor(), err)
+	if th, err := ByName("no-color"); err != nil || !th.IsNoColor() || th.DisplayName() != "No Color" {
+		t.Fatalf("ByName(no-color) = (noColor=%v, display=%q, err=%v)", th.IsNoColor(), th.DisplayName(), err)
 	}
-	if _, err := ByName("does-not-exist"); err == nil {
-		t.Fatal("ByName(unknown) returned nil error, want error")
+	for _, oldID := range []string{"does-not-exist", "charmtone-panther", "keanu", "kitt"} {
+		if _, err := ByName(oldID); err == nil {
+			t.Fatalf("ByName(%q) returned nil error, want error", oldID)
+		}
 	}
 
 	// Default dark/light mapping.
-	if d := Default(true); d.Name() != "charmtone-panther" || !d.IsDark() {
-		t.Fatalf("Default(true) = %q (dark=%v)", d.Name(), d.IsDark())
+	if d := Default(true); d.Name() != "tracepipe-conduit" || d.DisplayName() != "Tracepipe Conduit" || !d.IsDark() {
+		t.Fatalf("Default(true) = %q (%q, dark=%v)", d.Name(), d.DisplayName(), d.IsDark())
 	} else {
 		if d.Palette.Keyword != lipgloss.Color("#FF84FF") {
-			t.Errorf("charmtone-panther Keyword = %v, want #FF84FF", d.Palette.Keyword)
+			t.Errorf("tracepipe-conduit Keyword = %v, want #FF84FF", d.Palette.Keyword)
 		}
 		if d.Palette.BgLessVisible != lipgloss.Color("#3A3943") {
-			t.Errorf("charmtone-panther BgLessVisible = %v, want #3A3943", d.Palette.BgLessVisible)
+			t.Errorf("tracepipe-conduit BgLessVisible = %v, want #3A3943", d.Palette.BgLessVisible)
 		}
 		if d.Palette.BgMostVisible != lipgloss.Color("#4D4C57") {
-			t.Errorf("charmtone-panther BgMostVisible = %v, want #4D4C57", d.Palette.BgMostVisible)
+			t.Errorf("tracepipe-conduit BgMostVisible = %v, want #4D4C57", d.Palette.BgMostVisible)
 		}
 		if d.Palette.Separator != lipgloss.Color("#3A3943") {
-			t.Errorf("charmtone-panther Separator = %v, want #3A3943", d.Palette.Separator)
+			t.Errorf("tracepipe-conduit Separator = %v, want #3A3943", d.Palette.Separator)
 		}
 	}
 	if g, err := ByName("gruvbox-dark"); err != nil || g.Palette.Warning != lipgloss.Color("#D79921") || g.Palette.WarningSubtle != lipgloss.Color("#FABD2F") {

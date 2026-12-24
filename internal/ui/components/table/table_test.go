@@ -655,7 +655,7 @@ func TestTableSelectedRowBackgroundDiffersFromZebraAndNormalInBothThemes(t *test
 		wantSelectedFG string // 24-bit SGR foreground sequence parameter "38;2;R;G;B"
 	}{
 		{
-			name:           "dark-charmtone-panther",
+			name:           "dark-tracepipe-conduit",
 			isDark:         true,
 			wantNormalBG:   "48;2;32;31;38",    // #201F26 bgBase
 			wantZebraBG:    "48;2;45;44;54",    // #2D2C36 bgLeastVisible

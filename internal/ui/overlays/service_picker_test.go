@@ -167,6 +167,7 @@ func TestServicePickerRenderExplicitBGNoColorAndCursor(t *testing.T) {
 		sp := NewServicePicker(isDark)
 		sp.SetSize(80, 24)
 		sp.Open(opts, []string{"auth"}, "")
+		unfilteredLay := sp.resolveLayout()
 		typeTextIntoPicker(&sp, "a")
 
 		content, x, y, cur := sp.Render()
@@ -175,6 +176,10 @@ func TestServicePickerRenderExplicitBGNoColorAndCursor(t *testing.T) {
 		}
 		lines := strings.Split(content, "\n")
 		lay := sp.resolveLayout()
+		if lay.BoxH != unfilteredLay.BoxH || lay.Y != unfilteredLay.Y {
+			t.Fatalf("dark=%v filtering shrunk service picker: before=(Y=%d,H=%d) after=(Y=%d,H=%d)",
+				isDark, unfilteredLay.Y, unfilteredLay.BoxH, lay.Y, lay.BoxH)
+		}
 		if len(lines) != lay.BoxH {
 			t.Fatalf("dark=%v rendered %d lines, want %d", isDark, len(lines), lay.BoxH)
 		}

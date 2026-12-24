@@ -16,9 +16,10 @@ import (
 // button*, diff*, ansi16) are intentionally omitted: TracePipe is a log and
 // trace viewer with no agent modes, button forms, or embedded terminal output.
 type Palette struct {
-	Name    string
-	IsDark  bool
-	NoColor bool
+	Name        string
+	DisplayName string
+	IsDark      bool
+	NoColor     bool
 
 	// Brand and accent roles.
 	Primary   color.Color
@@ -53,13 +54,13 @@ type Palette struct {
 }
 
 var builtinPalettes = map[string]func() Palette{
-	"charmtone-panther": charmtonePantherPalette,
+	"tracepipe-conduit": tracepipeConduitPalette,
 	"rose-pine-dawn":    rosePineDawnPalette,
 	"gruvbox-dark":      gruvboxDarkPalette,
-	"keanu":             keanuPalette,
+	"deckard":           deckardPalette,
 	"rose-pine":         rosePinePalette,
 	"rose-pine-moon":    rosePineMoonPalette,
-	"kitt":              kittPalette,
+	"nostromo":          nostromoPalette,
 }
 
 // BuiltinNames returns the sorted names of all built-in color themes.
@@ -78,15 +79,17 @@ func normalizeName(name string) string {
 
 func noColorPalette() Palette {
 	return Palette{
-		Name:    "no-color",
-		NoColor: true,
+		Name:        "no-color",
+		DisplayName: "No Color",
+		NoColor:     true,
 	}
 }
 
-func charmtonePantherPalette() Palette {
+func tracepipeConduitPalette() Palette {
 	return Palette{
-		Name:   "charmtone-panther",
-		IsDark: true,
+		Name:        "tracepipe-conduit",
+		DisplayName: "Tracepipe Conduit",
+		IsDark:      true,
 
 		Primary:   lipgloss.Color("#6B50FF"),
 		Secondary: lipgloss.Color("#FF60FF"),
@@ -117,8 +120,9 @@ func charmtonePantherPalette() Palette {
 
 func rosePineDawnPalette() Palette {
 	return Palette{
-		Name:   "rose-pine-dawn",
-		IsDark: false,
+		Name:        "rose-pine-dawn",
+		DisplayName: "Rosé Pine Dawn",
+		IsDark:      false,
 
 		Primary:   lipgloss.Color("#907AA9"),
 		Secondary: lipgloss.Color("#D7827E"),
@@ -149,8 +153,9 @@ func rosePineDawnPalette() Palette {
 
 func gruvboxDarkPalette() Palette {
 	return Palette{
-		Name:   "gruvbox-dark",
-		IsDark: true,
+		Name:        "gruvbox-dark",
+		DisplayName: "Gruvbox Dark",
+		IsDark:      true,
 
 		Primary:   lipgloss.Color("#FABD2F"),
 		Secondary: lipgloss.Color("#D3869B"),
@@ -181,8 +186,9 @@ func gruvboxDarkPalette() Palette {
 
 func rosePinePalette() Palette {
 	return Palette{
-		Name:   "rose-pine",
-		IsDark: true,
+		Name:        "rose-pine",
+		DisplayName: "Rosé Pine",
+		IsDark:      true,
 
 		Primary:   lipgloss.Color("#C4A7E7"),
 		Secondary: lipgloss.Color("#EBBCBA"),
@@ -213,8 +219,9 @@ func rosePinePalette() Palette {
 
 func rosePineMoonPalette() Palette {
 	return Palette{
-		Name:   "rose-pine-moon",
-		IsDark: true,
+		Name:        "rose-pine-moon",
+		DisplayName: "Rosé Pine Moon",
+		IsDark:      true,
 
 		Primary:   lipgloss.Color("#C4A7E7"),
 		Secondary: lipgloss.Color("#EA9A97"),
@@ -243,10 +250,11 @@ func rosePineMoonPalette() Palette {
 	}
 }
 
-func keanuPalette() Palette {
+func deckardPalette() Palette {
 	return Palette{
-		Name:   "keanu",
-		IsDark: true,
+		Name:        "deckard",
+		DisplayName: "Deckard",
+		IsDark:      true,
 
 		Primary:   lipgloss.Color("#00FF41"),
 		Secondary: lipgloss.Color("#7DFFA6"),
@@ -275,10 +283,11 @@ func keanuPalette() Palette {
 	}
 }
 
-func kittPalette() Palette {
+func nostromoPalette() Palette {
 	return Palette{
-		Name:   "kitt",
-		IsDark: true,
+		Name:        "nostromo",
+		DisplayName: "Nostromo",
+		IsDark:      true,
 
 		Primary:   lipgloss.Color("#FF3535"),
 		Secondary: lipgloss.Color("#FFBF47"),

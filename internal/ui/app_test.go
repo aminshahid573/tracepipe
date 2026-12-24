@@ -1493,7 +1493,7 @@ func TestModelRenderExplicitBackgroundsAndNoUnstyledPadding(t *testing.T) {
 		wantOnPrimaryF string
 	}{
 		{
-			name:           "dark-charmtone-panther",
+			name:           "dark-tracepipe-conduit",
 			isDark:         true,
 			bgColor:        color.Black,
 			wantBgBase:     "48;2;32;31;38",    // #201F26

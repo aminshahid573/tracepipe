@@ -512,16 +512,12 @@ func (sp ServicePicker) rowToListItem(r pickerRow) ListItem {
 }
 
 func (sp ServicePicker) resolveLayout() DialogLayout {
-	naturalBody := len(sp.visible)
-	if naturalBody < 1 {
-		naturalBody = 1
-	}
-	return ComputeDialogLayout(
+	return ComputeFixedDialogLayout(
 		sp.termW,
 		sp.termH,
 		servicePickerMaxWidth,
 		servicePickerMaxHeight,
-		naturalBody,
+		len(sp.visible),
 		true,
 		true,
 	)
