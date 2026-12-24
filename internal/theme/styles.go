@@ -177,8 +177,10 @@ func Build(pal Palette) Theme {
 	eofInk := ContrastInk(pal.BgLessVisible, pal.FgSubtle, pal.BgBase)
 	traceInk := ContrastInk(pal.Accent, pal.BgBase, pal.FgBase)
 
+	icons := UnicodeIcons()
 	th := Theme{
 		Palette: pal,
+		Icons:   icons,
 		Chrome: ChromeStyles{
 			BaseBG: lipgloss.NewStyle().Background(pal.BgBase),
 			Muted:  styleOn(pal.FgMoreSubtle, pal.BgBase),
@@ -241,7 +243,7 @@ func Build(pal Palette) Theme {
 		},
 		Dialog: DialogStyles{
 			Frame: lipgloss.NewStyle().
-				Border(lipgloss.RoundedBorder()).
+				Border(icons.Border).
 				BorderForeground(pal.Primary).
 				BorderBackground(pal.BgBase).
 				Background(pal.BgBase),
@@ -299,8 +301,10 @@ func buildNoColor(pal Palette) Theme {
 		},
 	}
 
+	icons := UnicodeIcons()
 	return Theme{
 		Palette: pal,
+		Icons:   icons,
 		Chrome: ChromeStyles{
 			BaseBG: plain,
 			Muted:  plain,
@@ -359,7 +363,7 @@ func buildNoColor(pal Palette) Theme {
 			Notice:   plain,
 		},
 		Dialog: DialogStyles{
-			Frame:           lipgloss.NewStyle().Border(lipgloss.RoundedBorder()),
+			Frame:           lipgloss.NewStyle().Border(icons.Border),
 			Surface:         plain,
 			Border:          plain,
 			Title:           plain,

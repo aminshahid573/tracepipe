@@ -7,6 +7,7 @@ import (
 
 	"charm.land/lipgloss/v2"
 
+	"github.com/aminshahid573/tracepipe/internal/theme"
 	"github.com/aminshahid573/tracepipe/internal/ui/overlays"
 )
 
@@ -222,7 +223,7 @@ func (m Model) View() string {
 		if m.width < 12 {
 			prefix = ""
 		}
-		lines = append(lines, st.Render(padRight(prefix+b.text, m.width)))
+		lines = append(lines, st.Render(padRightWithIcons(prefix+b.text, m.width, m.theme.Icons)))
 	}
 
 	// 2. Column header + time ruler row.
@@ -237,7 +238,7 @@ func (m Model) View() string {
 			if empty == "" {
 				empty = "No spans to display."
 			}
-			lines = append(lines, m.styles.Empty.Render(padRight(empty, m.width)))
+			lines = append(lines, m.styles.Empty.Render(padRightWithIcons(empty, m.width, m.theme.Icons)))
 			for i := 1; i < lay.bodyH; i++ {
 				lines = append(lines, blankFull)
 			}
@@ -333,9 +334,9 @@ func (m Model) renderRulerRow(cols colLayout, rowW int, hasScrollbar bool, hasTi
 			b.WriteByte(' ')
 		}
 		if rightAlign {
-			b.WriteString(padLeft(text, w))
+			b.WriteString(padLeftWithIcons(text, w, m.theme.Icons))
 		} else {
-			b.WriteString(padRight(text, w))
+			b.WriteString(padRightWithIcons(text, w, m.theme.Icons))
 		}
 		needGap = true
 	}
@@ -364,7 +365,7 @@ func (m Model) renderRulerRow(cols colLayout, rowW int, hasScrollbar bool, hasTi
 	if hasScrollbar {
 		totalW++
 	}
-	return m.styles.Header.Render(padRight(b.String(), totalW))
+	return m.styles.Header.Render(padRightWithIcons(b.String(), totalW, m.theme.Icons))
 }
 
 func (m Model) renderSpanRow(
@@ -405,7 +406,7 @@ func (m Model) renderSpanRow(
 	// 1. Tree prefix + service + operation label + non-color status flags.
 	if cols.labelW > 0 {
 		writeGap()
-		b.WriteString(renderLabelCell(rs, r, cols.labelW))
+		b.WriteString(renderLabelCell(rs, r, cols.labelW, m.theme.Icons))
 	}
 
 	// 2. Proportional timeline bar or point marker.
@@ -423,13 +424,13 @@ func (m Model) renderSpanRow(
 		} else if r.span.Critical {
 			durStyle = rs.durCrit
 		}
-		b.WriteString(durStyle.Render(padLeft(r.durText, cols.durW)))
+		b.WriteString(durStyle.Render(padLeftWithIcons(r.durText, cols.durW, m.theme.Icons)))
 	}
 
 	// 4. Start offset column (right-aligned).
 	if cols.offsetW > 0 {
 		writeGap()
-		b.WriteString(rs.offset.Render(padLeft(r.offsetText, cols.offsetW)))
+		b.WriteString(rs.offset.Render(padLeftWithIcons(r.offsetText, cols.offsetW, m.theme.Icons)))
 	}
 
 	rowStr := b.String()
@@ -439,7 +440,7 @@ func (m Model) renderSpanRow(
 	return rowStr
 }
 
-func renderLabelCell(rs rowCellStyles, r spanRow, width int) string {
+func renderLabelCell(rs rowCellStyles, r spanRow, width int, ic theme.Icons) string {
 	if width <= 0 {
 		return ""
 	}
@@ -456,7 +457,7 @@ func renderLabelCell(rs rowCellStyles, r spanRow, width int) string {
 		if maxFlagW < 2 {
 			maxFlagW = 2
 		}
-		cand := truncateWidth(r.flagsText, maxFlagW)
+		cand := ic.Truncate(r.flagsText, maxFlagW)
 		cw := lipgloss.Width(cand)
 		if cw+1 < width {
 			flagStr = cand
@@ -475,7 +476,7 @@ func renderLabelCell(rs rowCellStyles, r spanRow, width int) string {
 		}
 		pref := r.treePrefix
 		if lipgloss.Width(pref) > maxTree {
-			pref = truncateWidth(pref, maxTree)
+			pref = ic.Truncate(pref, maxTree)
 		}
 		pw := lipgloss.Width(pref)
 		if pw > 0 {
@@ -498,7 +499,7 @@ func renderLabelCell(rs rowCellStyles, r spanRow, width int) string {
 			}
 			svcBudget = capW
 		}
-		svcShown := truncateWidth(r.service, svcBudget)
+		svcShown := ic.Truncate(r.service, svcBudget)
 		sw := lipgloss.Width(svcShown)
 		if sw > 0 {
 			b.WriteString(rs.serviceStyle(r.service).Render(svcShown))
@@ -512,7 +513,7 @@ func renderLabelCell(rs rowCellStyles, r spanRow, width int) string {
 
 	// Span operation / log message.
 	if r.label != "" && usedMain < mainBudget {
-		lblShown := truncateWidth(r.label, mainBudget-usedMain)
+		lblShown := ic.Truncate(r.label, mainBudget-usedMain)
 		lw := lipgloss.Width(lblShown)
 		if lw > 0 {
 			b.WriteString(rs.label.Render(lblShown))
@@ -544,8 +545,9 @@ func (m Model) renderBarCell(rs rowCellStyles, r spanRow, barW int, hasTimeline 
 	if barW <= 0 {
 		return ""
 	}
+	ic := m.theme.Icons
 	if !hasTimeline || !r.span.HasTiming {
-		return rs.track.Render(padRight("--", barW))
+		return rs.track.Render(padRightWithIcons("--", barW, ic))
 	}
 
 	geom := ComputeBar(m.tr.Duration, r.span.Offset, r.span.Duration, r.span.HasTiming, r.span.IsPoint, barW)
@@ -559,6 +561,11 @@ func (m Model) renderBarCell(rs rowCellStyles, r spanRow, barW int, hasTimeline 
 		midCol = barW / 2
 	}
 
+	tickGlyph := ic.TrackTick
+	if tickGlyph == "" {
+		tickGlyph = trackTickGlyph
+	}
+
 	renderTrackSpan := func(from, to int) string {
 		if from >= to {
 			return ""
@@ -570,7 +577,7 @@ func (m Model) renderBarCell(rs rowCellStyles, r spanRow, barW int, hasTimeline 
 		if midCol > from {
 			tb.WriteString(rs.track.Render(strings.Repeat(trackGlyph, midCol-from)))
 		}
-		tb.WriteString(rs.trackTick.Render(trackTickGlyph))
+		tb.WriteString(rs.trackTick.Render(tickGlyph))
 		if to > midCol+1 {
 			tb.WriteString(rs.track.Render(strings.Repeat(trackGlyph, to-midCol-1)))
 		}
@@ -585,23 +592,27 @@ func (m Model) renderBarCell(rs rowCellStyles, r spanRow, barW int, hasTimeline 
 		if r.span.IsError {
 			st = rs.pointErr
 		}
-		b.WriteString(st.Render(pointGlyph))
+		ptGlyph := ic.Point
+		if ptGlyph == "" {
+			ptGlyph = pointGlyph
+		}
+		b.WriteString(st.Render(ptGlyph))
 	} else {
 		barLen := geom.EndCol - geom.StartCol
 		var glyph string
 		var st lipgloss.Style
 		switch {
 		case r.span.Critical && r.span.IsError:
-			glyph = barGlyphCrit
+			glyph = ic.BarCrit
 			st = rs.barCritErr
 		case r.span.Critical:
-			glyph = barGlyphCrit
+			glyph = ic.BarCrit
 			st = rs.barCrit
 		case r.span.IsError:
-			glyph = barGlyphErr
+			glyph = ic.BarErr
 			st = rs.barErr
 		default:
-			glyph = barGlyphNormal
+			glyph = ic.BarNormal
 			st = rs.serviceStyle(r.service)
 		}
 		b.WriteString(st.Render(strings.Repeat(glyph, barLen)))
@@ -617,7 +628,8 @@ func (m Model) renderDetailSectionRule(width int) string {
 	}
 	title := "Selected Span"
 	if m.mode == ModeFull || m.mode == ModeFlatDuration {
-		legend := "█ crit~  ▓ err  ━ span  ◆ point"
+		ic := m.theme.Icons
+		legend := fmt.Sprintf("%s crit~  %s err  %s span  %s point", ic.BarCrit, ic.BarErr, ic.BarNormal, ic.Point)
 		legendW := lipgloss.Width(legend)
 		titleW := lipgloss.Width(title)
 		if titleW+4+legendW <= width {
@@ -650,28 +662,26 @@ func (m Model) renderDetailLine(width int) string {
 	case r.span.Critical:
 		st = m.styles.DetailCrit
 	}
-	return st.Render(padRight(text, width))
+	return st.Render(padRightWithIcons(text, width, m.theme.Icons))
 }
 
 func truncateWidth(s string, maxW int) string {
-	if maxW <= 0 {
-		return ""
-	}
-	if lipgloss.Width(s) <= maxW {
-		return s
-	}
-	if maxW == 1 {
-		return "…"
-	}
-	prefix := lipgloss.NewStyle().MaxWidth(maxW - 1).TabWidth(1).Render(s)
-	return prefix + "…"
+	return theme.UnicodeIcons().Truncate(s, maxW)
 }
 
 func padRight(s string, width int) string {
+	return padRightWithIcons(s, width, theme.UnicodeIcons())
+}
+
+func padLeft(s string, width int) string {
+	return padLeftWithIcons(s, width, theme.UnicodeIcons())
+}
+
+func padRightWithIcons(s string, width int, ic theme.Icons) string {
 	if width <= 0 {
 		return ""
 	}
-	trimmed := truncateWidth(s, width)
+	trimmed := ic.Truncate(s, width)
 	w := lipgloss.Width(trimmed)
 	if w >= width {
 		return trimmed
@@ -679,11 +689,11 @@ func padRight(s string, width int) string {
 	return trimmed + strings.Repeat(" ", width-w)
 }
 
-func padLeft(s string, width int) string {
+func padLeftWithIcons(s string, width int, ic theme.Icons) string {
 	if width <= 0 {
 		return ""
 	}
-	trimmed := truncateWidth(s, width)
+	trimmed := ic.Truncate(s, width)
 	w := lipgloss.Width(trimmed)
 	if w >= width {
 		return trimmed

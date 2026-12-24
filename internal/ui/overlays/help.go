@@ -79,12 +79,33 @@ func NewHelpWithTheme(t theme.Theme, sections []HelpSection) Help {
 
 // SetDark updates the overlay's light/dark theme mode.
 func (h *Help) SetDark(isDark bool) {
-	h.SetTheme(theme.Default(isDark))
+	h.SetTheme(theme.Default(isDark).WithASCII(h.theme.IsASCII()))
 }
 
 // SetTheme updates the overlay's cached theme.
 func (h *Help) SetTheme(t theme.Theme) {
 	h.theme = t
+}
+
+// SetSections replaces the displayed help sections while preserving scroll
+// bounds.
+func (h *Help) SetSections(sections []HelpSection) {
+	copied := make([]HelpSection, len(sections))
+	for i, sec := range sections {
+		items := make([]HelpItem, len(sec.Items))
+		for j, it := range sec.Items {
+			items[j] = HelpItem{
+				Key:  sanitizeLine(it.Key),
+				Desc: sanitizeLine(it.Desc),
+			}
+		}
+		copied[i] = HelpSection{
+			Title: sanitizeLine(sec.Title),
+			Items: items,
+		}
+	}
+	h.sections = copied
+	h.clampOffset()
 }
 
 // SetSize updates the host terminal dimensions and clamps the scroll offset.
@@ -223,7 +244,7 @@ func (h Help) PlainText() string {
 			fmt.Fprintf(&b, "  %-14s %s\n", it.Key, it.Desc)
 		}
 	}
-	b.WriteString("\nesc close • ? close")
+	b.WriteString("\nesc close" + h.theme.Icons.Sep + "? close")
 	return b.String()
 }
 
@@ -381,16 +402,16 @@ func (h Help) renderRow(r helpRow, width, keyW int) string {
 		return RenderSectionRule(h.theme, r.key, width)
 	}
 	if keyW <= 0 || keyW+2 >= width {
-		return ds.SecondaryText.Render(padRightText(r.key+" "+r.desc, width))
+		return ds.SecondaryText.Render(padRightTextWithIcons(r.key+" "+r.desc, width, h.theme.Icons))
 	}
 
 	gapW := 2
 	if keyW+gapW+3 > width {
 		gapW = 1
 	}
-	kTxt := padRightText(r.key, keyW)
+	kTxt := padRightTextWithIcons(r.key, keyW, h.theme.Icons)
 	descW := width - keyW - gapW
-	dTxt := padRightText(r.desc, descW)
+	dTxt := padRightTextWithIcons(r.desc, descW, h.theme.Icons)
 	return ds.PrimaryText.Render(kTxt) +
 		ds.Surface.Render(strings.Repeat(" ", gapW)) +
 		ds.SecondaryText.Render(dTxt)

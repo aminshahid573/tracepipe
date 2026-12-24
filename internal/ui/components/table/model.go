@@ -28,6 +28,8 @@ type Model struct {
 	hasPrevTime bool
 	prevTime    time.Time
 	isDark      bool
+	ascii       bool
+	icons       theme.Icons
 	styles      Styles
 	emptyText   string
 	loc         *time.Location
@@ -44,6 +46,8 @@ func NewWithTheme(t theme.Theme) Model {
 		follow:     true,
 		contiguous: true,
 		isDark:     t.IsDark(),
+		ascii:      t.IsASCII(),
+		icons:      t.Icons,
 		styles:     StylesFromTheme(t),
 		emptyText:  "Waiting for log entries...",
 		loc:        time.Local,
@@ -68,12 +72,14 @@ func (m *Model) SetDark(isDark bool) {
 	if m.isDark == isDark {
 		return
 	}
-	m.SetTheme(theme.Default(isDark))
+	m.SetTheme(theme.Default(isDark).WithASCII(m.ascii))
 }
 
 // SetTheme updates the table's cached styles from t.
 func (m *Model) SetTheme(t theme.Theme) {
 	m.isDark = t.IsDark()
+	m.ascii = t.IsASCII()
+	m.icons = t.Icons
 	m.styles = StylesFromTheme(t)
 }
 

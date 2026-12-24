@@ -554,7 +554,7 @@ func (m Model) renderTraceBar(width int) string {
 	badge := ts.Badge.Render(badgeLabel)
 	badgeW := lipgloss.Width(badge)
 	if badgeW > innerW {
-		badge = ts.Badge.Render(truncateInline(shortBadge, innerW))
+		badge = ts.Badge.Render(truncateInlineWithIcons(shortBadge, innerW, m.theme.Icons))
 		badgeW = lipgloss.Width(badge)
 	}
 
@@ -643,8 +643,12 @@ func (m Model) renderTraceBar(width int) string {
 		availForRight = 0
 	}
 
-	sep := ts.Sep.Render(" • ")
-	const sepW = 3
+	sepText := m.theme.Icons.Sep
+	if sepText == "" {
+		sepText = " | "
+	}
+	sep := ts.Sep.Render(sepText)
+	sepW := lipgloss.Width(sepText)
 	var rightBuf strings.Builder
 	rightW := 0
 	rightCount := 0
@@ -682,7 +686,7 @@ func (m Model) renderTraceBar(width int) string {
 	leftBuf.WriteString(badge)
 	leftW := badgeW
 	if idBudget > 0 && idFull != "#" {
-		idShown := truncateInline(idFull, idBudget)
+		idShown := truncateInlineWithIcons(idFull, idBudget, m.theme.Icons)
 		idW := lipgloss.Width(idShown)
 		if leftW+1+idW <= innerW-rightW {
 			leftBuf.WriteString(space)

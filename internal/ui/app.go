@@ -80,6 +80,10 @@ type Config struct {
 	// a named built-in palette). When nil, NewModel respects NO_COLOR and
 	// otherwise tracks light/dark terminal background changes automatically.
 	Theme *theme.Theme
+
+	// ASCII enables pure-ASCII icon and border fallback across all chrome,
+	// components, and overlays. It is orthogonal to color / NO_COLOR mode.
+	ASCII bool
 }
 
 // StoreUpdatedMsg signals that new data or counters are available in Store.
@@ -153,6 +157,7 @@ type Model struct {
 	width         int
 	height        int
 	isDark        bool
+	ascii         bool
 	theme         theme.Theme
 	explicitTheme bool
 	eof           bool
@@ -241,6 +246,8 @@ func NewModel(cfg Config) Model {
 	default:
 		th = theme.Default(true)
 	}
+	ascii := cfg.ASCII || th.IsASCII()
+	th = th.WithASCII(ascii)
 
 	keys := DefaultKeyMap()
 	m := Model{
@@ -251,6 +258,7 @@ func NewModel(cfg Config) Model {
 		doneCh:        cfg.IngestDone,
 		keys:          keys,
 		isDark:        isDark,
+		ascii:         ascii,
 		theme:         th,
 		explicitTheme: explicitTheme,
 		table:         table.NewWithTheme(th),
@@ -260,7 +268,7 @@ func NewModel(cfg Config) Model {
 		inspector:     inspector.NewWithTheme(th),
 		servicePicker: overlays.NewServicePickerWithTheme(th),
 		themePicker:   overlays.NewThemePickerWithTheme(th),
-		help:          overlays.NewHelpWithTheme(th, keys.HelpSections()),
+		help:          overlays.NewHelpWithTheme(th, keys.HelpSectionsForIcons(th.Icons)),
 		quit:          overlays.NewQuitWithTheme(th),
 	}
 	m.applySearchInputStyles()
@@ -507,12 +515,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.isDark = msg.IsDark()
 		if m.themePickerOpen {
 			if !m.themePrevExplicit {
-				m.themePrev = theme.Default(m.isDark)
+				m.themePrev = theme.Default(m.isDark).WithASCII(m.ascii)
 			}
 			return m, nil
 		}
 		if !m.explicitTheme {
-			m.setTheme(theme.Default(m.isDark))
+			m.setTheme(theme.Default(m.isDark).WithASCII(m.ascii))
 		}
 
 	case FilterResultMsg:
@@ -617,12 +625,13 @@ func (m Model) View() tea.View {
 			v.SetContent(m.servicePicker.PlainText())
 			return v
 		}
+		ic := m.theme.Icons
 		if m.waterfallActive() {
 			var b strings.Builder
 			b.WriteString(m.plainStatusLine())
 			b.WriteString("\n\n")
 			b.WriteString(m.waterfall.PlainText())
-			b.WriteString("\n\nesc back • enter inspect • t trace • ? help • q/ctrl+c quit")
+			b.WriteString("\n\nesc back" + ic.Sep + "enter inspect" + ic.Sep + "t trace" + ic.Sep + "? help" + ic.Sep + "q/ctrl+c quit")
 			v.SetContent(b.String())
 			return v
 		}
@@ -630,7 +639,7 @@ func (m Model) View() tea.View {
 		b.WriteString(m.plainStatusLine())
 		b.WriteByte('\n')
 		if m.contextActive() {
-			fmt.Fprintf(&b, "CONTEXT %s (%d lines, ±%d)\n", m.contextScopeLabel(), len(m.context.entries), ContextRadius)
+			fmt.Fprintf(&b, "CONTEXT %s (%d lines, %s%d)\n", m.contextScopeLabel(), len(m.context.entries), ic.PlusMinus, ContextRadius)
 		} else if m.traceActive() {
 			if m.filterActive() {
 				fmt.Fprintf(&b, "trace #%s (%d/%d events)\n", sanitizeInline(m.trace.id), len(m.trace.filtered), len(m.trace.entries))
@@ -683,15 +692,15 @@ func (m Model) View() tea.View {
 			fmt.Fprintf(&b, "notice: %s\n", sanitizeInline(m.notice))
 		}
 		if m.searchOpen {
-			b.WriteString("\nenter apply • ctrl+r toggle regex • esc cancel • ctrl+c quit")
+			b.WriteString("\nenter apply" + ic.Sep + "ctrl+r toggle regex" + ic.Sep + "esc cancel" + ic.Sep + "ctrl+c quit")
 		} else if m.contextActive() {
-			b.WriteString("\nesc back • n/N error • enter inspect • t trace • w waterfall • ? help • q/ctrl+c quit")
+			b.WriteString("\nesc back" + ic.Sep + "n/N error" + ic.Sep + "enter inspect" + ic.Sep + "t trace" + ic.Sep + "w waterfall" + ic.Sep + "? help" + ic.Sep + "q/ctrl+c quit")
 		} else if m.traceActive() {
-			b.WriteString("\nesc back • / search • 1-4/e levels • ? help • q/ctrl+c quit")
+			b.WriteString("\nesc back" + ic.Sep + "/ search" + ic.Sep + "1-4/e levels" + ic.Sep + "? help" + ic.Sep + "q/ctrl+c quit")
 		} else if m.paused {
-			b.WriteString("\n/ search • 1-4/e levels • space resume • ? help • q/ctrl+c quit")
+			b.WriteString("\n/ search" + ic.Sep + "1-4/e levels" + ic.Sep + "space resume" + ic.Sep + "? help" + ic.Sep + "q/ctrl+c quit")
 		} else {
-			b.WriteString("\n/ search • 1-4/e levels • space pause • ? help • q/ctrl+c quit")
+			b.WriteString("\n/ search" + ic.Sep + "1-4/e levels" + ic.Sep + "space pause" + ic.Sep + "? help" + ic.Sep + "q/ctrl+c quit")
 		}
 		v.SetContent(b.String())
 		return v
@@ -750,11 +759,11 @@ func (m Model) View() tea.View {
 		}
 	}
 	if lay.showError {
-		sections = append(sections, frameRow(renderSingleLine("ingest error: "+m.ingestErr, lay.contentW, errStyle)))
+		sections = append(sections, frameRow(renderSingleLineWithIcons("ingest error: "+m.ingestErr, lay.contentW, errStyle, m.theme.Icons)))
 		lineCount++
 	}
 	if lay.showSources {
-		sections = append(sections, frameRow(renderSingleLine("sources: "+strings.Join(m.sources, ", "), lay.contentW, mutedStyle)))
+		sections = append(sections, frameRow(renderSingleLineWithIcons("sources: "+strings.Join(m.sources, ", "), lay.contentW, mutedStyle, m.theme.Icons)))
 		lineCount++
 	}
 	if lay.tableHeight > 0 {
@@ -831,25 +840,23 @@ func sanitizeInline(s string) string {
 }
 
 func truncateInline(s string, maxW int) string {
-	if maxW <= 0 {
-		return ""
-	}
-	if lipgloss.Width(s) <= maxW {
-		return s
-	}
-	if maxW == 1 {
-		return "…"
-	}
-	prefix := lipgloss.NewStyle().MaxWidth(maxW - 1).TabWidth(1).Render(s)
-	return prefix + "…"
+	return truncateInlineWithIcons(s, maxW, theme.UnicodeIcons())
+}
+
+func truncateInlineWithIcons(s string, maxW int, ic theme.Icons) string {
+	return ic.Truncate(s, maxW)
 }
 
 func renderSingleLine(text string, width int, style lipgloss.Style) string {
+	return renderSingleLineWithIcons(text, width, style, theme.UnicodeIcons())
+}
+
+func renderSingleLineWithIcons(text string, width int, style lipgloss.Style, ic theme.Icons) string {
 	if width <= 0 {
 		return ""
 	}
 	text = sanitizeInline(text)
-	text = truncateInline(text, width)
+	text = truncateInlineWithIcons(text, width, ic)
 	if w := lipgloss.Width(text); w < width {
 		text += strings.Repeat(" ", width-w)
 	}
@@ -862,9 +869,10 @@ type footerHint struct {
 }
 
 func (m Model) footerHints() []footerHint {
+	ic := m.theme.Icons
 	if m.quitOpen {
 		return []footerHint{
-			{key: "←/→/tab", desc: "switch"},
+			{key: ic.ArrowLeft + "/" + ic.ArrowRight + "/tab", desc: "switch"},
 			{key: "enter", desc: "select"},
 			{key: "y/n", desc: "confirm"},
 			{key: "esc", desc: "cancel"},
@@ -883,7 +891,7 @@ func (m Model) footerHints() []footerHint {
 		return []footerHint{
 			{key: "enter", desc: "confirm"},
 			{key: "esc", desc: "exit"},
-			{key: "↑/↓", desc: "choose"},
+			{key: ic.ArrowUp + "/" + ic.ArrowDown, desc: "choose"},
 			{key: "?", desc: "help"},
 			{key: "ctrl+c", desc: "quit"},
 		}
@@ -913,7 +921,7 @@ func (m Model) footerHints() []footerHint {
 		return []footerHint{
 			{key: "enter", desc: "apply"},
 			{key: "tab", desc: "toggle"},
-			{key: "↑/↓", desc: "move"},
+			{key: ic.ArrowUp + "/" + ic.ArrowDown, desc: "move"},
 			{key: "esc", desc: "cancel"},
 			{key: "?", desc: "help"},
 			{key: "ctrl+c", desc: "quit"},
@@ -1043,7 +1051,7 @@ func (m Model) footerHints() []footerHint {
 		{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
 		{key: m.keys.Confirm.Help().Key, desc: "inspect"},
 		{key: "g/G", desc: "top/bottom"},
-		{key: "ctrl+u/d", desc: "½ page"},
+		{key: "ctrl+u/d", desc: ic.Half + " page"},
 	}
 }
 
@@ -1083,8 +1091,12 @@ func (m Model) renderFooter(width int) string {
 	descStyle := fs.Desc
 	sepStyle := fs.Sep
 
-	sep := sepStyle.Render(" • ")
-	const sepW = 3
+	sepText := m.theme.Icons.Sep
+	if sepText == "" {
+		sepText = " | "
+	}
+	sep := sepStyle.Render(sepText)
+	sepW := lipgloss.Width(sepText)
 	space := baseStyle.Render(" ")
 
 	if !m.quitOpen && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.themePickerOpen && !m.searchOpen && m.notice != "" {
@@ -1094,7 +1106,7 @@ func (m Model) renderFooter(width int) string {
 			pad = space
 			avail = width - 1
 		}
-		txt := truncateInline(sanitizeInline(m.notice), avail)
+		txt := truncateInlineWithIcons(sanitizeInline(m.notice), avail, m.theme.Icons)
 		out := pad + fs.Notice.Render(txt)
 		if rem := width - lipgloss.Width(out); rem > 0 {
 			out += baseStyle.Render(strings.Repeat(" ", rem))
@@ -1154,9 +1166,9 @@ func (m Model) searchChipLabelCapped(maxQueryW int) string {
 	}
 	q := sanitizeInline(m.filter.search.Query())
 	if m.filter.search.Regex() {
-		return "r/" + truncateInline(q, maxQueryW) + "/"
+		return "r/" + truncateInlineWithIcons(q, maxQueryW, m.theme.Icons) + "/"
 	}
-	return "/" + truncateInline(q, maxQueryW)
+	return "/" + truncateInlineWithIcons(q, maxQueryW, m.theme.Icons)
 }
 
 func (m Model) activeFilterSummary() string {
@@ -1240,12 +1252,12 @@ func (m Model) renderServiceChip(barWidth int) string {
 		if barWidth < 44 {
 			maxName = 10
 		}
-		val = truncateInline(sanitizeInline(svcs[0]), maxName)
+		val = truncateInlineWithIcons(sanitizeInline(svcs[0]), maxName, m.theme.Icons)
 	} else {
 		if barWidth < 44 {
 			val = fmt.Sprintf("%d", len(svcs))
 		} else {
-			first := truncateInline(sanitizeInline(svcs[0]), 12)
+			first := truncateInlineWithIcons(sanitizeInline(svcs[0]), 12, m.theme.Icons)
 			val = fmt.Sprintf("%s,+%d", first, len(svcs)-1)
 		}
 	}
@@ -1333,7 +1345,11 @@ func (m Model) renderHeaderRule(width int) string {
 	if width <= 0 {
 		return ""
 	}
-	return m.theme.Status.HeaderRule.Render(strings.Repeat(headerRuleGlyph, width))
+	glyph := m.theme.Icons.HeaderRule
+	if glyph == "" {
+		glyph = headerRuleGlyph
+	}
+	return m.theme.Status.HeaderRule.Render(strings.Repeat(glyph, width))
 }
 
 func (m Model) renderStatusBar() string {
@@ -1393,7 +1409,7 @@ func (m Model) renderHeader(width int) string {
 			pillRendered = unpadded
 			pillW = lipgloss.Width(pillRendered)
 		} else {
-			pillRendered = pillStyle.Render(truncateInline(m.stateLabel(), innerW))
+			pillRendered = pillStyle.Render(truncateInlineWithIcons(m.stateLabel(), innerW, m.theme.Icons))
 			pillW = lipgloss.Width(pillRendered)
 		}
 	}
@@ -1543,7 +1559,11 @@ func (m Model) renderHeader(width int) string {
 		midStr = ""
 	case rightW > 0 && gapW >= minHeaderDiags+2:
 		p := m.theme.Palette
-		midStr = space + m.theme.RenderGradientRule(gapW-2, headerDiagGlyph, p.Primary, p.Secondary, p.BgBase) + space
+		diag := m.theme.Icons.HeaderDiag
+		if diag == "" {
+			diag = headerDiagGlyph
+		}
+		midStr = space + m.theme.RenderGradientRule(gapW-2, diag, p.Primary, p.Secondary, p.BgBase) + space
 	default:
 		midStr = fillStyle.Render(strings.Repeat(" ", gapW))
 	}
@@ -1565,6 +1585,7 @@ func (m Model) renderHeader(width int) string {
 }
 
 func (m *Model) setTheme(t theme.Theme) {
+	t = t.WithASCII(m.ascii)
 	m.theme = t
 	m.table.SetTheme(t)
 	m.waterfall.SetTheme(t)
@@ -1572,6 +1593,7 @@ func (m *Model) setTheme(t theme.Theme) {
 	m.servicePicker.SetTheme(t)
 	m.themePicker.SetTheme(t)
 	m.help.SetTheme(t)
+	m.help.SetSections(m.keys.HelpSectionsForIcons(t.Icons))
 	m.quit.SetTheme(t)
 	m.applySearchInputStyles()
 }
@@ -1655,7 +1677,7 @@ func (m Model) renderSearchBar(width, marginX, searchY int) (string, *tea.Cursor
 			}
 			avail := maxRight - badgeW
 			if avail >= 6 {
-				errTxt := truncateInline(" err: "+sanitizeInline(m.searchErr), avail)
+				errTxt := truncateInlineWithIcons(" err: "+sanitizeInline(m.searchErr), avail, m.theme.Icons)
 				detailRendered = errBarStyle.Render(errTxt)
 			}
 		} else if m.filterActive() {
@@ -1663,7 +1685,7 @@ func (m Model) renderSearchBar(width, marginX, searchY int) (string, *tea.Cursor
 			if avail >= 4 {
 				var countTxt string
 				if m.filter.pending && !m.filter.hasCachedSeqs {
-					countTxt = " searching…"
+					countTxt = " searching" + m.theme.Icons.Ellipsis
 				} else {
 					countTxt = fmt.Sprintf(" %d/%d", m.table.TotalRows(), m.visibleSourceCount())
 				}
@@ -1699,15 +1721,15 @@ func (m Model) renderSearchBar(width, marginX, searchY int) (string, *tea.Cursor
 		query := sanitizeInline(m.filter.search.Query())
 		promptW := lipgloss.Width(prompt)
 		if leftW <= promptW {
-			leftStr = renderSingleLine(prompt+query, leftW, ss.LockedPrompt)
+			leftStr = renderSingleLineWithIcons(prompt+query, leftW, ss.LockedPrompt, m.theme.Icons)
 		} else {
-			leftStr = ss.LockedPrompt.Render(prompt) + renderSingleLine(query, leftW-promptW, barStyle)
+			leftStr = ss.LockedPrompt.Render(prompt) + renderSingleLineWithIcons(query, leftW-promptW, barStyle, m.theme.Icons)
 		}
 	} else {
 		ti := m.searchInput
 		promptW := lipgloss.Width(ti.Prompt)
 		if leftW <= promptW+1 {
-			leftStr = renderSingleLine(ti.Prompt+sanitizeInline(ti.Value()), leftW, barStyle)
+			leftStr = renderSingleLineWithIcons(ti.Prompt+sanitizeInline(ti.Value()), leftW, barStyle, m.theme.Icons)
 		} else {
 			// textinput renders Prompt + (Width + 1) cells; leave 1 cell for cursor slot.
 			ti.SetWidth(leftW - promptW - 1)

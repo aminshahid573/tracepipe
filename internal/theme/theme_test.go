@@ -238,3 +238,261 @@ func TestEnvNoColor(t *testing.T) {
 		t.Fatal("EnvNoColor() = false for NO_COLOR=1, want true")
 	}
 }
+
+func TestServicePaletteDeduplicatedDeterministicAndNonEmpty(t *testing.T) {
+	for _, name := range BuiltinNames() {
+		th, err := ByName(name)
+		if err != nil {
+			t.Fatalf("ByName(%q): %v", name, err)
+		}
+		pal := th.ServicePalette()
+		if len(pal) < 2 {
+			t.Fatalf("theme %q ServicePalette() len = %d, want >= 2", name, len(pal))
+		}
+		seen := make(map[[4]uint32]int, len(pal))
+		for i, c := range pal {
+			r, g, b, a := c.RGBA()
+			key := [4]uint32{r, g, b, a}
+			if prev, dup := seen[key]; dup {
+				t.Errorf("theme %q ServicePalette() duplicate color at indices %d and %d", name, prev, i)
+			}
+			seen[key] = i
+		}
+		c1 := th.ServiceColor("payments")
+		c2 := th.ServiceColor("payments")
+		if c1 == nil || c1 != c2 {
+			t.Errorf("theme %q ServiceColor(payments) not deterministic: %v vs %v", name, c1, c2)
+		}
+		if empty := th.ServiceColor(""); empty != nil {
+			t.Errorf("theme %q ServiceColor(empty) = %v, want nil", name, empty)
+		}
+	}
+
+	nc := NoColor()
+	if pal := nc.ServicePalette(); pal != nil {
+		t.Errorf("NoColor().ServicePalette() = %v, want nil", pal)
+	}
+	if c := nc.ServiceColor("payments"); c != nil {
+		t.Errorf("NoColor().ServiceColor(payments) = %v, want nil", c)
+	}
+	if idx := ServiceColorIndex("", 5); idx != -1 {
+		t.Errorf("ServiceColorIndex(empty, 5) = %d, want -1", idx)
+	}
+	if idx := ServiceColorIndex("api", 0); idx != -1 {
+		t.Errorf("ServiceColorIndex(api, 0) = %d, want -1", idx)
+	}
+}
+
+func TestASCIIIconsBordersDisplayNameAndOrthogonalToNoColor(t *testing.T) {
+	assertPureASCII := func(label, s string) {
+		t.Helper()
+		for i := 0; i < len(s); i++ {
+			if s[i] < 0x20 || s[i] > 0x7e {
+				t.Errorf("%s contains non-ASCII byte 0x%02x in %q", label, s[i], s)
+				return
+			}
+		}
+	}
+
+	ic := ASCIIIcons()
+	for _, field := range []struct {
+		name string
+		val  string
+	}{
+		{"Border.Top", ic.Border.Top},
+		{"Border.Bottom", ic.Border.Bottom},
+		{"Border.Left", ic.Border.Left},
+		{"Border.Right", ic.Border.Right},
+		{"Border.TopLeft", ic.Border.TopLeft},
+		{"Border.TopRight", ic.Border.TopRight},
+		{"Border.BottomLeft", ic.Border.BottomLeft},
+		{"Border.BottomRight", ic.Border.BottomRight},
+		{"HeaderDiag", ic.HeaderDiag},
+		{"HeaderRule", ic.HeaderRule},
+		{"TitleRule", ic.TitleRule},
+		{"SectionRule", ic.SectionRule},
+		{"ScrollThumb", ic.ScrollThumb},
+		{"ScrollTrack", ic.ScrollTrack},
+		{"Sep", ic.Sep},
+		{"Ellipsis", ic.Ellipsis},
+		{"CompactEllip", ic.CompactEllip},
+		{"SingleEllip", ic.SingleEllip},
+		{"BarNormal", ic.BarNormal},
+		{"BarCrit", ic.BarCrit},
+		{"BarErr", ic.BarErr},
+		{"Point", ic.Point},
+		{"TrackTick", ic.TrackTick},
+		{"TreeBranch", ic.TreeBranch},
+		{"TreeLast", ic.TreeLast},
+		{"TreeVert", ic.TreeVert},
+		{"EmDash", ic.EmDash},
+		{"PlusMinus", ic.PlusMinus},
+		{"Half", ic.Half},
+		{"ArrowUp", ic.ArrowUp},
+		{"ArrowDown", ic.ArrowDown},
+		{"ArrowLeft", ic.ArrowLeft},
+		{"ArrowRight", ic.ArrowRight},
+	} {
+		if field.val == "" {
+			t.Errorf("ASCIIIcons().%s is empty", field.name)
+		}
+		assertPureASCII("ASCIIIcons()."+field.name, field.val)
+	}
+
+	// DisplayName becomes ASCII while canonical Name() and ByName() lookup stay unchanged.
+	for _, tc := range []struct {
+		id        string
+		wantUni   string
+		wantASCII string
+	}{
+		{"rose-pine", "Rosé Pine", "Rose Pine"},
+		{"rose-pine-moon", "Rosé Pine Moon", "Rose Pine Moon"},
+		{"rose-pine-dawn", "Rosé Pine Dawn", "Rose Pine Dawn"},
+		{"tracepipe-conduit", "Tracepipe Conduit", "Tracepipe Conduit"},
+	} {
+		th, err := ByName(tc.id)
+		if err != nil {
+			t.Fatalf("ByName(%q): %v", tc.id, err)
+		}
+		if th.DisplayName() != tc.wantUni {
+			t.Errorf("%s Unicode DisplayName = %q, want %q", tc.id, th.DisplayName(), tc.wantUni)
+		}
+		asc := th.WithASCII(true)
+		if !asc.IsASCII() || asc.Name() != tc.id || asc.DisplayName() != tc.wantASCII {
+			t.Errorf("%s ASCII = (isASCII=%v, name=%q, display=%q), want (true, %q, %q)",
+				tc.id, asc.IsASCII(), asc.Name(), asc.DisplayName(), tc.id, tc.wantASCII)
+		}
+		assertPureASCII(tc.id+".DisplayName", asc.DisplayName())
+	}
+
+	// ASCII + color: emits ANSI colors and pure-ASCII '+'/'-'/'|' border.
+	colASCII := Default(true).WithASCII(true)
+	if colASCII.IsNoColor() || !colASCII.IsASCII() {
+		t.Fatalf("colored ASCII theme flags = (noColor=%v, ascii=%v)", colASCII.IsNoColor(), colASCII.IsASCII())
+	}
+	colBox := colASCII.Dialog.Frame.Render("hi")
+	if !strings.Contains(colBox, "\x1b") {
+		t.Errorf("colored ASCII frame should emit ANSI colors: %q", colBox)
+	}
+	if !strings.Contains(colBox, "+") || !strings.Contains(colBox, "|") || strings.Contains(colBox, "╭") {
+		t.Errorf("colored ASCII frame should use ASCII border: %q", colBox)
+	}
+
+	// ASCII + NO_COLOR: emits zero ANSI and pure-ASCII border.
+	ncASCII := NoColor().WithASCII(true)
+	if !ncASCII.IsNoColor() || !ncASCII.IsASCII() {
+		t.Fatalf("NoColor ASCII theme flags = (noColor=%v, ascii=%v)", ncASCII.IsNoColor(), ncASCII.IsASCII())
+	}
+	ncBox := ncASCII.Dialog.Frame.Render("hi")
+	if strings.Contains(ncBox, "\x1b") {
+		t.Errorf("NoColor ASCII frame emitted ANSI: %q", ncBox)
+	}
+	if !strings.Contains(ncBox, "+") || !strings.Contains(ncBox, "|") || strings.Contains(ncBox, "╭") {
+		t.Errorf("NoColor ASCII frame should use ASCII border: %q", ncBox)
+	}
+
+	// Icons.Truncate in ASCII mode respects width bounds and wide characters.
+	if got := ic.Truncate("hello world", 8); got != "hello..." {
+		t.Errorf("ASCII Truncate(hello world, 8) = %q, want %q", got, "hello...")
+	}
+	if got := ic.Truncate("hello", 3); got != "..." {
+		t.Errorf("ASCII Truncate(hello, 3) = %q, want %q", got, "...")
+	}
+	if got := ic.Truncate("hello", 2); got != ".." {
+		t.Errorf("ASCII Truncate(hello, 2) = %q, want %q", got, "..")
+	}
+	if got := ic.Truncate("hello", 1); got != "." {
+		t.Errorf("ASCII Truncate(hello, 1) = %q, want %q", got, ".")
+	}
+	if got := ic.Truncate("日本語", 5); got != "日..." || lipgloss.Width(got) != 5 {
+		t.Errorf("ASCII Truncate(CJK, 5) = %q (w=%d), want %q", got, lipgloss.Width(got), "日...")
+	}
+}
+
+func TestResolveASCIIEnvPrecedence(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+		want bool
+	}{
+		{
+			name: "modern utf8 xterm defaults to unicode",
+			env:  map[string]string{"TERM": "xterm-256color", "LANG": "en_US.UTF-8"},
+			want: false,
+		},
+		{
+			name: "empty env defaults to unicode",
+			env:  map[string]string{},
+			want: false,
+		},
+		{
+			name: "TRACEPIPE_ASCII=1 overrides utf8 and xterm",
+			env:  map[string]string{"TRACEPIPE_ASCII": "1", "TERM": "xterm-256color", "LANG": "en_US.UTF-8"},
+			want: true,
+		},
+		{
+			name: "TRACEPIPE_ASCII=0 overrides dumb TERM and C locale",
+			env:  map[string]string{"TRACEPIPE_ASCII": "0", "TERM": "dumb", "LC_ALL": "C"},
+			want: false,
+		},
+		{
+			name: "TRACEPIPE_ASCII=false overrides vt100 and POSIX locale",
+			env:  map[string]string{"TRACEPIPE_ASCII": "false", "TERM": "vt100", "LANG": "POSIX"},
+			want: false,
+		},
+		{
+			name: "TERM=dumb auto-detects ASCII",
+			env:  map[string]string{"TERM": "dumb", "LANG": "en_US.UTF-8"},
+			want: true,
+		},
+		{
+			name: "TERM=vt100 auto-detects ASCII",
+			env:  map[string]string{"TERM": "vt100", "LANG": "en_US.UTF-8"},
+			want: true,
+		},
+		{
+			name: "TERM=vt220 auto-detects ASCII",
+			env:  map[string]string{"TERM": "vt220", "LANG": "en_US.UTF-8"},
+			want: true,
+		},
+		{
+			name: "TERM=ansi auto-detects ASCII",
+			env:  map[string]string{"TERM": "ansi", "LANG": "en_US.UTF-8"},
+			want: true,
+		},
+		{
+			name: "LC_ALL=C overrides LANG=en_US.UTF-8",
+			env:  map[string]string{"TERM": "xterm-256color", "LC_ALL": "C", "LANG": "en_US.UTF-8"},
+			want: true,
+		},
+		{
+			name: "LC_ALL=en_US.UTF-8 overrides LANG=C",
+			env:  map[string]string{"TERM": "xterm-256color", "LC_ALL": "en_US.UTF-8", "LANG": "C"},
+			want: false,
+		},
+		{
+			name: "LC_CTYPE=POSIX overrides LANG=en_US.UTF-8",
+			env:  map[string]string{"TERM": "xterm-256color", "LC_CTYPE": "POSIX", "LANG": "en_US.UTF-8"},
+			want: true,
+		},
+		{
+			name: "LANG=C.utf8 stays unicode",
+			env:  map[string]string{"TERM": "xterm-256color", "LANG": "C.utf8"},
+			want: false,
+		},
+		{
+			name: "LANG=en_US.ISO-8859-1 auto-detects ASCII",
+			env:  map[string]string{"TERM": "xterm-256color", "LANG": "en_US.ISO-8859-1"},
+			want: true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ResolveASCIIEnv(func(k string) string { return tc.env[k] })
+			if got != tc.want {
+				t.Fatalf("ResolveASCIIEnv(%v) = %v, want %v", tc.env, got, tc.want)
+			}
+		})
+	}
+}

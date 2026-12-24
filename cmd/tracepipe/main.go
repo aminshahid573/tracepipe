@@ -29,6 +29,7 @@ type cliConfig struct {
 	Buffer      int
 	MaxBytes    int64
 	Theme       *theme.Theme
+	ASCII       bool
 	ShowHelp    bool
 	ShowVersion bool
 }
@@ -198,6 +199,7 @@ func run(args []string, deps runtimeDeps) int {
 		Sources:    cfg.Files,
 		IngestDone: doneCh,
 		Theme:      cfg.Theme,
+		ASCII:      cfg.ASCII,
 	})
 
 	if err := deps.runProgram(model, ttyIn, ttyOut); err != nil {
@@ -415,11 +417,13 @@ func parseFlags(args []string) (cliConfig, error) {
 	var flagFiles stringSliceFlag
 	maxBytes := byteSizeFlag(store.DefaultMaxBytes)
 	var tf themeFlag
+	var asciiFlag bool
 
 	fs.Var(&flagFiles, "file", "input log file (repeatable)")
 	fs.IntVar(&cfg.Buffer, "buffer", store.DefaultMaxEntries, "maximum buffered log entries")
 	fs.Var(&maxBytes, "max-bytes", "maximum ring buffer memory (e.g. 128MiB, 67108864)")
 	fs.Var(&tf, "theme", "color theme name")
+	fs.BoolVar(&asciiFlag, "ascii", false, "use ASCII icons and borders instead of Unicode")
 	fs.BoolVar(&cfg.ShowHelp, "help", false, "show usage and exit")
 	fs.BoolVar(&cfg.ShowVersion, "version", false, "print version and exit")
 
@@ -429,6 +433,18 @@ func parseFlags(args []string) (cliConfig, error) {
 
 	if cfg.ShowHelp || cfg.ShowVersion {
 		return cfg, nil
+	}
+
+	asciiSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "ascii" {
+			asciiSet = true
+		}
+	})
+	if asciiSet {
+		cfg.ASCII = asciiFlag
+	} else {
+		cfg.ASCII = theme.EnvASCII()
 	}
 
 	if cfg.Buffer <= 0 {
@@ -470,6 +486,9 @@ Flags:
   --theme <name>      Color theme (%s, no-color).
                       Overrides NO_COLOR when set; defaults to auto dark/light
                       detection (or NO_COLOR when set).
+  --ascii             Use ASCII icons and borders instead of Unicode.
+                      Overrides TRACEPIPE_ASCII and locale/TERM auto-detection
+                      (--ascii=false forces Unicode).
   --help, -h          Show this help message and exit.
   --version           Print "tracepipe <version>" and exit.
 `, store.DefaultMaxEntries, themes)

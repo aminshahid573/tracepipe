@@ -97,7 +97,7 @@ Search: plain search is case-insensitive and matches anywhere in the line. Regex
 - Levels: DEBUG slate, INFO sky, WARN amber, ERROR rose.
 - Deltas: under 50ms teal, 50 to 500ms amber, over 500ms rose.
 - Stable per-service colors. Short trace IDs like #a94f…c2.
-- Work at 80x24 and 180x50. Safe wide-character truncation. ASCII icon fallback.
+- Work at 80x24 and 180x50. Safe wide-character truncation. ASCII icon fallback (auto-detected from non-UTF-8 locale or basic `TERM`, overridable via `TRACEPIPE_ASCII` or `--ascii`).
 - Never rely on color alone.
 
 | Crush display | Crush ID | TracePipe display | TracePipe ID | Action |

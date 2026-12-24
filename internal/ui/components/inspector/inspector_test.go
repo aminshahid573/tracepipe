@@ -627,3 +627,63 @@ func TestInspectorScrollingAndResizeClamp(t *testing.T) {
 		t.Fatalf("resize to 120x80 did not clamp offset to 0: got %d", m.Offset())
 	}
 }
+
+func TestInspectorServiceColorAndASCIIFallback(t *testing.T) {
+	se := makeStoredFromLine(
+		1,
+		`{"time":"2026-12-24T10:00:00.250Z","level":"INFO","msg":"charge completed","service":"payments","trace_id":"t-1","extra":{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6,"g":7}}`,
+		"app.jsonl",
+	)
+
+	// Service metadata uses theme.ServiceColor (consistent with table and waterfall).
+	for _, name := range theme.BuiltinNames() {
+		th, err := theme.ByName(name)
+		if err != nil {
+			t.Fatalf("ByName(%q): %v", name, err)
+		}
+		st := StylesFromTheme(th)
+		if got, want := st.ServiceStyle("payments").GetForeground(), th.ServiceColor("payments"); got != want {
+			t.Errorf("theme %q inspector ServiceStyle(payments) = %v, want %v", name, got, want)
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		th   theme.Theme
+	}{
+		{"color_ascii", theme.Default(true).WithASCII(true)},
+		{"nocolor_ascii", theme.NoColor().WithASCII(true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewWithTheme(tc.th)
+			m.SetSize(60, 18) // shows JSON section rule while still requiring scrollbar
+			m.SetEntry(se)
+
+			content, _, _ := m.Render()
+			if tc.th.IsNoColor() && strings.Contains(content, "\x1b") {
+				t.Fatalf("%s emitted ANSI: %q", tc.name, content)
+			}
+			if !tc.th.IsNoColor() && !strings.Contains(content, "\x1b") {
+				t.Fatalf("%s expected ANSI colors", tc.name)
+			}
+			plain := ingest.StripControl(content)
+			for i := 0; i < len(plain); i++ {
+				if plain[i] > 0x7e {
+					t.Fatalf("%s rendered non-ASCII byte 0x%02x in:\n%s", tc.name, plain[i], plain)
+				}
+			}
+			for _, want := range []string{"+---", "|", "Inspector /", "JSON ---", "#", " | "} {
+				if !strings.Contains(plain, want) {
+					t.Errorf("%s missing ASCII chrome %q:\n%s", tc.name, want, plain)
+				}
+			}
+
+			pt := m.PlainText()
+			for i := 0; i < len(pt); i++ {
+				if pt[i] > 0x7e {
+					t.Fatalf("%s PlainText emitted non-ASCII byte 0x%02x:\n%s", tc.name, pt[i], pt)
+				}
+			}
+		})
+	}
+}

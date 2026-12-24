@@ -170,3 +170,76 @@ func TestDialogNoColorEmitsZeroANSI(t *testing.T) {
 		t.Errorf("NO_COLOR dialog missing expected plain structure:\n%s", content)
 	}
 }
+
+func TestOverlaysASCIIFallbackAndNoColorCombined(t *testing.T) {
+	assertPureASCII := func(t *testing.T, label, s string, expectNoANSI bool) {
+		t.Helper()
+		if expectNoANSI && strings.Contains(s, "\x1b") {
+			t.Fatalf("%s emitted ANSI under NO_COLOR: %q", label, s)
+		}
+		if !expectNoANSI && !strings.Contains(s, "\x1b") {
+			t.Fatalf("%s expected ANSI in colored mode", label)
+		}
+		plain := ingest.StripControl(s)
+		for i := 0; i < len(plain); i++ {
+			if plain[i] > 0x7e {
+				t.Fatalf("%s emitted non-ASCII byte 0x%02x in:\n%s", label, plain[i], plain)
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		th   theme.Theme
+	}{
+		{"color_ascii", theme.Default(true).WithASCII(true)},
+		{"nocolor_ascii", theme.NoColor().WithASCII(true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// ThemePicker: ASCII display names ("Rose Pine"), canonical ID preserved, ASCII preserved on SelectedTheme.
+			tp := NewThemePickerWithTheme(tc.th)
+			tp.SetSize(80, 24)
+			tp.Open(tc.th)
+			out, _, _, _ := tp.Render()
+			assertPureASCII(t, "theme-picker", out, tc.th.IsNoColor())
+			plain := ingest.StripControl(out)
+			for _, want := range []string{"+---", "Themes /", "System -", "Rose Pine", "up/dn choose", " | "} {
+				if !strings.Contains(plain, want) {
+					t.Errorf("theme-picker missing %q:\n%s", want, plain)
+				}
+			}
+			// Navigate to rose-pine and verify canonical ID + ASCII preservation.
+			typeTextIntoThemePicker(&tp, "rose-pine")
+			if id, ok := tp.SelectedName(); !ok || id != "rose-pine-dawn" && id != "rose-pine" {
+				t.Fatalf("filtered rose-pine SelectedName = (%q, %v)", id, ok)
+			}
+			if sel, ok := tp.SelectedTheme(); !ok || !sel.IsASCII() {
+				t.Fatalf("SelectedTheme did not preserve ASCII mode: ok=%v ascii=%v", ok, sel.IsASCII())
+			}
+
+			// ServicePicker
+			sp := NewServicePickerWithTheme(tc.th)
+			sp.SetSize(80, 24)
+			sp.Open([]ServiceOption{{Name: "api", Count: 5}, {Name: "payments", Count: 3, ErrorCount: 1}}, nil, "")
+			spOut, _, _, _ := sp.Render()
+			assertPureASCII(t, "service-picker", spOut, tc.th.IsNoColor())
+			if !strings.Contains(ingest.StripControl(spOut), "up/dn move") {
+				t.Errorf("service-picker missing ASCII arrow hint:\n%s", ingest.StripControl(spOut))
+			}
+
+			// Help
+			h := NewHelpWithTheme(tc.th, []HelpSection{
+				{Title: "Nav", Items: []HelpItem{{Key: "j/dn", Desc: "down"}, {Key: "k/up", Desc: "up"}}},
+			})
+			h.SetSize(80, 24)
+			hOut, _, _ := h.Render()
+			assertPureASCII(t, "help", hOut, tc.th.IsNoColor())
+
+			// Quit
+			q := NewQuitWithTheme(tc.th)
+			q.SetSize(80, 24)
+			qOut, _, _ := q.Render()
+			assertPureASCII(t, "quit", qOut, tc.th.IsNoColor())
+		})
+	}
+}

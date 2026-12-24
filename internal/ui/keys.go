@@ -1,8 +1,11 @@
 package ui
 
 import (
+	"strings"
+
 	"charm.land/bubbles/v2/key"
 
+	"github.com/aminshahid573/tracepipe/internal/theme"
 	"github.com/aminshahid573/tracepipe/internal/ui/overlays"
 )
 
@@ -187,8 +190,23 @@ func DefaultKeyMap() KeyMap {
 }
 
 // HelpSections builds the help overlay sections directly from KeyMap bindings
-// so help documentation stays in sync with active key bindings.
+// using default Unicode icons so help documentation stays in sync with active
+// key bindings.
 func (k KeyMap) HelpSections() []overlays.HelpSection {
+	return k.HelpSectionsForIcons(theme.UnicodeIcons())
+}
+
+// HelpSectionsForIcons builds the help overlay sections with symbols adapted
+// to ic (Unicode or ASCII fallback).
+func (k KeyMap) HelpSectionsForIcons(ic theme.Icons) []overlays.HelpSection {
+	repl := strings.NewReplacer(
+		"↑", ic.ArrowUp,
+		"↓", ic.ArrowDown,
+		"←", ic.ArrowLeft,
+		"→", ic.ArrowRight,
+		"½", ic.Half,
+		"±", ic.PlusMinus,
+	)
 	collect := func(bindings ...key.Binding) []overlays.HelpItem {
 		items := make([]overlays.HelpItem, 0, len(bindings))
 		for _, b := range bindings {
@@ -200,8 +218,8 @@ func (k KeyMap) HelpSections() []overlays.HelpSection {
 				continue
 			}
 			items = append(items, overlays.HelpItem{
-				Key:  h.Key,
-				Desc: h.Desc,
+				Key:  repl.Replace(h.Key),
+				Desc: repl.Replace(h.Desc),
 			})
 		}
 		return items

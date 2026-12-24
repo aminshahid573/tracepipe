@@ -1,7 +1,6 @@
 package table
 
 import (
-	"hash/fnv"
 	"image/color"
 
 	"charm.land/lipgloss/v2"
@@ -44,12 +43,11 @@ func (r rowCellStyles) levelStyle(lvl parser.Level) lipgloss.Style {
 }
 
 func (r rowCellStyles) serviceStyle(name string) lipgloss.Style {
-	if name == "" || len(r.services) == 0 {
+	idx := theme.ServiceColorIndex(name, len(r.services))
+	if idx < 0 {
 		return r.gap
 	}
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(name))
-	return r.services[int(h.Sum32())%len(r.services)]
+	return r.services[idx]
 }
 
 // Styles defines the visual styles for the virtualized log table.
@@ -139,15 +137,7 @@ func StylesFromTheme(t theme.Theme) Styles {
 	}
 
 	p := t.Palette
-	svcPalette := []color.Color{
-		p.Primary,
-		p.Accent,
-		p.Secondary,
-		p.Keyword,
-		p.Info,
-		p.Success,
-		p.Warning,
-	}
+	svcPalette := t.ServicePalette()
 	services := make([]lipgloss.Style, len(svcPalette))
 	for i, c := range svcPalette {
 		services[i] = lipgloss.NewStyle().Foreground(c)
@@ -236,10 +226,9 @@ func (s Styles) LevelStyle(lvl parser.Level) lipgloss.Style {
 
 // ServiceStyle returns a deterministic style for a service name.
 func (s Styles) ServiceStyle(name string) lipgloss.Style {
-	if name == "" || len(s.Services) == 0 {
+	idx := theme.ServiceColorIndex(name, len(s.Services))
+	if idx < 0 {
 		return s.Row
 	}
-	h := fnv.New32a()
-	_, _ = h.Write([]byte(name))
-	return s.Services[int(h.Sum32())%len(s.Services)]
+	return s.Services[idx]
 }

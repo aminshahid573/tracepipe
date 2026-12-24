@@ -11,6 +11,7 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
+	"github.com/aminshahid573/tracepipe/internal/theme"
 )
 
 const (
@@ -121,7 +122,7 @@ func (m Model) View() string {
 		if empty == "" {
 			empty = "No log entries."
 		}
-		lines = append(lines, m.styles.Empty.Render(padRight(empty, m.width)))
+		lines = append(lines, m.styles.Empty.Render(padRightWithIcons(empty, m.width, m.icons)))
 		for i := 1; i < bodyH; i++ {
 			lines = append(lines, blankLine)
 		}
@@ -178,9 +179,9 @@ func (m Model) renderHeader(cols colLayout) string {
 			b.WriteByte(' ')
 		}
 		if rightAlign {
-			b.WriteString(padLeft(label, w))
+			b.WriteString(padLeftWithIcons(label, w, m.icons))
 		} else {
-			b.WriteString(padRight(label, w))
+			b.WriteString(padRightWithIcons(label, w, m.icons))
 		}
 		needGap = true
 	}
@@ -192,7 +193,7 @@ func (m Model) renderHeader(cols colLayout) string {
 	writeCol("DELTA", cols.deltaW, true)
 	writeCol("MESSAGE", cols.msgW, false)
 
-	return m.styles.Header.Render(padRight(b.String(), m.width))
+	return m.styles.Header.Render(padRightWithIcons(b.String(), m.width, m.icons))
 }
 
 func (m Model) renderRow(
@@ -238,9 +239,9 @@ func (m Model) renderRow(
 		}
 		var fitted string
 		if rightAlign {
-			fitted = padLeft(text, w)
+			fitted = padLeftWithIcons(text, w, m.icons)
 		} else {
-			fitted = padRight(text, w)
+			fitted = padRightWithIcons(text, w, m.icons)
 		}
 		b.WriteString(st.Render(fitted))
 		needGap = true
@@ -272,9 +273,9 @@ func (m Model) renderRow(
 		writeCell(e.Level.Short(), cols.lvlW, false, rs.levelStyle(e.Level))
 	}
 
-	// TRACE (shortened like #a94f…c2).
+	// TRACE (shortened like #a94f…c2 or #a94..c2 in ASCII mode).
 	if cols.traceW > 0 {
-		traceStr := formatTraceID(e.TraceID, cols.traceW)
+		traceStr := formatTraceIDWithIcons(e.TraceID, cols.traceW, m.icons)
 		writeCell(traceStr, cols.traceW, false, rs.trace)
 	}
 
@@ -381,6 +382,10 @@ func sanitizeSingleLine(s string) string {
 // back to grapheme-safe truncation so wide or multi-rune clusters are never
 // split.
 func formatTraceID(id string, width int) string {
+	return formatTraceIDWithIcons(id, width, theme.UnicodeIcons())
+}
+
+func formatTraceIDWithIcons(id string, width int, ic theme.Icons) string {
 	clean := sanitizeSingleLine(id)
 	if clean == "" || width <= 0 {
 		return ""
@@ -389,20 +394,26 @@ func formatTraceID(id string, width int) string {
 	if lipgloss.Width(prefixed) <= width {
 		return prefixed
 	}
-	if width <= 4 {
-		return truncateWidth(prefixed, width)
+	ellip := ic.CompactEllip
+	ew := lipgloss.Width(ellip)
+	if ew <= 0 {
+		ellip = "."
+		ew = 1
+	}
+	if width <= 3+ew {
+		return ic.Truncate(prefixed, width)
 	}
 
-	// Middle-truncate ASCII trace IDs as #<head>…<tail> (tail = 2 chars).
+	// Middle-truncate ASCII trace IDs as #<head><ellip><tail> (tail = 2 chars).
 	if isASCII(clean) && len(clean) >= 6 {
 		tail := clean[len(clean)-2:]
-		budget := width - 4 // '#' (1) + '…' (1) + tail (2)
+		budget := width - 3 - ew // '#' (1) + ellip (ew) + tail (2)
 		if budget >= 1 && budget < len(clean)-2 {
-			return "#" + clean[:budget] + "…" + tail
+			return "#" + clean[:budget] + ellip + tail
 		}
 	}
 
-	return truncateWidth(prefixed, width)
+	return ic.Truncate(prefixed, width)
 }
 
 func isASCII(s string) bool {
@@ -479,24 +490,22 @@ func formatDelta(d time.Duration) string {
 // truncateWidth truncates sanitized single-line text s to at most maxW
 // terminal cells at grapheme-cluster boundaries, appending "…" when truncated.
 func truncateWidth(s string, maxW int) string {
-	if maxW <= 0 {
-		return ""
-	}
-	if lipgloss.Width(s) <= maxW {
-		return s
-	}
-	if maxW == 1 {
-		return "…"
-	}
-	prefix := lipgloss.NewStyle().MaxWidth(maxW - 1).TabWidth(1).Render(s)
-	return prefix + "…"
+	return theme.UnicodeIcons().Truncate(s, maxW)
 }
 
 func padRight(s string, width int) string {
+	return padRightWithIcons(s, width, theme.UnicodeIcons())
+}
+
+func padLeft(s string, width int) string {
+	return padLeftWithIcons(s, width, theme.UnicodeIcons())
+}
+
+func padRightWithIcons(s string, width int, ic theme.Icons) string {
 	if width <= 0 {
 		return ""
 	}
-	trimmed := truncateWidth(s, width)
+	trimmed := ic.Truncate(s, width)
 	w := lipgloss.Width(trimmed)
 	if w >= width {
 		return trimmed
@@ -504,11 +513,11 @@ func padRight(s string, width int) string {
 	return trimmed + strings.Repeat(" ", width-w)
 }
 
-func padLeft(s string, width int) string {
+func padLeftWithIcons(s string, width int, ic theme.Icons) string {
 	if width <= 0 {
 		return ""
 	}
-	trimmed := truncateWidth(s, width)
+	trimmed := ic.Truncate(s, width)
 	w := lipgloss.Width(trimmed)
 	if w >= width {
 		return trimmed

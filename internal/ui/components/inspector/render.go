@@ -154,7 +154,7 @@ func (m Model) PlainText() string {
 			}
 			b.WriteString(line)
 		}
-		b.WriteString("\n\nr json • esc close")
+		b.WriteString("\n\nr json" + m.theme.Icons.Sep + "esc close")
 		return b.String()
 	}
 
@@ -190,7 +190,7 @@ func (m Model) PlainText() string {
 		b.WriteString(sanitizeMultiline(e.Stack))
 		b.WriteByte('\n')
 	}
-	b.WriteString("\nr raw • esc close")
+	b.WriteString("\nr raw" + m.theme.Icons.Sep + "esc close")
 	return b.String()
 }
 
@@ -336,9 +336,11 @@ func (m Model) buildFormattedLines(width int) ([]string, bool) {
 		{text: lvlLabel, style: &lvlStyle},
 	}
 	if e.Service != "" {
+		cleanSvc := sanitizeSingleLine(e.Service)
+		svcStyle := m.styles.ServiceStyle(cleanSvc)
 		metaTokens = append(metaTokens,
 			styledToken{kind: tokMetaLabel, text: "   Service: "},
-			styledToken{kind: tokMetaValue, text: sanitizeSingleLine(e.Service)},
+			styledToken{text: cleanSvc, style: &svcStyle},
 		)
 	}
 	if e.Truncated {
@@ -567,7 +569,11 @@ func (m Model) wrapTokenLine(tokens []styledToken, width, maxLines int, out *[]s
 					nextRem = rem[rSize:]
 				}
 				rem = nextRem
-				cur.WriteString(st.Render("…"))
+				ellip := m.theme.Icons.SingleEllip
+				if ellip == "" {
+					ellip = "."
+				}
+				cur.WriteString(st.Render(ellip))
 				col++
 				wroteAny = true
 				continue

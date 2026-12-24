@@ -4228,3 +4228,147 @@ func TestModelQIgnoredInEveryDialogAndCtrlCForceQuits(t *testing.T) {
 		}
 	})
 }
+
+func TestModelASCIIFallbackOrthogonalToNoColorAndPreservedAcrossThemeSwitches(t *testing.T) {
+	base := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	st := store.New(store.Config{MaxEntries: 100})
+	st.Append(parser.Entry{
+		Time: base, HasTime: true, Level: parser.LevelInfo, Service: "gateway",
+		TraceID: "a94f1234567890abcdef1234567890c2", SpanID: "sp-1", Duration: 100 * time.Millisecond, HasDuration: true,
+		Message: "incoming request from client with long payload for truncation check",
+		IsJSON:  true, Fields: map[string]any{"msg": "incoming", "service": "gateway"}, Raw: `{"msg":"incoming"}`,
+	})
+	st.Append(parser.Entry{
+		Time: base.Add(25 * time.Millisecond), HasTime: true, Level: parser.LevelError, Service: "payments",
+		TraceID: "a94f1234567890abcdef1234567890c2", SpanID: "sp-2", ParentSpanID: "sp-1", Duration: 60 * time.Millisecond, HasDuration: true,
+		Message: "charge failed",
+		IsJSON:  true, Fields: map[string]any{"msg": "charge failed", "service": "payments"}, Raw: `{"msg":"charge failed"}`,
+	})
+
+	assertPureASCIIView := func(t *testing.T, label, content string, noColor bool) {
+		t.Helper()
+		if noColor && strings.Contains(content, "\x1b") {
+			t.Fatalf("%s emitted ANSI under NO_COLOR: %q", label, content)
+		}
+		if !noColor && !strings.Contains(content, "\x1b") {
+			t.Fatalf("%s expected ANSI in colored mode", label)
+		}
+		plain := ingest.StripControl(content)
+		for i := 0; i < len(plain); i++ {
+			if plain[i] > 0x7e {
+				t.Fatalf("%s emitted non-ASCII byte 0x%02x in:\n%s", label, plain[i], plain)
+			}
+		}
+	}
+
+	noColorTheme := theme.NoColor()
+	for _, tc := range []struct {
+		name    string
+		cfg     Config
+		noColor bool
+	}{
+		{"color_ascii", Config{Store: st, Mode: ModeStdin, ASCII: true}, false},
+		{"nocolor_ascii", Config{Store: st, Mode: ModeStdin, Theme: &noColorTheme, ASCII: true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, sz := range [][2]int{{80, 24}, {180, 50}} {
+				m := NewModel(tc.cfg)
+				if !m.Theme().IsASCII() {
+					t.Fatal("expected model Theme().IsASCII() == true")
+				}
+				// Zero-size fallback is also pure ASCII.
+				zeroPlain := m.View().Content
+				for i := 0; i < len(zeroPlain); i++ {
+					if zeroPlain[i] > 0x7e {
+						t.Fatalf("%s zero-size view emitted non-ASCII byte 0x%02x:\n%s", tc.name, zeroPlain[i], zeroPlain)
+					}
+				}
+
+				n, _ := m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+				m = n.(Model)
+
+				// Main table view
+				mainOut := m.View().Content
+				assertPureASCIIView(t, fmt.Sprintf("main-%dx%d", sz[0], sz[1]), mainOut, tc.noColor)
+				if !strings.Contains(ingest.StripControl(mainOut), "///") || !strings.Contains(ingest.StripControl(mainOut), "---") {
+					t.Errorf("main view missing ASCII header rule/diags:\n%s", ingest.StripControl(mainOut))
+				}
+
+				// Help overlay
+				n, _ = m.Update(tea.KeyPressMsg{Code: '?', Text: "?"})
+				m = n.(Model)
+				assertPureASCIIView(t, fmt.Sprintf("help-%dx%d", sz[0], sz[1]), m.View().Content, tc.noColor)
+				n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+				m = n.(Model)
+
+				// Inspector overlay
+				n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+				m = n.(Model)
+				assertPureASCIIView(t, fmt.Sprintf("inspector-%dx%d", sz[0], sz[1]), m.View().Content, tc.noColor)
+				n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+				m = n.(Model)
+
+				// Service picker overlay
+				n, _ = m.Update(tea.KeyPressMsg{Code: 's', Text: "s"})
+				m = n.(Model)
+				assertPureASCIIView(t, fmt.Sprintf("service-picker-%dx%d", sz[0], sz[1]), m.View().Content, tc.noColor)
+				n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+				m = n.(Model)
+
+				// Context view (+/-5)
+				n, _ = m.Update(tea.KeyPressMsg{Code: 'c', Text: "c"})
+				m = n.(Model)
+				ctxOut := m.View().Content
+				assertPureASCIIView(t, fmt.Sprintf("context-%dx%d", sz[0], sz[1]), ctxOut, tc.noColor)
+				if !strings.Contains(ingest.StripControl(ctxOut), "+/-5") {
+					t.Errorf("context bar missing '+/-5':\n%s", ingest.StripControl(ctxOut))
+				}
+				n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+				m = n.(Model)
+
+				// Trace + Waterfall view
+				n, _ = m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+				m = n.(Model)
+				assertPureASCIIView(t, fmt.Sprintf("trace-%dx%d", sz[0], sz[1]), m.View().Content, tc.noColor)
+				n, _ = m.Update(tea.KeyPressMsg{Code: 'w', Text: "w"})
+				m = n.(Model)
+				assertPureASCIIView(t, fmt.Sprintf("waterfall-%dx%d", sz[0], sz[1]), m.View().Content, tc.noColor)
+				n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+				m = n.(Model)
+				n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+				m = n.(Model)
+
+				// Quit dialog
+				n, _ = m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+				m = n.(Model)
+				assertPureASCIIView(t, fmt.Sprintf("quit-%dx%d", sz[0], sz[1]), m.View().Content, tc.noColor)
+				n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+				m = n.(Model)
+			}
+
+			// ASCII mode survives BackgroundColorMsg light/dark switches and ThemePicker confirm/cancel.
+			if !tc.noColor {
+				m := NewModel(tc.cfg)
+				n, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+				m = n.(Model)
+				n, _ = m.Update(tea.BackgroundColorMsg{Color: lipgloss.Color("#FFFFFF")})
+				m = n.(Model)
+				if !m.Theme().IsASCII() || m.Theme().Name() != "rose-pine-dawn" {
+					t.Fatalf("after light BackgroundColorMsg: name=%q ascii=%v", m.Theme().Name(), m.Theme().IsASCII())
+				}
+				m.OpenThemePicker()
+				assertPureASCIIView(t, "theme-picker-80x24", m.View().Content, false)
+				n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+				m = n.(Model)
+				if !m.Theme().IsASCII() {
+					t.Fatal("theme picker preview dropped ASCII mode")
+				}
+				n, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+				m = n.(Model)
+				if !m.Theme().IsASCII() {
+					t.Fatal("theme picker confirm dropped ASCII mode")
+				}
+			}
+		})
+	}
+}
