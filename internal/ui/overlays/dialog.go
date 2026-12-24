@@ -96,12 +96,37 @@ type DialogLayout struct {
 
 // ComputeDialogLayout calculates responsive modal dimensions and padding
 // shedding for a dialog with naturalBodyH body rows inside a termW x termH
-// terminal.
+// terminal. The dialog shrinks vertically when naturalBodyH is smaller than
+// maxH.
 func ComputeDialogLayout(
 	termW, termH int,
 	maxW, maxH int,
 	naturalBodyH int,
 	hasInput, hasHints bool,
+) DialogLayout {
+	return computeDialogLayout(termW, termH, maxW, maxH, naturalBodyH, hasInput, hasHints, false)
+}
+
+// ComputeFixedDialogLayout calculates responsive modal dimensions with a fixed
+// outer height up to maxH (clamped to the terminal), independent of totalBodyH.
+// Filterable pickers use this so typing into the filter box never shrinks or
+// jumps the modal vertically while still showing the scrollbar only when
+// totalBodyH exceeds BodyH.
+func ComputeFixedDialogLayout(
+	termW, termH int,
+	maxW, maxH int,
+	totalBodyH int,
+	hasInput, hasHints bool,
+) DialogLayout {
+	return computeDialogLayout(termW, termH, maxW, maxH, totalBodyH, hasInput, hasHints, true)
+}
+
+func computeDialogLayout(
+	termW, termH int,
+	maxW, maxH int,
+	naturalBodyH int,
+	hasInput, hasHints bool,
+	fixedHeight bool,
 ) DialogLayout {
 	if termW <= 0 || termH <= 0 {
 		return DialogLayout{}
@@ -200,6 +225,9 @@ func ComputeDialogLayout(
 	}
 
 	minBody := min(naturalBodyH, 3)
+	if fixedHeight {
+		minBody = 3
+	}
 	if minBody < 1 {
 		minBody = 1
 	}
@@ -228,17 +256,19 @@ func ComputeDialogLayout(
 		fixed++
 	}
 
-	desiredBody := naturalBodyH
-	if desiredBody < 1 {
-		desiredBody = 1
-	}
 	maxBodyH := availInner - fixed
 	if maxBodyH < 1 {
 		maxBodyH = 1
 	}
-	bodyH := desiredBody
-	if bodyH > maxBodyH {
-		bodyH = maxBodyH
+	bodyH := maxBodyH
+	if !fixedHeight {
+		desiredBody := naturalBodyH
+		if desiredBody < 1 {
+			desiredBody = 1
+		}
+		if desiredBody < bodyH {
+			bodyH = desiredBody
+		}
 	}
 
 	boxH := 2 + fixed + bodyH

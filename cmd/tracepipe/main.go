@@ -17,6 +17,7 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
+	"github.com/aminshahid573/tracepipe/internal/theme"
 	"github.com/aminshahid573/tracepipe/internal/ui"
 )
 
@@ -27,6 +28,7 @@ type cliConfig struct {
 	Files       []string
 	Buffer      int
 	MaxBytes    int64
+	Theme       *theme.Theme
 	ShowHelp    bool
 	ShowVersion bool
 }
@@ -50,11 +52,33 @@ func defaultDeps() runtimeDeps {
 		stderr:  os.Stderr,
 		openTTY: tea.OpenTTY,
 		runProgram: func(model tea.Model, in io.Reader, out io.Writer) error {
-			p := tea.NewProgram(model, tea.WithInput(in), tea.WithOutput(out))
+			p := tea.NewProgram(model, programOptions(model, in, out, os.Environ())...)
 			_, err := p.Run()
 			return err
 		},
 	}
+}
+
+func programOptions(model tea.Model, in io.Reader, out io.Writer, env []string) []tea.ProgramOption {
+	opts := []tea.ProgramOption{tea.WithInput(in), tea.WithOutput(out)}
+	// When an explicit color theme is active (for example via --theme), strip
+	// NO_COLOR from Bubble Tea's environment so colorprofile.Detect uses the
+	// terminal's real color capability instead of downsampling output to ASCII.
+	if m, ok := model.(ui.Model); ok && !m.Theme().IsNoColor() {
+		opts = append(opts, tea.WithEnvironment(envWithoutNoColor(env)))
+	}
+	return opts
+}
+
+func envWithoutNoColor(env []string) []string {
+	out := make([]string, 0, len(env))
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "NO_COLOR=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
 }
 
 func main() {
@@ -173,6 +197,7 @@ func run(args []string, deps runtimeDeps) int {
 		Mode:       mode,
 		Sources:    cfg.Files,
 		IngestDone: doneCh,
+		Theme:      cfg.Theme,
 	})
 
 	if err := deps.runProgram(model, ttyIn, ttyOut); err != nil {
@@ -389,10 +414,12 @@ func parseFlags(args []string) (cliConfig, error) {
 
 	var flagFiles stringSliceFlag
 	maxBytes := byteSizeFlag(store.DefaultMaxBytes)
+	var tf themeFlag
 
 	fs.Var(&flagFiles, "file", "input log file (repeatable)")
 	fs.IntVar(&cfg.Buffer, "buffer", store.DefaultMaxEntries, "maximum buffered log entries")
 	fs.Var(&maxBytes, "max-bytes", "maximum ring buffer memory (e.g. 128MiB, 67108864)")
+	fs.Var(&tf, "theme", "color theme name")
 	fs.BoolVar(&cfg.ShowHelp, "help", false, "show usage and exit")
 	fs.BoolVar(&cfg.ShowVersion, "version", false, "print version and exit")
 
@@ -411,6 +438,10 @@ func parseFlags(args []string) (cliConfig, error) {
 	if cfg.MaxBytes <= 0 {
 		return cliConfig{}, fmt.Errorf("invalid value %d for --max-bytes: must be > 0", cfg.MaxBytes)
 	}
+	if tf.set {
+		th := tf.theme
+		cfg.Theme = &th
+	}
 
 	posFiles := fs.Args()
 	if len(flagFiles) > 0 || len(posFiles) > 0 {
@@ -423,6 +454,7 @@ func parseFlags(args []string) (cliConfig, error) {
 }
 
 func writeUsage(w io.Writer) {
+	themes := strings.Join(theme.BuiltinNames(), ", ")
 	fmt.Fprintf(w, `Usage:
   <command> | tracepipe [flags]
   tracepipe [flags] <file> [file...]
@@ -435,9 +467,37 @@ Flags:
   --buffer <N>        Maximum log entries kept in memory (default %d).
   --max-bytes <size>  Maximum estimated ring buffer bytes, e.g. 128MiB or
                       134217728 (default 128MiB).
+  --theme <name>      Color theme (%s, no-color).
+                      Overrides NO_COLOR when set; defaults to auto dark/light
+                      detection (or NO_COLOR when set).
   --help, -h          Show this help message and exit.
   --version           Print "tracepipe <version>" and exit.
-`, store.DefaultMaxEntries)
+`, store.DefaultMaxEntries, themes)
+}
+
+type themeFlag struct {
+	set   bool
+	raw   string
+	theme theme.Theme
+}
+
+func (f *themeFlag) String() string {
+	return f.raw
+}
+
+func (f *themeFlag) Set(val string) error {
+	if strings.TrimSpace(val) == "" {
+		return fmt.Errorf("theme name cannot be empty; available themes: %s, no-color",
+			strings.Join(theme.BuiltinNames(), ", "))
+	}
+	th, err := theme.ByName(val)
+	if err != nil {
+		return fmt.Errorf("%w, no-color", err)
+	}
+	f.set = true
+	f.raw = val
+	f.theme = th
+	return nil
 }
 
 type stringSliceFlag []string

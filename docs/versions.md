@@ -20,3 +20,7 @@ These two versions were confirmed via `go list -m -versions` only and are intent
 - Use v2 APIs: tea.KeyPressMsg, tea.WindowSizeMsg, tea.View, tea.NewView, tea.OpenTTY, tea.RequestBackgroundColor.
 - Check current docs when unsure. Never copy v1 examples.
 - Use a Bubbles widget only when it fits.
+
+## Theme provenance
+- TracePipe's role-based palettes in `internal/theme/palettes.go` are adapted from Crush (`github.com/charmbracelet/crush`) as a design reference only (no Crush module dependency).
+- Three themes use TracePipe-specific names and IDs (`tracepipe-conduit`, `deckard`, `nostromo`); see the Crush-to-TracePipe mapping table under Visual design in `docs/spec.md`.

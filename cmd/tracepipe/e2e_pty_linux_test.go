@@ -362,3 +362,60 @@ func TestE2EPTYSIGTERMRestoresTerminal(t *testing.T) {
 
 	assertTerminalRestored(t, slave, orig)
 }
+
+func TestE2EPTYExplicitThemeOverridesNoColorEnv(t *testing.T) {
+	master, slave := openPTY(t)
+	orig := getTermios(t, slave)
+	ptyOut := drainPTYMaster(master)
+	bin := buildTestBinary(t)
+
+	slogFixture := filepath.Join("..", "..", "testdata", "slog.jsonl")
+	cmd := exec.Command(bin, "--theme", "nostromo", slogFixture)
+	cmd.Env = append(envWithoutNoColor(os.Environ()), "NO_COLOR=1", "TERM=xterm-256color", "COLORTERM=truecolor")
+	cmd.Stdin = slave
+	cmd.Stdout = slave
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Setsid:  true,
+		Setctty: true,
+		Ctty:    1,
+	}
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+
+	waitForRawMode(t, slave, 5*time.Second)
+
+	// Wait for nostromo's TrueColor BgBase (#080609 -> 48;2;8;6;9) to be rendered on the PTY.
+	deadline := time.Now().Add(5 * time.Second)
+	sawColor := false
+	for time.Now().Before(deadline) {
+		if strings.Contains(ptyOut.String(), "48;2;8;6;9") {
+			sawColor = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	if _, err := master.Write([]byte{0x03, 0x03}); err != nil {
+		t.Fatalf("write ctrl+c ctrl+c: %v", err)
+	}
+	select {
+	case err := <-waitCh:
+		if err != nil {
+			t.Fatalf("process exited with error: %v (stderr=%q)", err, stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("timed out waiting for exit")
+	}
+
+	assertTerminalRestored(t, slave, orig)
+	if !sawColor {
+		t.Fatalf("NO_COLOR=1 --theme nostromo did not emit nostromo TrueColor BgBase (48;2;8;6;9) on PTY; output len=%d", len(ptyOut.String()))
+	}
+}

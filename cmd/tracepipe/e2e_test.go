@@ -45,7 +45,7 @@ func TestE2EHelpVersionAndUnknownFlagsNoTTY(t *testing.T) {
 		if stderr.Len() != 0 {
 			t.Errorf("unexpected stderr: %q", stderr.String())
 		}
-		for _, flagName := range []string{"--file", "--buffer", "--max-bytes", "--help", "--version"} {
+		for _, flagName := range []string{"--file", "--buffer", "--max-bytes", "--theme", "--help", "--version"} {
 			if !strings.Contains(stdout.String(), flagName) {
 				t.Errorf("--help output missing %s:\n%s", flagName, stdout.String())
 			}
@@ -99,6 +99,25 @@ func TestE2EHelpVersionAndUnknownFlagsNoTTY(t *testing.T) {
 		}
 		if !strings.Contains(stderr.String(), "Usage:") {
 			t.Errorf("stderr missing Usage:\n%s", stderr.String())
+		}
+	})
+
+	t.Run("unknown --theme exits 2 with usage", func(t *testing.T) {
+		cmd := exec.Command(bin, "--theme", "does-not-exist")
+		detachTTY(cmd)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {
+			t.Fatalf("err = %v, want exit code 2", err)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("unexpected stdout: %q", stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "unknown theme") || !strings.Contains(stderr.String(), "Usage:") {
+			t.Errorf("stderr missing theme error or Usage:\n%s", stderr.String())
 		}
 	})
 }

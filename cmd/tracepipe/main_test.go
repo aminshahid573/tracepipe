@@ -15,6 +15,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/aminshahid573/tracepipe/internal/store"
+	"github.com/aminshahid573/tracepipe/internal/theme"
 	"github.com/aminshahid573/tracepipe/internal/ui"
 )
 
@@ -32,10 +33,14 @@ func TestParseFlagsDefaultsAndValid(t *testing.T) {
 	if len(cfg.Files) != 0 {
 		t.Errorf("Files = %v, want empty", cfg.Files)
 	}
+	if cfg.Theme != nil {
+		t.Errorf("Theme = %v, want nil (auto) when --theme is omitted", cfg.Theme.Name())
+	}
 
 	cfg, err = parseFlags([]string{
 		"--buffer", "500",
 		"--max-bytes", "64MiB",
+		"--theme", "GRUVBOX-DARK",
 		"--file", "first.log",
 		"--file=second.log",
 		"third.log",
@@ -49,6 +54,9 @@ func TestParseFlagsDefaultsAndValid(t *testing.T) {
 	}
 	if cfg.MaxBytes != 64<<20 {
 		t.Errorf("MaxBytes = %d, want %d", cfg.MaxBytes, int64(64<<20))
+	}
+	if cfg.Theme == nil || cfg.Theme.Name() != "gruvbox-dark" {
+		t.Errorf("Theme = %v, want gruvbox-dark", cfg.Theme)
 	}
 	wantFiles := []string{"first.log", "second.log", "third.log", "fourth.log"}
 	if len(cfg.Files) != len(wantFiles) {
@@ -94,6 +102,12 @@ func TestParseFlagsErrors(t *testing.T) {
 		{"max-bytes overflow", []string{"--max-bytes", "999999999999999TiB"}},
 		{"empty file flag", []string{"--file", ""}},
 		{"whitespace file flag", []string{"--file", "   "}},
+		{"unknown theme", []string{"--theme", "solarized"}},
+		{"removed crush id charmtone-panther", []string{"--theme", "charmtone-panther"}},
+		{"removed crush id keanu", []string{"--theme", "keanu"}},
+		{"removed crush id kitt", []string{"--theme", "kitt"}},
+		{"empty theme", []string{"--theme", ""}},
+		{"whitespace theme", []string{"--theme", "   "}},
 	}
 
 	for _, tc := range cases {
@@ -156,12 +170,12 @@ func TestRunHelpAndVersionWithoutTTY(t *testing.T) {
 		{
 			name:         "--help",
 			args:         []string{"--help"},
-			wantContains: []string{"Usage:", "--file", "--buffer", "--max-bytes", "--help", "--version"},
+			wantContains: []string{"Usage:", "--file", "--buffer", "--max-bytes", "--theme", "tracepipe-conduit", "deckard", "nostromo", "gruvbox-dark", "no-color", "--help", "--version"},
 		},
 		{
 			name:         "-h",
 			args:         []string{"-h"},
-			wantContains: []string{"Usage:", "--file", "--buffer", "--max-bytes", "--help", "--version"},
+			wantContains: []string{"Usage:", "--file", "--buffer", "--max-bytes", "--theme", "--help", "--version"},
 		},
 		{
 			name:         "--version",
@@ -641,6 +655,84 @@ func TestRunBufferAndMaxBytesFlagsWiredIntoStore(t *testing.T) {
 		}
 		if stats.LiveBytes > 4<<10 {
 			t.Errorf("LiveBytes = %d, want <= %d", stats.LiveBytes, 4<<10)
+		}
+	})
+}
+
+func TestRunThemeFlagPrecedenceAndAllBuiltins(t *testing.T) {
+	allNames := append(append([]string(nil), theme.BuiltinNames()...), "no-color")
+	for _, name := range allNames {
+		t.Run("flag_"+name, func(t *testing.T) {
+			t.Setenv("NO_COLOR", "")
+			var gotTheme theme.Theme
+			deps := newTestDeps(t, strings.NewReader(`{"msg":"hi"}`+"\n"), false, func(m tea.Model, _, _ io.Writer) error {
+				gotTheme = m.(ui.Model).Theme()
+				return nil
+			})
+			if code := run([]string{"--theme", name}, deps); code != 0 {
+				t.Fatalf("run(--theme %s) exit code = %d, want 0", name, code)
+			}
+			if gotTheme.Name() != name {
+				t.Errorf("model theme = %q, want %q", gotTheme.Name(), name)
+			}
+		})
+	}
+
+	t.Run("explicit --theme overrides NO_COLOR env", func(t *testing.T) {
+		t.Setenv("NO_COLOR", "1")
+		var gotTheme theme.Theme
+		deps := newTestDeps(t, strings.NewReader(`{"msg":"hi"}`+"\n"), false, func(m tea.Model, _, _ io.Writer) error {
+			gotTheme = m.(ui.Model).Theme()
+			return nil
+		})
+		if code := run([]string{"--theme", "nostromo"}, deps); code != 0 {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+		if gotTheme.Name() != "nostromo" || gotTheme.IsNoColor() {
+			t.Fatalf("expected --theme nostromo to win over NO_COLOR=1, got %q (noColor=%v)", gotTheme.Name(), gotTheme.IsNoColor())
+		}
+	})
+
+	t.Run("envWithoutNoColor strips NO_COLOR for explicit color themes", func(t *testing.T) {
+		in := []string{"TERM=xterm-256color", "NO_COLOR=1", "COLORTERM=truecolor", "NO_COLOR="}
+		got := envWithoutNoColor(in)
+		if len(got) != 2 || got[0] != "TERM=xterm-256color" || got[1] != "COLORTERM=truecolor" {
+			t.Fatalf("envWithoutNoColor = %v, want [TERM=xterm-256color COLORTERM=truecolor]", got)
+		}
+	})
+
+	t.Run("omitted --theme respects NO_COLOR env", func(t *testing.T) {
+		t.Setenv("NO_COLOR", "1")
+		var gotTheme theme.Theme
+		deps := newTestDeps(t, strings.NewReader(`{"msg":"hi"}`+"\n"), false, func(m tea.Model, _, _ io.Writer) error {
+			gotTheme = m.(ui.Model).Theme()
+			return nil
+		})
+		if code := run(nil, deps); code != 0 {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+		if !gotTheme.IsNoColor() {
+			t.Fatalf("expected NO_COLOR=1 to select no-color when --theme omitted, got %q", gotTheme.Name())
+		}
+	})
+
+	t.Run("unknown --theme exits 2 with usage", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		deps := runtimeDeps{
+			stdin:           strings.NewReader(`{"msg":"hi"}` + "\n"),
+			stdinIsTerminal: func() bool { return false },
+			stdout:          &out,
+			stderr:          &errOut,
+			openTTY: func() (*os.File, *os.File, error) {
+				t.Fatal("openTTY must not be called on invalid --theme")
+				return nil, nil, nil
+			},
+		}
+		if code := run([]string{"--theme", "nope"}, deps); code != 2 {
+			t.Fatalf("exit code = %d, want 2", code)
+		}
+		if !strings.Contains(errOut.String(), "unknown theme") || !strings.Contains(errOut.String(), "Usage:") {
+			t.Errorf("stderr missing error/usage:\n%s", errOut.String())
 		}
 	})
 }

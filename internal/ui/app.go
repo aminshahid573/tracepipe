@@ -189,6 +189,10 @@ type Model struct {
 	inspector          inspector.Model
 	servicePickerOpen  bool
 	servicePicker      overlays.ServicePicker
+	themePickerOpen    bool
+	themePicker        overlays.ThemePicker
+	themePrev          theme.Theme
+	themePrevExplicit  bool
 	helpOpen           bool
 	help               overlays.Help
 	quitOpen           bool
@@ -255,6 +259,7 @@ func NewModel(cfg Config) Model {
 		searchInput:   ti,
 		inspector:     inspector.NewWithTheme(th),
 		servicePicker: overlays.NewServicePickerWithTheme(th),
+		themePicker:   overlays.NewThemePickerWithTheme(th),
 		help:          overlays.NewHelpWithTheme(th, keys.HelpSections()),
 		quit:          overlays.NewQuitWithTheme(th),
 	}
@@ -292,6 +297,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.helpOpen {
 			return m.updateHelpKey(msg)
+		}
+		if m.themePickerOpen {
+			return m.updateThemePickerKey(msg)
 		}
 		if m.inspectorOpen {
 			return m.updateInspectorKey(msg)
@@ -376,7 +384,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.PasteMsg:
-		if m.quitting || m.quitOpen || m.helpOpen || m.inspectorOpen {
+		if m.quitting || m.quitOpen || m.helpOpen {
+			return m, nil
+		}
+		if m.themePickerOpen {
+			cmd := m.themePicker.UpdateInput(msg)
+			m.previewSelectedTheme()
+			return m, cmd
+		}
+		if m.inspectorOpen {
 			return m, nil
 		}
 		if m.servicePickerOpen {
@@ -398,6 +414,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.help.ScrollUp(overlays.DefaultWheelLines)
 			case tea.MouseWheelDown:
 				m.help.ScrollDown(overlays.DefaultWheelLines)
+			}
+			return m, nil
+		}
+		if m.themePickerOpen {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				if m.themePicker.MoveUp(1) {
+					m.previewSelectedTheme()
+				}
+			case tea.MouseWheelDown:
+				if m.themePicker.MoveDown(1) {
+					m.previewSelectedTheme()
+				}
 			}
 			return m, nil
 		}
@@ -444,7 +473,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseClickMsg:
-		if m.quitting || m.quitOpen || m.helpOpen || m.inspectorOpen || m.servicePickerOpen || msg.Button != tea.MouseLeft {
+		if m.quitting || m.quitOpen || m.helpOpen || m.inspectorOpen || m.servicePickerOpen || m.themePickerOpen || msg.Button != tea.MouseLeft {
 			return m, nil
 		}
 		lay := m.currentLayout()
@@ -469,12 +498,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.quit.SetSize(m.width, m.height)
 		m.inspector.SetSize(m.width, m.height)
 		m.servicePicker.SetSize(m.width, m.height)
+		m.themePicker.SetSize(m.width, m.height)
 		m.help.SetSize(m.width, m.height)
 		m.resizeTable()
 		m.syncFromStore()
 
 	case tea.BackgroundColorMsg:
 		m.isDark = msg.IsDark()
+		if m.themePickerOpen {
+			if !m.themePrevExplicit {
+				m.themePrev = theme.Default(m.isDark)
+			}
+			return m, nil
+		}
 		if !m.explicitTheme {
 			m.setTheme(theme.Default(m.isDark))
 		}
@@ -567,6 +603,10 @@ func (m Model) View() tea.View {
 		}
 		if m.helpOpen {
 			v.SetContent(m.help.PlainText())
+			return v
+		}
+		if m.themePickerOpen {
+			v.SetContent(m.themePicker.PlainText())
 			return v
 		}
 		if m.inspectorOpen {
@@ -705,7 +745,7 @@ func (m Model) View() tea.View {
 		bar, cursor := m.renderSearchBar(lay.contentW, lay.marginX, lay.searchY)
 		sections = append(sections, frameRow(bar))
 		lineCount++
-		if m.searchOpen && cursor != nil && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.quitOpen {
+		if m.searchOpen && cursor != nil && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.themePickerOpen && !m.quitOpen {
 			v.Cursor = cursor
 		}
 	}
@@ -735,7 +775,7 @@ func (m Model) View() tea.View {
 	}
 
 	baseContent := strings.Join(sections, "\n")
-	if m.inspectorOpen || m.servicePickerOpen || m.helpOpen || m.quitOpen {
+	if m.inspectorOpen || m.servicePickerOpen || m.themePickerOpen || m.helpOpen || m.quitOpen {
 		v.Cursor = nil
 		layers := []*lipgloss.Layer{
 			lipgloss.NewLayer(baseContent).X(0).Y(0).Z(0),
@@ -748,6 +788,14 @@ func (m Model) View() tea.View {
 		if m.servicePickerOpen {
 			if pickerBox, px, py, pCur := m.servicePicker.Render(); pickerBox != "" {
 				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(1))
+				if !m.themePickerOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
+					v.Cursor = pCur
+				}
+			}
+		}
+		if m.themePickerOpen {
+			if pickerBox, px, py, pCur := m.themePicker.Render(); pickerBox != "" {
+				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(2))
 				if !m.helpOpen && !m.quitOpen && pCur != nil {
 					v.Cursor = pCur
 				}
@@ -755,12 +803,12 @@ func (m Model) View() tea.View {
 		}
 		if m.helpOpen {
 			if helpBox, hx, hy := m.help.Render(); helpBox != "" {
-				layers = append(layers, lipgloss.NewLayer(helpBox).X(hx).Y(hy).Z(2))
+				layers = append(layers, lipgloss.NewLayer(helpBox).X(hx).Y(hy).Z(3))
 			}
 		}
 		if m.quitOpen {
 			if quitBox, qx, qy := m.quit.Render(); quitBox != "" {
-				layers = append(layers, lipgloss.NewLayer(quitBox).X(qx).Y(qy).Z(3))
+				layers = append(layers, lipgloss.NewLayer(quitBox).X(qx).Y(qy).Z(4))
 			}
 		}
 		if len(layers) > 1 {
@@ -828,6 +876,15 @@ func (m Model) footerHints() []footerHint {
 			{key: "j/k", desc: "scroll"},
 			{key: "g/G", desc: "top/bottom"},
 			{key: "?/esc", desc: "close"},
+			{key: "ctrl+c", desc: "quit"},
+		}
+	}
+	if m.themePickerOpen {
+		return []footerHint{
+			{key: "enter", desc: "confirm"},
+			{key: "esc", desc: "exit"},
+			{key: "↑/↓", desc: "choose"},
+			{key: "?", desc: "help"},
 			{key: "ctrl+c", desc: "quit"},
 		}
 	}
@@ -1030,7 +1087,7 @@ func (m Model) renderFooter(width int) string {
 	const sepW = 3
 	space := baseStyle.Render(" ")
 
-	if !m.quitOpen && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.searchOpen && m.notice != "" {
+	if !m.quitOpen && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.themePickerOpen && !m.searchOpen && m.notice != "" {
 		pad := ""
 		avail := width
 		if width >= 24 {
@@ -1513,6 +1570,7 @@ func (m *Model) setTheme(t theme.Theme) {
 	m.waterfall.SetTheme(t)
 	m.inspector.SetTheme(t)
 	m.servicePicker.SetTheme(t)
+	m.themePicker.SetTheme(t)
 	m.help.SetTheme(t)
 	m.quit.SetTheme(t)
 	m.applySearchInputStyles()
@@ -2047,6 +2105,99 @@ func (m Model) updateServicePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) 
 	}
 
 	cmd := m.servicePicker.UpdateInput(msg)
+	return m, cmd
+}
+
+// OpenThemePicker opens the interactive theme picker modal and snapshots the
+// active theme so pressing esc rolls back any live preview changes. Intended
+// to be invoked from the command palette (M5.6) or directly in tests.
+func (m *Model) OpenThemePicker() tea.Cmd {
+	if m.themePickerOpen {
+		return m.themePicker.Focus()
+	}
+	m.themePrev = m.theme
+	m.themePrevExplicit = m.explicitTheme
+	m.themePickerOpen = true
+	m.themePicker.SetSize(m.width, m.height)
+	return m.themePicker.Open(m.theme)
+}
+
+func (m *Model) previewSelectedTheme() {
+	if th, ok := m.themePicker.SelectedTheme(); ok && th.Name() != m.theme.Name() {
+		m.setTheme(th)
+	}
+}
+
+func (m *Model) cancelThemePicker() {
+	m.themePickerOpen = false
+	m.themePicker.Close()
+	m.explicitTheme = m.themePrevExplicit
+	m.setTheme(m.themePrev)
+}
+
+func (m Model) updateThemePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case key.Matches(msg, m.keys.Back):
+		m.cancelThemePicker()
+		return m, nil
+
+	case key.Matches(msg, m.keys.Help):
+		m.helpOpen = true
+		m.help.SetSize(m.width, m.height)
+		m.help.ResetScroll()
+		return m, nil
+
+	case key.Matches(msg, m.keys.Confirm):
+		selected, ok := m.themePicker.Confirm()
+		if !ok {
+			return m, nil
+		}
+		m.themePickerOpen = false
+		m.themePicker.Close()
+		m.explicitTheme = true
+		m.setTheme(selected)
+		return m, nil
+	}
+
+	// Note: ctrl+p is intentionally NOT bound here; it is reserved for the
+	// command palette (M5.6).
+	switch msg.String() {
+	case "up", "ctrl+k":
+		if m.themePicker.MoveUp(1) {
+			m.previewSelectedTheme()
+		}
+		return m, nil
+	case "down", "ctrl+j", "ctrl+n":
+		if m.themePicker.MoveDown(1) {
+			m.previewSelectedTheme()
+		}
+		return m, nil
+	case "pgup":
+		if m.themePicker.PageUp() {
+			m.previewSelectedTheme()
+		}
+		return m, nil
+	case "pgdown":
+		if m.themePicker.PageDown() {
+			m.previewSelectedTheme()
+		}
+		return m, nil
+	case "home":
+		if m.themePicker.GotoTop() {
+			m.previewSelectedTheme()
+		}
+		return m, nil
+	case "end":
+		if m.themePicker.GotoBottom() {
+			m.previewSelectedTheme()
+		}
+		return m, nil
+	case "ctrl+p":
+		return m, nil
+	}
+
+	cmd := m.themePicker.UpdateInput(msg)
+	m.previewSelectedTheme()
 	return m, cmd
 }
 
@@ -2634,6 +2785,12 @@ func (m Model) ServicePickerOpen() bool { return m.servicePickerOpen }
 
 // ServicePicker returns a value copy of the service picker overlay model.
 func (m Model) ServicePicker() overlays.ServicePicker { return m.servicePicker }
+
+// ThemePickerOpen reports whether the floating theme picker modal is open.
+func (m Model) ThemePickerOpen() bool { return m.themePickerOpen }
+
+// ThemePicker returns a value copy of the theme picker overlay model.
+func (m Model) ThemePicker() overlays.ThemePicker { return m.themePicker }
 
 // ErrorsOnly reports whether ERROR is currently the sole enabled level.
 func (m Model) ErrorsOnly() bool { return m.filter.levels.IsErrorsOnly() }

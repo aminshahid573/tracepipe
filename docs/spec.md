@@ -91,7 +91,7 @@ Search: plain search is case-insensitive and matches anywhere in the line. Regex
 
 ## Visual design
 - Restraint: rounded borders, subtle selection and zebra rows.
-- Themes: charmtone-panther (default dark), rose-pine-dawn (light), gruvbox-dark, keanu, rose-pine, rose-pine-moon, kitt, NO_COLOR.
+- Themes: tracepipe-conduit (default dark), rose-pine-dawn (light), gruvbox-dark, deckard, nostromo, rose-pine, rose-pine-moon, no-color (`NO_COLOR`).
 - Fill the screen with the theme's bgBase background; every foreground and background color comes from a theme role.
 - Query terminal background once; pass an explicit theme struct.
 - Levels: DEBUG slate, INFO sky, WARN amber, ERROR rose.
@@ -99,6 +99,17 @@ Search: plain search is case-insensitive and matches anywhere in the line. Regex
 - Stable per-service colors. Short trace IDs like #a94f…c2.
 - Work at 80x24 and 180x50. Safe wide-character truncation. ASCII icon fallback.
 - Never rely on color alone.
+
+| Crush display | Crush ID | TracePipe display | TracePipe ID | Action |
+|---|---|---|---|---|
+| Charmtone Pantera | charmtone-panther | Tracepipe Conduit | tracepipe-conduit | Rename (default dark) |
+| Keanu | keanu | Deckard | deckard | Rename |
+| KITT | kitt | Nostromo | nostromo | Rename |
+| Gruvbox Dark | gruvbox-dark | Gruvbox Dark | gruvbox-dark | Keep |
+| Rosé Pine | rose-pine | Rosé Pine | rose-pine | Keep |
+| Rosé Pine Moon | rose-pine-moon | Rosé Pine Moon | rose-pine-moon | Keep |
+| Rosé Pine Dawn | rose-pine-dawn | Rosé Pine Dawn | rose-pine-dawn | Keep |
+| — | — | No Color | no-color | Keep |
 
 ## Performance targets
 - Ingest at least 10k lines/s while the UI stays responsive.

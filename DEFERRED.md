@@ -29,6 +29,20 @@
 - Solve in: M5 (alongside M5.6 command palette) or post-M5
 - Risk if ignored: Low, ±5 works out of the box and matches the v1 spec.
 
+## [DEF-007] User-editable custom theme files and in-TUI theme editor
+- Found during: M4.2
+- Area: internal/theme/, internal/ui/overlays/theme_picker.go
+- What and why: TracePipe is zero-config by spec and ships 8 built-in palettes (tracepipe-conduit, rose-pine-dawn, gruvbox-dark, deckard, nostromo, rose-pine, rose-pine-moon, no-color). Crush's custom user theme files (creating, editing, renaming, overriding, or deleting themes on disk) are intentionally out of scope for v1.
+- Solve in: post-v1 (if user-defined palettes are requested)
+- Risk if ignored: Low, built-in themes cover dark, light, high-contrast, and NO_COLOR terminals without config files.
+
+## [DEF-008] Persist selected theme across restarts
+- Found during: M4.2
+- Area: cmd/tracepipe/main.go, internal/ui/app.go
+- What and why: Theme changes made in the interactive theme picker apply only to the current session because TracePipe's v1 spec is strictly zero-config with no config files on disk.
+- Solve in: post-v1 (if persistent user preferences are added)
+- Risk if ignored: Low, users can pass `--theme <name>` on the CLI for repeatable runs.
+
 ## Resolved
 
 ## [DEF-004] Zebra striping strobes on fast-scrolling transparent terminals

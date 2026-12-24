@@ -26,11 +26,11 @@ type Theme struct {
 	Dialog DialogStyles
 }
 
-// Default returns TracePipe's default theme for dark (charmtone-panther) or
+// Default returns TracePipe's default theme for dark (tracepipe-conduit) or
 // light (rose-pine-dawn) terminal backgrounds.
 func Default(isDark bool) Theme {
 	if isDark {
-		return Build(charmtonePantherPalette())
+		return Build(tracepipeConduitPalette())
 	}
 	return Build(rosePineDawnPalette())
 }
@@ -47,11 +47,11 @@ func EnvNoColor() bool {
 }
 
 // ByName resolves a built-in theme by name (case-insensitive). It also accepts
-// "no-color" / "nocolor". An empty name returns charmtone-panther.
+// "no-color" / "nocolor". An empty name returns tracepipe-conduit.
 func ByName(name string) (Theme, error) {
 	key := normalizeName(name)
 	if key == "" {
-		return Build(charmtonePantherPalette()), nil
+		return Build(tracepipeConduitPalette()), nil
 	}
 	if key == "no-color" || key == "nocolor" {
 		return NoColor(), nil
@@ -65,6 +65,14 @@ func ByName(name string) (Theme, error) {
 
 // Name returns the theme's canonical identifier.
 func (t Theme) Name() string {
+	return t.Palette.Name
+}
+
+// DisplayName returns the theme's human-readable label.
+func (t Theme) DisplayName() string {
+	if t.Palette.DisplayName != "" {
+		return t.Palette.DisplayName
+	}
 	return t.Palette.Name
 }
 
