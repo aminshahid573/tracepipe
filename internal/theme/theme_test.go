@@ -333,11 +333,27 @@ func TestASCIIIconsBordersDisplayNameAndOrthogonalToNoColor(t *testing.T) {
 		{"ArrowLeft", ic.ArrowLeft},
 		{"ArrowRight", ic.ArrowRight},
 		{"Arrow", ic.Arrow},
+		{"SparkEmpty", ic.SparkEmpty},
 	} {
 		if field.val == "" {
 			t.Errorf("ASCIIIcons().%s is empty", field.name)
 		}
 		assertPureASCII("ASCIIIcons()."+field.name, field.val)
+	}
+	for i, lvl := range ic.SparkLevels {
+		if lvl == "" || lipgloss.Width(lvl) != 1 {
+			t.Errorf("ASCIIIcons().SparkLevels[%d] = %q, want 1-cell ASCII glyph", i, lvl)
+		}
+		assertPureASCII("ASCIIIcons().SparkLevels", lvl)
+	}
+	uni := UnicodeIcons()
+	if uni.SparkEmpty == "" || lipgloss.Width(uni.SparkEmpty) != 1 {
+		t.Errorf("UnicodeIcons().SparkEmpty = %q, want 1-cell glyph", uni.SparkEmpty)
+	}
+	for i, lvl := range uni.SparkLevels {
+		if lvl == "" || lipgloss.Width(lvl) != 1 {
+			t.Errorf("UnicodeIcons().SparkLevels[%d] = %q, want 1-cell glyph", i, lvl)
+		}
 	}
 
 	// DisplayName becomes ASCII while canonical Name() and ByName() lookup stay unchanged.
