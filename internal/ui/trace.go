@@ -12,7 +12,9 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/filter"
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
+	"github.com/aminshahid573/tracepipe/internal/trace"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/table"
+	"github.com/aminshahid573/tracepipe/internal/ui/components/waterfall"
 )
 
 // traceViewSnapshot captures the pre-trace filter and scroll state so pressing
@@ -34,19 +36,41 @@ type traceViewSnapshot struct {
 // inner filtering, and summary calculations run in Update() so View() remains
 // deterministic and free of heavy computation.
 type traceState struct {
-	id         string
-	saved      traceViewSnapshot
-	entries    []store.StoredEntry // chronological live (and <= pausedAtSeq when paused) entries
-	filtered   []store.StoredEntry // inner-filtered view of entries (or == entries when no inner filter)
-	serviceCnt int
-	errorCnt   int
-	hasSpan    bool
-	spanDur    time.Duration
+	id                  string
+	saved               traceViewSnapshot
+	entries             []store.StoredEntry // chronological live (and <= pausedAtSeq when paused) entries
+	filtered            []store.StoredEntry // inner-filtered view of entries (or == entries when no inner filter)
+	serviceCnt          int
+	errorCnt            int
+	hasSpan             bool
+	spanDur             time.Duration
+	waterfall           bool
+	enteredViaWaterfall bool
+	tree                *trace.Trace
 }
 
-// TraceActive reports whether a trace pivot view is currently active.
+// TraceActive reports whether a trace pivot view (table or waterfall) is currently active.
 func (m Model) TraceActive() bool {
 	return m.trace != nil
+}
+
+// WaterfallActive reports whether the span waterfall view is currently active.
+func (m Model) WaterfallActive() bool {
+	return m.trace != nil && m.trace.waterfall
+}
+
+// Waterfall returns a value copy of the waterfall component model.
+func (m Model) Waterfall() waterfall.Model {
+	return m.waterfall
+}
+
+// ActiveTrace returns the cached *trace.Trace for the active waterfall view, or
+// nil when waterfall is not active.
+func (m Model) ActiveTrace() *trace.Trace {
+	if m.trace == nil {
+		return nil
+	}
+	return m.trace.tree
 }
 
 // TraceID returns the active isolated correlation ID, or "" when not in trace view.
@@ -77,6 +101,10 @@ func (m Model) traceActive() bool {
 	return m.trace != nil
 }
 
+func (m Model) waterfallActive() bool {
+	return m.trace != nil && m.trace.waterfall
+}
+
 func (m *Model) pivotToSelectedTrace() {
 	entry, ok := m.table.SelectedEntry()
 	if !ok || entry.Entry.TraceID == "" {
@@ -86,7 +114,44 @@ func (m *Model) pivotToSelectedTrace() {
 	if m.traceActive() && m.trace.id == entry.Entry.TraceID {
 		return
 	}
+	m.enterTrace(entry, false)
+}
 
+func (m *Model) openWaterfall() {
+	if m.waterfallActive() {
+		return
+	}
+
+	// Already in trace view: switch to waterfall anchored on the selected span's
+	// Seq, or the first span when no entry is selected.
+	if m.traceActive() {
+		var anchorSeq uint64
+		if entry, ok := m.table.SelectedEntry(); ok {
+			anchorSeq = entry.Seq
+		}
+		m.searchOpen = false
+		m.searchInput.Blur()
+		m.searchErr = ""
+		m.editCancel = nil
+
+		m.trace.waterfall = true
+		m.resizeTable()
+		m.trace.tree = trace.Build(m.trace.id, m.trace.entries)
+		m.waterfall.SetTraceWithAnchor(m.trace.tree, anchorSeq)
+		m.updateWaterfallEmptyText()
+		return
+	}
+
+	// Entering waterfall directly from the main log stream.
+	entry, ok := m.table.SelectedEntry()
+	if !ok || entry.Entry.TraceID == "" {
+		m.notice = "No correlation ID on selected line"
+		return
+	}
+	m.enterTrace(entry, true)
+}
+
+func (m *Model) enterTrace(entry store.StoredEntry, asWaterfall bool) {
 	var savedPreFilterScroll *scrollSnapshot
 	if m.preFilterScroll != nil {
 		copied := *m.preFilterScroll
@@ -106,8 +171,8 @@ func (m *Model) pivotToSelectedTrace() {
 		pending:            m.filter.pending,
 	}
 
-	// Clear active search and level filters so trace view reveals the full
-	// request across all services and severity levels.
+	// Clear active search and level filters so trace/waterfall view reveals the
+	// full request across all services and severity levels.
 	m.searchOpen = false
 	m.searchInput.Blur()
 	m.searchErr = ""
@@ -123,14 +188,38 @@ func (m *Model) pivotToSelectedTrace() {
 	m.applySearchInputStyles()
 
 	m.trace = &traceState{
-		id:    entry.Entry.TraceID,
-		saved: snap,
+		id:                  entry.Entry.TraceID,
+		saved:               snap,
+		waterfall:           asWaterfall,
+		enteredViaWaterfall: asWaterfall,
 	}
 	m.resizeTable()
 
 	// Anchor selection on the pivoted entry, centered vertically when the trace
 	// overflows the viewport and showing the whole trace from row 0 when it fits.
 	m.table.RestorePosition(false, entry.Seq, m.table.BodyHeight()/2, 0)
+	m.syncFromStore()
+	if asWaterfall {
+		m.waterfall.SetTraceWithAnchor(m.trace.tree, entry.Seq)
+		m.updateWaterfallEmptyText()
+	} else {
+		m.updateEmptyText()
+	}
+}
+
+func (m *Model) exitWaterfallToTrace() {
+	if !m.waterfallActive() {
+		return
+	}
+	anchorSeq := m.waterfall.SelectedSeq()
+	m.trace.waterfall = false
+	m.trace.enteredViaWaterfall = false
+	m.trace.tree = nil
+	m.waterfall.Clear()
+	m.resizeTable()
+	if anchorSeq != 0 {
+		m.table.RestorePosition(false, anchorSeq, m.table.BodyHeight()/2, 0)
+	}
 	m.syncFromStore()
 	m.updateEmptyText()
 }
@@ -140,6 +229,7 @@ func (m *Model) exitTraceView() tea.Cmd {
 		return nil
 	}
 	saved := m.trace.saved
+	m.waterfall.Clear()
 	m.trace = nil
 	m.notice = ""
 
@@ -225,6 +315,13 @@ func (m *Model) syncTraceStore() bool {
 		m.trace.filtered = sorted
 	}
 
+	if m.trace.waterfall {
+		m.trace.tree = trace.Build(m.trace.id, sorted)
+		m.waterfall.SetTrace(m.trace.tree)
+		m.updateWaterfallEmptyText()
+		return st != prev
+	}
+
 	totalRows := len(m.trace.filtered)
 	anchorIdx := resolveTraceAnchor(m.table, m.trace.filtered)
 	fetchStart, windowStart, end := m.table.FetchFilteredBounds(totalRows, anchorIdx)
@@ -235,6 +332,26 @@ func (m *Model) syncTraceStore() bool {
 	m.table.ApplyFilteredSnapshot(totalRows, anchorIdx, fetchStart, windowStart, fetched)
 	m.updateEmptyText()
 	return st != prev
+}
+
+func (m *Model) updateWaterfallEmptyText() {
+	if !m.waterfallActive() {
+		return
+	}
+	if m.paused {
+		if m.pausedAtSeq > 0 && pausedRowCount(m.stats, m.pausedAtSeq) == 0 {
+			m.waterfall.SetEmptyText("Pre-pause entries evicted from buffer. Press space to resume or esc to go back.")
+			return
+		}
+		if len(m.trace.entries) == 0 {
+			m.waterfall.SetEmptyText(fmt.Sprintf("No paused entries for trace #%s. Press space to resume or esc to go back.", sanitizeInline(m.trace.id)))
+			return
+		}
+	} else if len(m.trace.entries) == 0 {
+		m.waterfall.SetEmptyText(fmt.Sprintf("Trace #%s has no live entries in buffer. Press esc to go back.", sanitizeInline(m.trace.id)))
+		return
+	}
+	m.waterfall.SetEmptyText("No spans to display.")
 }
 
 // sortTraceEntriesChronologically orders a trace's entries (given in arrival /
@@ -413,13 +530,18 @@ func (m Model) renderTraceBar(width int) string {
 	}
 
 	badgeLabel := " TRACE "
+	shortBadge := "TRACE"
+	if m.trace.waterfall {
+		badgeLabel = " WATERFALL "
+		shortBadge = "WF"
+	}
 	if width < 24 {
-		badgeLabel = "TRACE"
+		badgeLabel = shortBadge
 	}
 	badge := ts.Badge.Render(badgeLabel)
 	badgeW := lipgloss.Width(badge)
 	if badgeW > innerW {
-		badge = ts.Badge.Render(truncateInline("TRACE", innerW))
+		badge = ts.Badge.Render(truncateInline(shortBadge, innerW))
 		badgeW = lipgloss.Width(badge)
 	}
 
@@ -429,35 +551,70 @@ func (m Model) renderTraceBar(width int) string {
 		style lipgloss.Style
 	}
 	tokens := make([]metricToken, 0, 5)
-	total := len(m.trace.entries)
-	shown := len(m.trace.filtered)
-	var eventText string
-	if m.filterActive() {
-		eventText = fmt.Sprintf("%d/%d events", shown, total)
-	} else if total == 1 {
-		eventText = "1 event"
-	} else {
-		eventText = fmt.Sprintf("%d events", total)
-	}
-	tokens = append(tokens, metricToken{text: eventText, style: ts.Metric})
-	if m.trace.errorCnt > 0 {
-		tokens = append(tokens, metricToken{
-			text:  fmt.Sprintf("%d err", m.trace.errorCnt),
-			style: ts.Error,
-		})
-	}
-	if m.trace.serviceCnt > 0 {
-		svcText := fmt.Sprintf("%d svcs", m.trace.serviceCnt)
-		if m.trace.serviceCnt == 1 {
-			svcText = "1 svc"
+	if m.trace.waterfall {
+		tr := m.trace.tree
+		spanCnt := tr.SpanCount()
+		spanText := fmt.Sprintf("%d spans", spanCnt)
+		if spanCnt == 1 {
+			spanText = "1 span"
 		}
-		tokens = append(tokens, metricToken{text: svcText, style: ts.Metric})
-	}
-	if m.trace.hasSpan {
-		tokens = append(tokens, metricToken{
-			text:  formatTraceSpan(m.trace.spanDur),
-			style: ts.Metric,
-		})
+		tokens = append(tokens, metricToken{text: spanText, style: ts.Metric})
+		if tr != nil && tr.ErrorCount > 0 {
+			tokens = append(tokens, metricToken{
+				text:  fmt.Sprintf("%d err", tr.ErrorCount),
+				style: ts.Error,
+			})
+		}
+		if tr != nil && tr.ServiceCount > 0 {
+			svcText := fmt.Sprintf("%d svcs", tr.ServiceCount)
+			if tr.ServiceCount == 1 {
+				svcText = "1 svc"
+			}
+			tokens = append(tokens, metricToken{text: svcText, style: ts.Metric})
+		}
+		if tr != nil && tr.HasTimeline {
+			tokens = append(tokens, metricToken{
+				text:  waterfall.FormatDuration(tr.Duration),
+				style: ts.Metric,
+			})
+		}
+		if tr != nil && len(tr.CriticalPath) > 0 {
+			tokens = append(tokens, metricToken{
+				text:  fmt.Sprintf("crit~:%d", len(tr.CriticalPath)),
+				style: ts.Muted,
+			})
+		}
+	} else {
+		total := len(m.trace.entries)
+		shown := len(m.trace.filtered)
+		var eventText string
+		if m.filterActive() {
+			eventText = fmt.Sprintf("%d/%d events", shown, total)
+		} else if total == 1 {
+			eventText = "1 event"
+		} else {
+			eventText = fmt.Sprintf("%d events", total)
+		}
+		tokens = append(tokens, metricToken{text: eventText, style: ts.Metric})
+		if m.trace.errorCnt > 0 {
+			tokens = append(tokens, metricToken{
+				text:  fmt.Sprintf("%d err", m.trace.errorCnt),
+				style: ts.Error,
+			})
+		}
+		if m.trace.serviceCnt > 0 {
+			svcText := fmt.Sprintf("%d svcs", m.trace.serviceCnt)
+			if m.trace.serviceCnt == 1 {
+				svcText = "1 svc"
+			}
+			tokens = append(tokens, metricToken{text: svcText, style: ts.Metric})
+		}
+		if m.trace.hasSpan {
+			tokens = append(tokens, metricToken{
+				text:  formatTraceSpan(m.trace.spanDur),
+				style: ts.Metric,
+			})
+		}
 	}
 
 	idFull := "#" + sanitizeInline(m.trace.id)

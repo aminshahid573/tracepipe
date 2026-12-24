@@ -19,6 +19,7 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/theme"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/inspector"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/table"
+	"github.com/aminshahid573/tracepipe/internal/ui/components/waterfall"
 	"github.com/aminshahid573/tracepipe/internal/ui/overlays"
 )
 
@@ -157,6 +158,7 @@ type Model struct {
 	ingestErr     string
 	stats         store.Stats
 	table         table.Model
+	waterfall     waterfall.Model
 	batchInterval time.Duration
 	batchPending  bool
 	batchGen      uint64
@@ -244,6 +246,7 @@ func NewModel(cfg Config) Model {
 		theme:         th,
 		explicitTheme: explicitTheme,
 		table:         table.NewWithTheme(th),
+		waterfall:     waterfall.NewWithTheme(th),
 		batchInterval: batchInterval,
 		searchInput:   ti,
 		inspector:     inspector.NewWithTheme(th),
@@ -291,6 +294,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.searchOpen {
 			return m.updateSearchKey(msg)
 		}
+		if m.waterfallActive() {
+			return m.updateWaterfallKey(msg)
+		}
 		if key.Matches(msg, m.keys.Quit) {
 			return m.openQuitDialog()
 		}
@@ -310,6 +316,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if key.Matches(msg, m.keys.TracePivot) {
 			m.pivotToSelectedTrace()
+			return m, nil
+		}
+		if key.Matches(msg, m.keys.Waterfall) {
+			m.openWaterfall()
 			return m, nil
 		}
 		if key.Matches(msg, m.keys.Search) {
@@ -370,6 +380,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.waterfallActive() {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				m.waterfall.ScrollUp(waterfall.DefaultWheelLines)
+			case tea.MouseWheelDown:
+				m.waterfall.ScrollDown(waterfall.DefaultWheelLines)
+			}
+			return m, nil
+		}
 		switch msg.Button {
 		case tea.MouseWheelUp:
 			if m.table.ScrollUp(table.DefaultWheelLines) {
@@ -389,6 +408,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if lay.tableHeight > 0 &&
 			msg.X >= lay.marginX && msg.X < lay.marginX+lay.contentW &&
 			msg.Y >= lay.tableY && msg.Y < lay.tableY+lay.tableHeight {
+			if m.waterfallActive() {
+				m.waterfall.ClickRow(msg.Y - lay.tableY)
+				return m, nil
+			}
 			if m.table.ClickRow(msg.Y - lay.tableY) {
 				m.syncFromStore()
 			}
@@ -504,6 +527,15 @@ func (m Model) View() tea.View {
 		}
 		if m.inspectorOpen {
 			v.SetContent(m.inspector.PlainText())
+			return v
+		}
+		if m.waterfallActive() {
+			var b strings.Builder
+			b.WriteString(m.plainStatusLine())
+			b.WriteString("\n\n")
+			b.WriteString(m.waterfall.PlainText())
+			b.WriteString("\n\nesc back • enter inspect • t trace • ? help • q/ctrl+c quit")
+			v.SetContent(b.String())
 			return v
 		}
 		var b strings.Builder
@@ -630,7 +662,11 @@ func (m Model) View() tea.View {
 		lineCount++
 	}
 	if lay.tableHeight > 0 {
-		sections = append(sections, frameBlock(m.table.View()))
+		if m.waterfallActive() {
+			sections = append(sections, frameBlock(m.waterfall.View()))
+		} else {
+			sections = append(sections, frameBlock(m.table.View()))
+		}
 		lineCount += lay.tableHeight
 	}
 	if lay.showFooter {
@@ -766,6 +802,18 @@ func (m Model) footerHints() []footerHint {
 		pauseDesc = "resume"
 	}
 
+	if m.waterfallActive() {
+		return []footerHint{
+			{key: m.keys.Back.Help().Key, desc: "back"},
+			{key: "j/k", desc: "move"},
+			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
+			{key: m.keys.TracePivot.Help().Key, desc: "trace"},
+			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
+			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
+			{key: "q", desc: "quit"},
+		}
+	}
+
 	if m.traceActive() {
 		if m.filterActive() {
 			clearDesc := "clear filters"
@@ -777,6 +825,7 @@ func (m Model) footerHints() []footerHint {
 			return []footerHint{
 				{key: m.keys.Back.Help().Key, desc: clearDesc},
 				{key: "j/k", desc: "move"},
+				{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
 				{key: m.keys.Search.Help().Key, desc: m.keys.Search.Help().Desc},
 				{key: "1-4/e", desc: "levels"},
 				{key: m.keys.Pause.Help().Key, desc: pauseDesc},
@@ -788,6 +837,7 @@ func (m Model) footerHints() []footerHint {
 		return []footerHint{
 			{key: m.keys.Back.Help().Key, desc: "back"},
 			{key: "j/k", desc: "move"},
+			{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
 			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
 			{key: m.keys.Search.Help().Key, desc: m.keys.Search.Help().Desc},
 			{key: "1-4/e", desc: "levels"},
@@ -813,6 +863,7 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
 			{key: m.keys.TracePivot.Help().Key, desc: "trace"},
+			{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
 			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
 		}
 	}
@@ -826,6 +877,7 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
 			{key: m.keys.TracePivot.Help().Key, desc: "trace"},
+			{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
 			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
 		}
 	}
@@ -838,6 +890,7 @@ func (m Model) footerHints() []footerHint {
 		{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 		{key: "q", desc: "quit"},
 		{key: m.keys.TracePivot.Help().Key, desc: "trace"},
+		{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
 		{key: m.keys.Confirm.Help().Key, desc: "inspect"},
 		{key: "g/G", desc: "top/bottom"},
 		{key: "ctrl+u/d", desc: "½ page"},
@@ -1280,6 +1333,7 @@ func (m Model) renderHeader(width int) string {
 func (m *Model) setTheme(t theme.Theme) {
 	m.theme = t
 	m.table.SetTheme(t)
+	m.waterfall.SetTheme(t)
 	m.inspector.SetTheme(t)
 	m.help.SetTheme(t)
 	m.quit.SetTheme(t)
@@ -1797,13 +1851,14 @@ func (m *Model) handleNavKey(msg tea.KeyPressMsg) bool {
 func (m Model) currentLayout() screenLayout {
 	hasSources := m.mode == ModeFiles && len(m.sources) > 0
 	hasErr := m.ingestErr != ""
-	showSearchBar := m.searchOpen || m.filter.search.Active()
+	showSearchBar := !m.waterfallActive() && (m.searchOpen || m.filter.search.Active())
 	return computeScreenLayout(m.width, m.height, m.traceActive(), showSearchBar, hasSources, hasErr)
 }
 
 func (m *Model) resizeTable() {
 	lay := m.currentLayout()
 	m.table.SetSize(lay.contentW, lay.tableHeight)
+	m.waterfall.SetSize(lay.contentW, lay.tableHeight)
 }
 
 func (m *Model) togglePause() {
@@ -1847,6 +1902,10 @@ func (m *Model) togglePause() {
 }
 
 func (m *Model) updateEmptyText() {
+	if m.waterfallActive() {
+		m.updateWaterfallEmptyText()
+		return
+	}
 	if m.traceActive() {
 		if m.paused {
 			if m.pausedAtSeq > 0 && pausedRowCount(m.stats, m.pausedAtSeq) == 0 {
@@ -2274,6 +2333,64 @@ func (m Model) updateQuitKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	// Ignore all other keys (including 'q') while the quit confirmation is open.
+	return m, nil
+}
+
+func (m Model) updateWaterfallKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	switch {
+	case key.Matches(msg, m.keys.Quit):
+		return m.openQuitDialog()
+
+	case key.Matches(msg, m.keys.Help):
+		m.helpOpen = true
+		m.help.SetSize(m.width, m.height)
+		m.help.ResetScroll()
+		return m, nil
+
+	case key.Matches(msg, m.keys.Confirm):
+		if entry, ok := m.waterfall.SelectedEntry(); ok {
+			m.inspectorOpen = true
+			m.inspector.SetSize(m.width, m.height)
+			m.inspector.SetEntry(entry)
+		}
+		return m, nil
+
+	case key.Matches(msg, m.keys.Back):
+		if m.trace != nil && m.trace.enteredViaWaterfall {
+			cmd := m.exitTraceView()
+			return m, cmd
+		}
+		m.exitWaterfallToTrace()
+		return m, nil
+
+	case key.Matches(msg, m.keys.TracePivot):
+		m.exitWaterfallToTrace()
+		return m, nil
+
+	case key.Matches(msg, m.keys.Waterfall):
+		return m, nil
+
+	case key.Matches(msg, m.keys.Pause):
+		m.togglePause()
+		return m, nil
+
+	case key.Matches(msg, m.keys.Down):
+		m.waterfall.MoveDown(1)
+	case key.Matches(msg, m.keys.Up):
+		m.waterfall.MoveUp(1)
+	case key.Matches(msg, m.keys.HalfPageDown):
+		m.waterfall.HalfPageDown()
+	case key.Matches(msg, m.keys.HalfPageUp):
+		m.waterfall.HalfPageUp()
+	case key.Matches(msg, m.keys.PageDown):
+		m.waterfall.PageDown()
+	case key.Matches(msg, m.keys.PageUp):
+		m.waterfall.PageUp()
+	case key.Matches(msg, m.keys.GotoTop):
+		m.waterfall.GotoTop()
+	case key.Matches(msg, m.keys.GotoBottom):
+		m.waterfall.GotoBottom()
+	}
 	return m, nil
 }
 

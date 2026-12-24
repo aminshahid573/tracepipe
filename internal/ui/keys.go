@@ -27,6 +27,7 @@ type KeyMap struct {
 	ToggleError     key.Binding
 	ErrorsOnly      key.Binding
 	TracePivot      key.Binding
+	Waterfall       key.Binding
 	Confirm         key.Binding
 	ToggleRaw       key.Binding
 	ScrollLeft      key.Binding
@@ -117,6 +118,10 @@ func DefaultKeyMap() KeyMap {
 		TracePivot: key.NewBinding(
 			key.WithKeys("t"),
 			key.WithHelp("t", "isolate trace"),
+		),
+		Waterfall: key.NewBinding(
+			key.WithKeys("w"),
+			key.WithHelp("w", "waterfall"),
 		),
 		Confirm: key.NewBinding(
 			key.WithKeys("enter"),
@@ -211,6 +216,7 @@ func (k KeyMap) HelpSections() []overlays.HelpSection {
 				k.ToggleError,
 				k.ErrorsOnly,
 				k.TracePivot,
+				k.Waterfall,
 				k.Back,
 			),
 		},
