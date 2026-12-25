@@ -1,6 +1,14 @@
 ![TracePipe](docs/assets/banner.png)
 
-Trace-first terminal explorer for piped JSON logs. Single Go binary; no ports, collectors, config files, or browser.
+[![Go Version](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/aminshahid573/tracepipe/pulls)
+
+Trace-first terminal explorer for piped JSON logs.
+
+## What it is
+
+TracePipe is a single-binary TUI that turns mixed-format JSON logs from stdin or files into a cross-service request debugger with a span waterfall. Pipe `docker compose logs`, `kubectl logs`, or pass log files directly—no ports, collectors, required config files, or browser.
 
 ## Quick start
 
@@ -110,7 +118,6 @@ TracePipe starts zero-config with auto dark/light theme detection (`tracepipe-co
 - [Troubleshooting](docs/troubleshooting.md) — TTY errors, large lines, config errors, narrow terminals, Windows
 - [FAQ](docs/faq.md) — memory bounds, persistence, clipboard copy, missing waterfalls
 - [Release builds](docs/release.md) — `CGO_ENABLED=0` cross-builds and Windows TTY notes
-- [Screenshots checklist](docs/screenshots/README.md) — commands and keys to capture the 12 screenshots
 
 ## Platforms
 
