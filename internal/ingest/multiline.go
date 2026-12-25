@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"strings"
@@ -277,11 +278,12 @@ func isDigit(c byte) bool {
 type Record struct {
 	// Text is the control-stripped, prefix-stripped first line of the record.
 	Text string
-	// Stack holds grouped Go panic or Python traceback continuation lines
-	// (control- and prefix-stripped, joined by '\n'). It never duplicates the
-	// first line already stored in Text, and leading blank lines before the
-	// first non-blank continuation line are omitted from Stack (while still
-	// kept in Raw and counted in LineCount). Empty for single-line records.
+	// Stack holds grouped Go panic, Python traceback, or indented klog
+	// continuation lines (control- and prefix-stripped, joined by '\n'). It
+	// never duplicates the first line already stored in Text, and leading blank
+	// lines before the first non-blank continuation line are omitted from Stack
+	// (while still kept in Raw and counted in LineCount). Empty for single-line
+	// records.
 	Stack string
 	// Raw holds the original untrusted raw lines joined by '\n'.
 	// Callers must sanitize Raw before rendering or copying to a terminal.
@@ -315,6 +317,7 @@ type groupState uint8
 const (
 	groupNone groupState = iota
 	groupNormal
+	groupKlogContinuation
 	groupGoHeader
 	groupGoStack
 	groupPyTraceback
@@ -358,8 +361,9 @@ func (p *pendingRecord) toRecord() Record {
 	}
 }
 
-// Grouper strips recognized prefixes and groups Go panics and Python tracebacks
-// onto their parent log entry (or into standalone records when orphaned).
+// Grouper strips recognized prefixes and groups Go panics, Python tracebacks,
+// and indented klog continuation lines onto their parent log entry (or into
+// standalone records when stack traces are orphaned).
 //
 // Grouper is a synchronous state machine: call Push for each Line and Flush on
 // EOF or when a live stream goes idle.
@@ -395,7 +399,7 @@ func NewGrouperWithLimits(maxLines, maxBytes int) *Grouper {
 // this line. Blank or whitespace-only lines outside a multiline block flush any
 // pending parent record and are skipped.
 func (g *Grouper) Push(line Line) []Record {
-	pref := StripPrefix(line.Text)
+	pref := StripPrefix(StripLineControl(line.Text))
 	body := pref.Body
 	// Header-only klog lines ("... file.go:10]") carry a derived Level and
 	// must be kept as records rather than skipped as blank lines.
@@ -410,12 +414,23 @@ func (g *Grouper) Push(line Line) []Record {
 	}
 
 	// A recognized klog header always begins a new log entry and never attaches
-	// as a continuation of a previous stack trace.
+	// as a continuation of a previous stack trace or klog block.
 	if g.pending != nil && pref.Level != "" {
 		out = append(out, g.flushPending())
 	}
 
 	switch g.state {
+	case groupKlogContinuation:
+		if blank {
+			out = append(out, g.flushPending())
+			return out
+		}
+		if g.canAttachKlogContinuation(pref, body) {
+			g.appendContinuation(body, line.Raw, line.Truncated)
+			return out
+		}
+		out = append(out, g.flushPending())
+
 	case groupGoHeader:
 		if blank {
 			if len(g.pendingBlanks) < maxPendingBlanks {
@@ -550,6 +565,14 @@ func (g *Grouper) Push(line Line) []Record {
 			return out
 		}
 		g.startOrphanStack(pref, line, nextState)
+		return out
+	}
+
+	// Attach generic indented continuation lines only onto a preceding klog
+	// entry with non-empty text, avoiding false grouping in mixed streams.
+	if g.canAttachKlogContinuation(pref, body) {
+		g.appendContinuation(body, line.Raw, line.Truncated)
+		g.state = groupKlogContinuation
 		return out
 	}
 
@@ -800,8 +823,39 @@ func isPythonChainLine(body string) bool {
 		trimmed == "The above exception was the direct cause of the following exception:"
 }
 
-func isPythonIndentedLine(body string) bool {
+func (g *Grouper) canAttachKlogContinuation(pref Prefix, body string) bool {
+	if g.pending == nil || g.pending.levelFallback == "" || isBlank(g.pending.text) {
+		return false
+	}
+	if pref.Service != "" || pref.HasTime || pref.Level != "" {
+		return false
+	}
+	if !isIndentedLine(body) {
+		return false
+	}
+	if isJSONObjectLine(body) {
+		return false
+	}
+	if _, isStack := stackStartState(strings.TrimLeft(body, " \t")); isStack {
+		return false
+	}
+	return true
+}
+
+func isIndentedLine(body string) bool {
 	return len(body) > 0 && (body[0] == ' ' || body[0] == '\t') && !isBlank(body)
+}
+
+func isJSONObjectLine(body string) bool {
+	trimmed := strings.TrimSpace(body)
+	if len(trimmed) < 2 || trimmed[0] != '{' || trimmed[len(trimmed)-1] != '}' {
+		return false
+	}
+	return json.Valid([]byte(trimmed))
+}
+
+func isPythonIndentedLine(body string) bool {
+	return isIndentedLine(body)
 }
 
 func isPythonExceptionLine(body string) bool {

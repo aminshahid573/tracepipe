@@ -934,6 +934,450 @@ func TestRecordReaderFixtures(t *testing.T) {
 	})
 }
 
+func TestGrouperKlogContinuation(t *testing.T) {
+	t.Run("groups indented klog continuation lines across severities and sanitizes controls while preserving untrusted Raw", func(t *testing.T) {
+		rawLine1 := "I1223 10:00:07.290000       1 controller.go:42] \x1b[32msyncing config\x1b[0m"
+		rawLine2 := "  \x1b[31mkey=alpha\x1b[0m \\\\u001b[33mkeep-escaped\\\\u001b[0m"
+		rawLine3 := "\tvalue=\\u001b[34mbeta\\u001b[0m\x07"
+		rawLine4 := "W1223 10:00:08.000000       1 controller.go:50] retry scheduled"
+		rawLine5 := "  attempt=2"
+		rawLine6 := "E1223 10:00:09.000000       1 controller.go:60] reconcile failed"
+		rawLine7 := "  reason=timeout"
+		rawLine8 := "F1223 10:00:10.000000       1 controller.go:70] fatal startup"
+		rawLine9 := "  port=8080"
+
+		input := strings.Join([]string{
+			rawLine1, rawLine2, rawLine3,
+			rawLine4, rawLine5,
+			rawLine6, rawLine7,
+			rawLine8, rawLine9,
+		}, "\n") + "\n"
+
+		// Check both via RecordReader and via direct Grouper.Push.
+		rrRecs := readAllRecords(t, NewRecordReader(strings.NewReader(input)))
+
+		g := NewGrouper()
+		var directRecs []Record
+		for i, raw := range []string{rawLine1, rawLine2, rawLine3, rawLine4, rawLine5, rawLine6, rawLine7, rawLine8, rawLine9} {
+			directRecs = append(directRecs, g.Push(Line{
+				Text:    raw,
+				Raw:     raw,
+				LineNum: int64(i + 1),
+			})...)
+		}
+		directRecs = append(directRecs, g.Flush()...)
+
+		for _, variant := range []struct {
+			name string
+			recs []Record
+		}{
+			{name: "RecordReader", recs: rrRecs},
+			{name: "direct Grouper.Push", recs: directRecs},
+		} {
+			t.Run(variant.name, func(t *testing.T) {
+				recs := variant.recs
+				if len(recs) != 4 {
+					t.Fatalf("got %d records, want 4: %+v", len(recs), recs)
+				}
+
+				r0 := recs[0]
+				if r0.LevelFallback != "INFO" || r0.LineNum != 1 || r0.LineCount != 3 {
+					t.Errorf("rec 0 meta = (level=%q lineNum=%d lineCount=%d), want (INFO, 1, 3)", r0.LevelFallback, r0.LineNum, r0.LineCount)
+				}
+				if r0.Text != "syncing config" {
+					t.Errorf("rec 0 Text = %q, want %q", r0.Text, "syncing config")
+				}
+				wantStack0 := "  key=alpha \\\\u001b[33mkeep-escaped\\\\u001b[0m\n\tvalue=beta"
+				if r0.Stack != wantStack0 {
+					t.Errorf("rec 0 Stack:\n got: %q\nwant: %q", r0.Stack, wantStack0)
+				}
+				wantRaw0 := strings.Join([]string{rawLine1, rawLine2, rawLine3}, "\n")
+				if r0.Raw != wantRaw0 {
+					t.Errorf("rec 0 Raw did not preserve untrusted lines verbatim:\n got: %q\nwant: %q", r0.Raw, wantRaw0)
+				}
+				assertNoRawControls(t, r0.Text)
+				assertNoRawControls(t, r0.Stack)
+				if strings.Contains(r0.Stack, `\u001b[34m`) {
+					t.Errorf("rec 0 Stack retained JSON-escaped control sequence: %q", r0.Stack)
+				}
+
+				if recs[1].LevelFallback != "WARN" || recs[1].Text != "retry scheduled" || recs[1].Stack != "  attempt=2" || recs[1].LineNum != 4 || recs[1].LineCount != 2 {
+					t.Errorf("rec 1 = %+v", recs[1])
+				}
+				if recs[2].LevelFallback != "ERROR" || recs[2].Text != "reconcile failed" || recs[2].Stack != "  reason=timeout" || recs[2].LineNum != 6 || recs[2].LineCount != 2 {
+					t.Errorf("rec 2 = %+v", recs[2])
+				}
+				if recs[3].LevelFallback != "ERROR" || recs[3].Text != "fatal startup" || recs[3].Stack != "  port=8080" || recs[3].LineNum != 8 || recs[3].LineCount != 2 {
+					t.Errorf("rec 3 = %+v", recs[3])
+				}
+			})
+		}
+	})
+
+	t.Run("k8s timestamp plus klog header groups multiple indented continuation lines", func(t *testing.T) {
+		input := strings.Join([]string{
+			"2026-12-23T10:00:07.290112233Z I1223 10:00:07.290000       1 leaderelection.go:258] lease renewed",
+			"  holder=payments-7f9c",
+			"  namespace=prod",
+			"\tduration=15s",
+			`2026-12-23T10:00:07.500000000Z {"level":"info","msg":"next"}`,
+		}, "\n") + "\n"
+
+		recs := readAllRecords(t, NewRecordReader(strings.NewReader(input)))
+		if len(recs) != 2 {
+			t.Fatalf("got %d records, want 2: %+v", len(recs), recs)
+		}
+
+		wantTS, err := time.Parse(time.RFC3339Nano, "2026-12-23T10:00:07.290112233Z")
+		if err != nil {
+			t.Fatal(err)
+		}
+		r0 := recs[0]
+		if !r0.HasTimeFallback || !r0.TimeFallback.Equal(wantTS) {
+			t.Errorf("rec 0 TimeFallback = (%v, %v), want (%v, true)", r0.TimeFallback, r0.HasTimeFallback, wantTS)
+		}
+		if r0.LevelFallback != "INFO" || r0.Text != "lease renewed" || r0.LineNum != 1 || r0.LineCount != 4 {
+			t.Errorf("rec 0 = %+v", r0)
+		}
+		wantStack := "  holder=payments-7f9c\n  namespace=prod\n\tduration=15s"
+		if r0.Stack != wantStack {
+			t.Errorf("rec 0 Stack:\n got: %q\nwant: %q", r0.Stack, wantStack)
+		}
+		if recs[1].LineNum != 5 || recs[1].LineCount != 1 || recs[1].Stack != "" || recs[1].Text != `{"level":"info","msg":"next"}` {
+			t.Errorf("rec 1 = %+v", recs[1])
+		}
+	})
+
+	t.Run("enforces max group lines cap and cleans up klog continuation state", func(t *testing.T) {
+		g := NewGrouperWithLimits(3, DefaultMaxGroupBytes)
+		lines := []Line{
+			{Text: "I1223 10:00:07.000000 1 app.go:10] multi", Raw: "I1223 10:00:07.000000 1 app.go:10] multi", LineNum: 1},
+			{Text: "  line1", Raw: "  line1", LineNum: 2},
+			{Text: "  line2", Raw: "  line2", LineNum: 3},
+			{Text: "  line3-dropped", Raw: "  line3-dropped", LineNum: 4},
+			{Text: "  line4-dropped", Raw: "  line4-dropped", LineNum: 5},
+			{Text: "plain after cap", Raw: "plain after cap", LineNum: 6},
+			{Text: "  indented after plain", Raw: "  indented after plain", LineNum: 7},
+			{Text: "W1223 10:00:08.000000 1 app.go:20] fresh klog", Raw: "W1223 10:00:08.000000 1 app.go:20] fresh klog", LineNum: 8},
+			{Text: "  fresh detail", Raw: "  fresh detail", LineNum: 9},
+		}
+
+		var recs []Record
+		for _, l := range lines {
+			recs = append(recs, g.Push(l)...)
+		}
+		recs = append(recs, g.Flush()...)
+
+		if len(recs) != 4 {
+			t.Fatalf("got %d records, want 4: %+v", len(recs), recs)
+		}
+		if !recs[0].Truncated || recs[0].LineNum != 1 || recs[0].LineCount != 5 || recs[0].Stack != "  line1\n  line2" {
+			t.Errorf("rec 0 = %+v", recs[0])
+		}
+		if recs[1].Truncated || recs[1].LineNum != 6 || recs[1].LineCount != 1 || recs[1].Text != "plain after cap" || recs[1].Stack != "" {
+			t.Errorf("rec 1 = %+v", recs[1])
+		}
+		if recs[2].Truncated || recs[2].LineNum != 7 || recs[2].LineCount != 1 || recs[2].Text != "  indented after plain" || recs[2].Stack != "" {
+			t.Errorf("rec 2 = %+v", recs[2])
+		}
+		if recs[3].Truncated || recs[3].LevelFallback != "WARN" || recs[3].LineNum != 8 || recs[3].LineCount != 2 || recs[3].Stack != "  fresh detail" {
+			t.Errorf("rec 3 = %+v", recs[3])
+		}
+	})
+
+	t.Run("enforces max group bytes cap and cleans up state for next record", func(t *testing.T) {
+		g := NewGrouperWithLimits(100, 90)
+		lines := []Line{
+			{Text: "E1223 10:00:07.000000 1 app.go:10] err", Raw: "E1223 10:00:07.000000 1 app.go:10] err", LineNum: 1},
+			{Text: "  ok", Raw: "  ok", LineNum: 2},
+			{Text: "  " + strings.Repeat("x", 120), Raw: "  " + strings.Repeat("x", 120), LineNum: 3},
+			{Text: `{"msg":"recovered"}`, Raw: `{"msg":"recovered"}`, LineNum: 4},
+			{Text: "  must not attach", Raw: "  must not attach", LineNum: 5},
+		}
+
+		var recs []Record
+		for _, l := range lines {
+			recs = append(recs, g.Push(l)...)
+		}
+		recs = append(recs, g.Flush()...)
+
+		if len(recs) != 3 {
+			t.Fatalf("got %d records, want 3: %+v", len(recs), recs)
+		}
+		if !recs[0].Truncated || recs[0].LineCount != 3 || recs[0].Stack != "  ok" {
+			t.Errorf("rec 0 = %+v", recs[0])
+		}
+		if len(recs[0].Text)+len(recs[0].Stack) > 90 || len(recs[0].Raw) > 90 {
+			t.Errorf("rec 0 exceeded byte cap: Text+Stack=%d Raw=%d", len(recs[0].Text)+len(recs[0].Stack), len(recs[0].Raw))
+		}
+		if recs[1].Truncated || recs[1].LineNum != 4 || recs[1].LineCount != 1 || recs[1].Stack != "" {
+			t.Errorf("rec 1 = %+v", recs[1])
+		}
+		if recs[2].Truncated || recs[2].LineNum != 5 || recs[2].LineCount != 1 || recs[2].Text != "  must not attach" || recs[2].Stack != "" {
+			t.Errorf("rec 2 = %+v", recs[2])
+		}
+	})
+
+	t.Run("blank line flushes pending klog parent and active continuation and resets state", func(t *testing.T) {
+		input := strings.Join([]string{
+			"I1223 10:00:07.000000 1 app.go:10] first",
+			"",
+			"  orphan indented after blank",
+			"I1223 10:00:08.000000 1 app.go:11] second",
+			"  attached detail",
+			"   ",
+			"  orphan indented after active continuation",
+		}, "\n") + "\n"
+
+		recs := readAllRecords(t, NewRecordReader(strings.NewReader(input)))
+		if len(recs) != 4 {
+			t.Fatalf("got %d records, want 4: %+v", len(recs), recs)
+		}
+		if recs[0].LineNum != 1 || recs[0].LineCount != 1 || recs[0].Text != "first" || recs[0].Stack != "" {
+			t.Errorf("rec 0 = %+v", recs[0])
+		}
+		if recs[1].LineNum != 3 || recs[1].LineCount != 1 || recs[1].Text != "  orphan indented after blank" || recs[1].Stack != "" {
+			t.Errorf("rec 1 = %+v", recs[1])
+		}
+		if recs[2].LineNum != 4 || recs[2].LineCount != 2 || recs[2].Text != "second" || recs[2].Stack != "  attached detail" {
+			t.Errorf("rec 2 = %+v", recs[2])
+		}
+		if recs[3].LineNum != 7 || recs[3].LineCount != 1 || recs[3].Text != "  orphan indented after active continuation" || recs[3].Stack != "" {
+			t.Errorf("rec 3 = %+v", recs[3])
+		}
+	})
+
+	t.Run("transitions out of klog continuation clean up state for subsequent lines", func(t *testing.T) {
+		input := strings.Join([]string{
+			// 1. Transition to plain line, then indented line must NOT attach.
+			"I1223 10:00:07.000000 1 app.go:1] klog one",
+			"  detail one",
+			"plain transition",
+			"  indented after plain",
+			// 2. Transition to header-only klog line, then indented line must NOT attach.
+			"I1223 10:00:07.100000 1 app.go:2] klog two",
+			"  detail two",
+			"W1223 10:00:07.200000 1 app.go:3]",
+			"  indented after header-only klog",
+			// 3. Transition to new klog with text, then indented line attaches to new klog only.
+			"I1223 10:00:07.300000 1 app.go:4] klog three",
+			"  detail three",
+			"E1223 10:00:07.400000 1 app.go:5] klog four",
+			"  detail four",
+			// 4. Transition to unindented panic out of active klog continuation starts an orphan stack.
+			"panic: boom after continuation",
+			"goroutine 1 [running]:",
+			"main.run()",
+			"\t/app/main.go:12 +0x1",
+		}, "\n") + "\n"
+
+		recs := readAllRecords(t, NewRecordReader(strings.NewReader(input)))
+		if len(recs) != 9 {
+			t.Fatalf("got %d records, want 9: %+v", len(recs), recs)
+		}
+		if recs[0].Text != "klog one" || recs[0].Stack != "  detail one" || recs[0].LineCount != 2 {
+			t.Errorf("rec 0 = %+v", recs[0])
+		}
+		if recs[1].Text != "plain transition" || recs[1].Stack != "" || recs[1].LineCount != 1 {
+			t.Errorf("rec 1 = %+v", recs[1])
+		}
+		if recs[2].Text != "  indented after plain" || recs[2].Stack != "" || recs[2].LineCount != 1 {
+			t.Errorf("rec 2 = %+v", recs[2])
+		}
+		if recs[3].Text != "klog two" || recs[3].Stack != "  detail two" || recs[3].LineCount != 2 {
+			t.Errorf("rec 3 = %+v", recs[3])
+		}
+		if recs[4].LevelFallback != "WARN" || recs[4].Text != "" || recs[4].Stack != "" || recs[4].LineCount != 1 {
+			t.Errorf("rec 4 = %+v", recs[4])
+		}
+		if recs[5].Text != "  indented after header-only klog" || recs[5].Stack != "" || recs[5].LineCount != 1 {
+			t.Errorf("rec 5 = %+v", recs[5])
+		}
+		if recs[6].Text != "klog three" || recs[6].Stack != "  detail three" || recs[6].LineCount != 2 {
+			t.Errorf("rec 6 = %+v", recs[6])
+		}
+		if recs[7].LevelFallback != "ERROR" || recs[7].Text != "klog four" || recs[7].Stack != "  detail four" || recs[7].LineCount != 2 {
+			t.Errorf("rec 7 = %+v", recs[7])
+		}
+		if recs[8].LevelFallback != "" || recs[8].Text != "panic: boom after continuation" || recs[8].LineCount != 4 || !strings.Contains(recs[8].Stack, "goroutine 1 [running]:") {
+			t.Errorf("rec 8 = %+v", recs[8])
+		}
+	})
+
+	t.Run("negative cases must not attach indented lines", func(t *testing.T) {
+		cases := []struct {
+			name  string
+			lines []string
+			want  int
+		}{
+			{
+				name: "indented line after non-klog JSON parent",
+				lines: []string{
+					`{"level":"info","msg":"json parent"}`,
+					"  indented line",
+				},
+				want: 2,
+			},
+			{
+				name: "indented line after non-klog plain parent",
+				lines: []string{
+					"plain parent line",
+					"  indented line",
+				},
+				want: 2,
+			},
+			{
+				name: "indented line after k8s-timestamped non-klog parent",
+				lines: []string{
+					"2026-12-23T10:00:07.000Z plain k8s line",
+					"  indented line",
+				},
+				want: 2,
+			},
+			{
+				name: "indented line after header-only klog parent",
+				lines: []string{
+					"I1223 10:00:07.000000 1 app.go:10]",
+					"  indented line",
+				},
+				want: 2,
+			},
+			{
+				name: "indented line after whitespace-only klog parent",
+				lines: []string{
+					"I1223 10:00:07.000000 1 app.go:10]    ",
+					"  indented line",
+				},
+				want: 2,
+			},
+			{
+				name: "indented line with compose prefix",
+				lines: []string{
+					"kube-1 | I1223 10:00:07.000000 1 app.go:10] syncing",
+					"kube-1 |   indented compose line",
+				},
+				want: 2,
+			},
+			{
+				name: "indented line with k8s timestamp prefix",
+				lines: []string{
+					"2026-12-23T10:00:07.000Z I1223 10:00:07.000000 1 app.go:10] syncing",
+					"2026-12-23T10:00:07.001Z   indented k8s line",
+				},
+				want: 2,
+			},
+			{
+				name: "indented line with klog prefix",
+				lines: []string{
+					"I1223 10:00:07.000000 1 app.go:10] first",
+					"I1223 10:00:07.001000 1 app.go:11]   indented klog body",
+				},
+				want: 2,
+			},
+			{
+				name: "indented JSON object",
+				lines: []string{
+					"I1223 10:00:07.000000 1 app.go:10] syncing",
+					`  {"level":"info","msg":"indented json"}`,
+				},
+				want: 2,
+			},
+			{
+				name: "indented Go panic start",
+				lines: []string{
+					"I1223 10:00:07.000000 1 app.go:10] syncing",
+					"  panic: runtime error",
+				},
+				want: 2,
+			},
+			{
+				name: "indented Go fatal error start",
+				lines: []string{
+					"I1223 10:00:07.000000 1 app.go:10] syncing",
+					"  fatal error: out of memory",
+				},
+				want: 2,
+			},
+			{
+				name: "indented Go goroutine header",
+				lines: []string{
+					"I1223 10:00:07.000000 1 app.go:10] syncing",
+					"  goroutine 7 [running]:",
+				},
+				want: 2,
+			},
+			{
+				name: "indented Python traceback start",
+				lines: []string{
+					"I1223 10:00:07.000000 1 app.go:10] syncing",
+					"  Traceback (most recent call last):",
+				},
+				want: 2,
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				input := strings.Join(tc.lines, "\n") + "\n"
+				recs := readAllRecords(t, NewRecordReader(strings.NewReader(input)))
+				if len(recs) != tc.want {
+					t.Fatalf("got %d records, want %d: %+v", len(recs), tc.want, recs)
+				}
+				if recs[0].Stack != "" || recs[0].LineCount != 1 {
+					t.Errorf("rec 0 unexpectedly attached line: %+v", recs[0])
+				}
+			})
+		}
+	})
+
+	t.Run("mixed k8s and docker stream groups only true klog continuations", func(t *testing.T) {
+		input := strings.Join([]string{
+			`api-1   | {"level":"info","msg":"started"}`,
+			`api-1   |   indented compose output`,
+			`2026-12-23T10:00:07.000Z {"level":"info","msg":"k8s json"}`,
+			`  indented after k8s json`,
+			`2026-12-23T10:00:07.100Z I1223 10:00:07.100000 1 sync.go:12] reconciling endpoints`,
+			`  service=payments`,
+			`  ready=3`,
+			`2026-12-23T10:00:07.200Z   timestamped indented plain line`,
+			`  indented after timestamped plain line`,
+			`2026-12-23T10:00:07.300Z E1223 10:00:07.300000 1 sync.go:25] handler crashed`,
+			`Traceback (most recent call last):`,
+			`  File "/app/sync.py", line 9`,
+			`RuntimeError: boom`,
+		}, "\n") + "\n"
+
+		recs := readAllRecords(t, NewRecordReader(strings.NewReader(input)))
+		if len(recs) != 8 {
+			t.Fatalf("got %d records, want 8: %+v", len(recs), recs)
+		}
+		if recs[0].ServiceFallback != "api-1" || recs[0].LineCount != 1 {
+			t.Errorf("rec 0 = %+v", recs[0])
+		}
+		if recs[1].ServiceFallback != "api-1" || recs[1].Text != "  indented compose output" || recs[1].LineCount != 1 {
+			t.Errorf("rec 1 = %+v", recs[1])
+		}
+		if recs[2].Text != `{"level":"info","msg":"k8s json"}` || recs[2].LineCount != 1 {
+			t.Errorf("rec 2 = %+v", recs[2])
+		}
+		if recs[3].Text != "  indented after k8s json" || recs[3].LineCount != 1 {
+			t.Errorf("rec 3 = %+v", recs[3])
+		}
+		if recs[4].LevelFallback != "INFO" || recs[4].Text != "reconciling endpoints" || recs[4].Stack != "  service=payments\n  ready=3" || recs[4].LineCount != 3 {
+			t.Errorf("rec 4 = %+v", recs[4])
+		}
+		if !recs[5].HasTimeFallback || recs[5].Text != "  timestamped indented plain line" || recs[5].LineCount != 1 {
+			t.Errorf("rec 5 = %+v", recs[5])
+		}
+		if recs[6].Text != "  indented after timestamped plain line" || recs[6].LineCount != 1 {
+			t.Errorf("rec 6 = %+v", recs[6])
+		}
+		if recs[7].LevelFallback != "ERROR" || recs[7].Text != "handler crashed" || recs[7].LineCount != 4 || !strings.Contains(recs[7].Stack, "RuntimeError: boom") {
+			t.Errorf("rec 7 = %+v", recs[7])
+		}
+	})
+}
+
 func isKnownPrefixLevel(lvl string) bool {
 	switch lvl {
 	case "", "INFO", "WARN", "ERROR":
@@ -951,6 +1395,7 @@ func FuzzStripPrefixAndGrouper(f *testing.F) {
 		`W0105 09:12:33.123456 12345 controller.go:42] retrying`,
 		`E1223 10:00:08.000001 1 reflector.go:147]`,
 		`F1223 10:00:09.500000 102 server.go:99] fatal`,
+		"2026-12-23T10:00:07.290112233Z I1223 10:00:07.290000 1 sync.go:10] syncing\n  key=val\n\tmore=1\n",
 		"{\"msg\":\"err\"}\npanic: boom\n[signal SIGSEGV]\n\ngoroutine 1 [running]:\nmain.main()\n\t/a.go:1 +0x1\n{\"msg\":\"ok\"}",
 		"{\"msg\":\"err\"}\nTraceback (most recent call last):\n  File \"a.py\", line 1\n    x()\nValueError: bad\n",
 		"\x1b[31mapi-1 | \x1b[0m2026-12-23T10:00:00Z   indented",

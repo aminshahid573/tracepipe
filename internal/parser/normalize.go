@@ -66,7 +66,7 @@ type Entry struct {
 // rec.Text and fallback metadata preserved.
 func ParseRecord(rec ingest.Record) Entry {
 	entry := Entry{
-		Stack:     ingest.StripControl(rec.Stack),
+		Stack:     ingest.StripLineControl(rec.Stack),
 		Raw:       rec.Raw,
 		Source:    ingest.StripControl(rec.Source),
 		LineNum:   rec.LineNum,
