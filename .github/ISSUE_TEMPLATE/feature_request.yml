@@ -1,0 +1,50 @@
+name: Feature request
+description: Propose a change or addition to TracePipe.
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: Keep proposals focused on inspecting piped or file-based logs in the terminal. TracePipe stays a single zero-config binary with no ports, collectors, or browser.
+
+  - type: input
+    id: version
+    attributes:
+      label: TracePipe version
+      description: Output of `tracepipe --version` (or commit hash if built from source).
+      placeholder: tracepipe dev
+    validations:
+      required: false
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS and terminal
+      description: Operating system and terminal emulator where you use TracePipe.
+      placeholder: macOS arm64, Ghostty
+    validations:
+      required: false
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What debugging workflow is difficult or missing today, including the command or log format involved.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Proposed behavior
+      description: Expected behavior, CLI flags, keys, or UI changes.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Current behavior or workaround
+      description: What happens today or how you work around it.
+    validations:
+      required: false
