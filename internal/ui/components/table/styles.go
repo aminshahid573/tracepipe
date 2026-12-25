@@ -14,6 +14,7 @@ type rowCellStyles struct {
 	marker      lipgloss.Style
 	time        lipgloss.Style
 	trace       lipgloss.Style
+	pinned      lipgloss.Style
 	message     lipgloss.Style
 	levelDebug  lipgloss.Style
 	levelInfo   lipgloss.Style
@@ -71,6 +72,7 @@ type Styles struct {
 	Marker      lipgloss.Style
 	Time        lipgloss.Style
 	Trace       lipgloss.Style
+	Pinned      lipgloss.Style
 	Message     lipgloss.Style
 	Truncated   lipgloss.Style
 	Empty       lipgloss.Style
@@ -108,6 +110,7 @@ func StylesFromTheme(t theme.Theme) Styles {
 			marker:      plain,
 			time:        plain,
 			trace:       plain,
+			pinned:      plain,
 			message:     plain,
 			levelDebug:  plain,
 			levelInfo:   plain,
@@ -128,6 +131,7 @@ func StylesFromTheme(t theme.Theme) Styles {
 			Marker:      plain,
 			Time:        plain,
 			Trace:       plain,
+			Pinned:      plain,
 			Message:     plain,
 			Truncated:   plain,
 			Empty:       plain,
@@ -171,6 +175,7 @@ func StylesFromTheme(t theme.Theme) Styles {
 		Marker:      lipgloss.NewStyle().Bold(true).Foreground(p.Primary),
 		Time:        lipgloss.NewStyle().Foreground(p.FgMoreSubtle),
 		Trace:       lipgloss.NewStyle().Foreground(p.Accent),
+		Pinned:      lipgloss.NewStyle().Foreground(p.FgSubtle),
 		Message:     lipgloss.NewStyle().Foreground(p.FgBase),
 		Truncated:   lipgloss.NewStyle().Foreground(p.Warning),
 		Empty:       lipgloss.NewStyle().Foreground(p.FgMoreSubtle).Background(p.BgBase),
@@ -220,6 +225,7 @@ func buildRowCellStyles(s Styles, bg, fgOverride color.Color) rowCellStyles {
 		marker:      apply(s.Marker),
 		time:        apply(s.Time),
 		trace:       apply(s.Trace),
+		pinned:      apply(s.Pinned),
 		message:     apply(s.Message),
 		levelDebug:  apply(s.LevelDebug),
 		levelInfo:   apply(s.LevelInfo),

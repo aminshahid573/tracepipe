@@ -1,7 +1,9 @@
 package table
 
 import (
+	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1493,5 +1495,333 @@ func TestTableTraceBadgesSelectedVsUnselectedAndNarrowDegradation(t *testing.T) 
 	}
 	if gotW := lipgloss.Width(wLines[1]); gotW != 80 {
 		t.Errorf("degraded wide trace row width = %d, want 80", gotW)
+	}
+}
+
+func TestTablePinnedFieldsRenderingAndLookup(t *testing.T) {
+	base := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	rows := []store.StoredEntry{
+		{
+			Seq: 1,
+			Entry: parser.Entry{
+				Time:    base,
+				HasTime: true,
+				Level:   parser.LevelError,
+				Service: "gateway",
+				TraceID: "tr-101",
+				Message: "upstream failed",
+				IsJSON:  true,
+				Fields: map[string]any{
+					"http": map[string]any{
+						"status": json.Number("502"),
+						"retry":  true,
+					},
+					"service.version": "v2.4.1",
+					"userId":          "usr_42",
+					"payload":         map[string]any{"a": 1, "b": 2},
+					"tags":            []any{"x", "y", "z"},
+					"emptyObj":        map[string]any{},
+					"emptyArr":        []any{},
+					"nullVal":         nil,
+				},
+			},
+		},
+		{
+			Seq: 2,
+			Entry: parser.Entry{
+				Time:    base.Add(40 * time.Millisecond),
+				HasTime: true,
+				Level:   parser.LevelInfo,
+				Service: "auth",
+				Message: "raw fallback line",
+				IsJSON:  false,
+			},
+		},
+		{
+			Seq: 3,
+			Entry: parser.Entry{
+				Time:    base.Add(80 * time.Millisecond),
+				HasTime: true,
+				Level:   parser.LevelWarn,
+				Service: "orders",
+				Message: "untrusted value",
+				IsJSON:  true,
+				Fields: map[string]any{
+					"http": map[string]any{
+						"status": "\x1b[31m429\x1b[0m\nretry\tsoon",
+					},
+					"userId": "日本語ユーザー🚀",
+				},
+			},
+		},
+	}
+
+	m := New(true)
+	m.SetLocation(time.UTC)
+	m.SetPinnedFields([]string{" http.status ", "service.version", "http.status", "\x1b[31muserId\x1b[0m", "  ", "payload", "tags", "nullVal"})
+
+	// Exact-case sanitized keys preserved in full, deduplicated, order kept.
+	wantPins := []string{"http.status", "service.version", "userId", "payload", "tags", "nullVal"}
+	if got := m.PinnedFields(); !slices.Equal(got, wantPins) {
+		t.Fatalf("PinnedFields() = %v, want %v", got, wantPins)
+	}
+	// Defensive copy check.
+	gotCopy := m.PinnedFields()
+	gotCopy[0] = "mutated"
+	if m.PinnedFields()[0] != "http.status" {
+		t.Fatal("PinnedFields() did not return a defensive copy")
+	}
+
+	m.SetSize(178, 10)
+	m.SetWindow(len(rows), 1, 0, rows, time.Time{}, false)
+
+	out := m.View()
+	lines := strings.Split(out, "\n")
+	if len(lines) != 10 {
+		t.Fatalf("rendered %d lines, want 10", len(lines))
+	}
+	for i, line := range lines {
+		if w := lipgloss.Width(line); w != 178 {
+			t.Errorf("line %d visual width = %d, want 178 (plain=%q)", i, w, ingest.StripControl(line))
+		}
+	}
+
+	header := ingest.StripControl(lines[0])
+	// Pinned headers sit before MESSAGE and preserve exact case.
+	deltaPos := strings.Index(header, "DELTA")
+	httpPos := strings.Index(header, "http.status")
+	userPos := strings.Index(header, "userId")
+	msgPos := strings.Index(header, "MESSAGE")
+	if deltaPos < 0 || httpPos <= deltaPos || userPos <= httpPos || msgPos <= userPos {
+		t.Errorf("unexpected header column order: %q", header)
+	}
+	// Long key ("service.version", 15 chars) is truncated in 14-cell header while PinnedFields() keeps full key.
+	if !strings.Contains(header, "service.versi…") {
+		t.Errorf("expected truncated exact-case header for service.version: %q", header)
+	}
+
+	row0 := ingest.StripControl(lines[1])
+	for _, want := range []string{"502", "v2.4.1", "usr_42", "{2 keys}", "[3 items]", "null", "upstream failed"} {
+		if !strings.Contains(row0, want) {
+			t.Errorf("row 0 missing %q: %q", want, row0)
+		}
+	}
+
+	// Row 1 is non-JSON -> pinned cells render blank, message intact.
+	row1 := ingest.StripControl(lines[2])
+	if !strings.Contains(row1, "raw fallback line") || strings.Contains(row1, "null") {
+		t.Errorf("unexpected raw row 1: %q", row1)
+	}
+
+	// Row 2 has ANSI/newline/tab and wide CJK/emoji -> sanitized, single-line, exact width.
+	row2 := ingest.StripControl(lines[3])
+	if strings.ContainsAny(row2, "\x1b\r\n\t") {
+		t.Errorf("row 2 leaked control/newline chars: %q", row2)
+	}
+	if !strings.Contains(row2, "429 retry") || !strings.Contains(row2, "日本語") {
+		t.Errorf("unexpected sanitized row 2: %q", row2)
+	}
+
+	// Empty object/array formatting.
+	if got := formatPinnedValue(map[string]any{}); got != "{}" {
+		t.Errorf("empty map = %q, want {}", got)
+	}
+	if got := formatPinnedValue(map[string]any{"only": 1}); got != "{1 key}" {
+		t.Errorf("1-key map = %q, want {1 key}", got)
+	}
+	if got := formatPinnedValue([]any{}); got != "[]" {
+		t.Errorf("empty slice = %q, want []", got)
+	}
+	if got := formatPinnedValue([]any{"a"}); got != "[1 item]" {
+		t.Errorf("1-item slice = %q, want [1 item]", got)
+	}
+
+	// Deterministic View().
+	if again := m.View(); again != out {
+		t.Fatal("View() is not deterministic with pinned fields")
+	}
+}
+
+func TestTablePinnedFieldsWidthBudgeting(t *testing.T) {
+	// At 80x24 (both 78 with app margins and 80 standalone), MESSAGE must stay >= 12 cells
+	// even when many fields are pinned.
+	for _, width := range []int{78, 80} {
+		for _, pinCount := range []int{1, 2, 3, 5} {
+			cols := computeColumnsWithPins(width, pinCount)
+			if cols.msgW < 12 {
+				t.Errorf("width=%d pins=%d: msgW=%d, want >= 12", width, pinCount, cols.msgW)
+			}
+			if len(cols.pinnedW) == 0 {
+				t.Errorf("width=%d pins=%d: expected at least 1 pinned column visible", width, pinCount)
+			}
+			if pinCount >= 2 && len(cols.pinnedW) != 2 {
+				t.Errorf("width=%d pins=%d: got %d visible pins, want 2", width, pinCount, len(cols.pinnedW))
+			}
+		}
+	}
+
+	// At 180x50 (178 with app margins and 180 standalone), wide pinned columns (14) fit with >= 16 MESSAGE cells.
+	for _, width := range []int{178, 180} {
+		for _, pinCount := range []int{1, 2, 4, 6} {
+			cols := computeColumnsWithPins(width, pinCount)
+			if len(cols.pinnedW) != pinCount {
+				t.Errorf("width=%d pins=%d: got %d visible pins, want %d", width, pinCount, len(cols.pinnedW), pinCount)
+			}
+			if cols.msgW < 16 {
+				t.Errorf("width=%d pins=%d: msgW=%d, want >= 16", width, pinCount, cols.msgW)
+			}
+			for i, w := range cols.pinnedW {
+				if w != pinnedWidePrefW {
+					t.Errorf("width=%d pins=%d col %d width = %d, want %d", width, pinCount, i, w, pinnedWidePrefW)
+				}
+			}
+		}
+	}
+
+	// Narrow widths (< 60) drop pinned columns cleanly while preserving exact rendered widths.
+	base := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	rows := []store.StoredEntry{
+		{
+			Seq: 1,
+			Entry: parser.Entry{
+				Time:    base,
+				HasTime: true,
+				Level:   parser.LevelInfo,
+				Service: "api",
+				TraceID: "tr-abcdef123456",
+				Message: "hello world message",
+				IsJSON:  true,
+				Fields: map[string]any{
+					"status": json.Number("200"),
+					"method": "POST",
+					"region": "us-east-1",
+				},
+			},
+		},
+	}
+
+	for _, width := range []int{1, 4, 10, 24, 40, 50, 59, 60, 78, 80, 120, 178, 180} {
+		m := New(true)
+		m.SetLocation(time.UTC)
+		m.SetPinnedFields([]string{"status", "method", "region"})
+		m.SetSize(width, 6)
+		m.SetWindow(len(rows), 1, 0, rows, time.Time{}, false)
+		out := m.View()
+		lines := strings.Split(out, "\n")
+		if len(lines) != 6 {
+			t.Fatalf("width=%d: got %d lines, want 6", width, len(lines))
+		}
+		for i, line := range lines {
+			if gotW := lipgloss.Width(line); gotW != width {
+				t.Errorf("width=%d line %d visual width = %d, want %d (plain=%q)", width, i, gotW, width, ingest.StripControl(line))
+			}
+		}
+		if width < 60 {
+			cols := computeColumnsWithPins(width, 3)
+			if len(cols.pinnedW) != 0 {
+				t.Errorf("width=%d: expected 0 pinned cols on narrow terminal, got %v", width, cols.pinnedW)
+			}
+		}
+	}
+}
+
+func TestTablePinnedFieldsThemesASCIIAndNoColor(t *testing.T) {
+	sgrFG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("38;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+	sgrBG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("48;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+
+	base := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	rows := []store.StoredEntry{
+		{
+			Seq: 1,
+			Entry: parser.Entry{
+				Time:    base,
+				HasTime: true,
+				Level:   parser.LevelInfo,
+				Service: "api",
+				Message: "first row",
+				IsJSON:  true,
+				Fields:  map[string]any{"http.status": json.Number("200"), "long_field_name": "very_long_field_value"},
+			},
+		},
+		{
+			Seq: 2,
+			Entry: parser.Entry{
+				Time:    base.Add(10 * time.Millisecond),
+				HasTime: true,
+				Level:   parser.LevelError,
+				Service: "payment",
+				Message: "selected row",
+				IsJSON:  true,
+				Fields:  map[string]any{"http.status": json.Number("500"), "long_field_name": "another_long_value"},
+			},
+		},
+	}
+
+	themes := []struct {
+		name string
+		th   theme.Theme
+	}{
+		{"dark", theme.Default(true)},
+		{"light", theme.Default(false)},
+		{"no-color", theme.NoColor()},
+		{"ascii-dark", theme.Default(true).WithASCII(true)},
+		{"ascii-no-color", theme.NoColor().WithASCII(true)},
+	}
+
+	for _, tc := range themes {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewWithTheme(tc.th)
+			m.SetLocation(time.UTC)
+			m.SetPinnedFields([]string{"http.status", "long_field_name"})
+			m.SetSize(78, 5)
+			m.SetWindow(len(rows), 1, 0, rows, time.Time{}, false)
+
+			out := m.View()
+			lines := strings.Split(out, "\n")
+			if len(lines) != 5 {
+				t.Fatalf("got %d lines, want 5", len(lines))
+			}
+			for i, line := range lines {
+				if w := lipgloss.Width(line); w != 78 {
+					t.Errorf("line %d width = %d, want 78", i, w)
+				}
+			}
+
+			if tc.th.IsNoColor() && strings.Contains(out, "\x1b") {
+				t.Fatalf("no-color mode emitted ANSI escapes: %q", out)
+			}
+			if tc.th.IsASCII() {
+				plain := ingest.StripControl(out)
+				for _, r := range plain {
+					if r > 0x7f {
+						t.Fatalf("ASCII mode emitted non-ASCII rune %q in %q", r, plain)
+					}
+				}
+				if !strings.Contains(plain, "...") {
+					t.Errorf("ASCII mode expected '...' truncation for long field header/value: %q", plain)
+				}
+			}
+			if !tc.th.IsNoColor() {
+				p := tc.th.Palette
+				// Selected row (lines[2]) must keep uniform Primary/OnPrimary fill.
+				if !strings.Contains(lines[2], sgrBG(p.Primary)) || !strings.Contains(lines[2], sgrFG(p.OnPrimary)) {
+					t.Errorf("selected row missing Primary/OnPrimary: %q", lines[2])
+				}
+				// Unselected row (lines[1]) uses Pinned FG (FgSubtle) on BgBase.
+				if !strings.Contains(lines[1], sgrFG(p.FgSubtle)) {
+					t.Errorf("unselected row missing Pinned FgSubtle style: %q", lines[1])
+				}
+			}
+		})
 	}
 }

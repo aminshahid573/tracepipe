@@ -38,6 +38,7 @@ type KeyMap struct {
 	CopyLine        key.Binding
 	CopyTrace       key.Binding
 	Export          key.Binding
+	PinField        key.Binding
 	Confirm         key.Binding
 	ToggleRaw       key.Binding
 	ScrollLeft      key.Binding
@@ -161,6 +162,10 @@ func DefaultKeyMap() KeyMap {
 			key.WithKeys("x"),
 			key.WithHelp("x", "export jsonl"),
 		),
+		PinField: key.NewBinding(
+			key.WithKeys("p"),
+			key.WithHelp("p", "pin field"),
+		),
 		Confirm: key.NewBinding(
 			key.WithKeys("enter"),
 			key.WithHelp("enter", "inspect / apply"),
@@ -277,6 +282,7 @@ func (k KeyMap) HelpSectionsForIcons(ic theme.Icons) []overlays.HelpSection {
 				k.CopyLine,
 				k.CopyTrace,
 				k.Export,
+				k.PinField,
 				k.Back,
 			),
 		},

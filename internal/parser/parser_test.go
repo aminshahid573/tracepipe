@@ -1418,3 +1418,39 @@ func TestEntryRawTimeField(t *testing.T) {
 		})
 	}
 }
+
+func TestIsBuiltinAliasKey(t *testing.T) {
+	builtins := []string{
+		"time", "ts", "timestamp", "@timestamp", "datetime",
+		"level", "lvl", "severity", "log.level",
+		"msg", "message", "event", "log.msg",
+		"service", "service.name", "app", "logger",
+		"trace_id", "traceId", "request_id", "req_id", "reqId", "correlation_id", "x-request-id",
+		"span_id", "spanId",
+		"parent_span_id", "parentSpanId",
+		"duration_ms", "latency_ms", "elapsed_ms",
+		"duration", "elapsed", "latency",
+	}
+	for _, k := range builtins {
+		if !parser.IsBuiltinAliasKey(k) {
+			t.Errorf("IsBuiltinAliasKey(%q) = false, want true", k)
+		}
+	}
+
+	custom := []string{
+		"",
+		"status",
+		"http.status",
+		"http.method",
+		"service.version",
+		"log.extra",
+		"userId",
+		"order_id",
+		"TIME", // exact-case match only
+	}
+	for _, k := range custom {
+		if parser.IsBuiltinAliasKey(k) {
+			t.Errorf("IsBuiltinAliasKey(%q) = true, want false", k)
+		}
+	}
+}
