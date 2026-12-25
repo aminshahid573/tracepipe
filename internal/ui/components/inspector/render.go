@@ -162,7 +162,7 @@ func (m Model) PlainText() string {
 		return b.String()
 	}
 
-	fmt.Fprintf(&b, "Time: %s\n", formatOriginalTime(e))
+	fmt.Fprintf(&b, "Time: %s\n", formatOriginalTime(e, m.theme.Icons.Arrow))
 	if lvl := e.Level.String(); lvl != "" {
 		fmt.Fprintf(&b, "Level: %s\n", lvl)
 	}
@@ -339,7 +339,7 @@ func (m Model) buildFormattedLines(width int) ([]string, bool) {
 	// 1. Metadata summary (always includes original timestamp value & zone).
 	appendWrapped([]styledToken{
 		{kind: tokMetaLabel, text: "Time:     "},
-		{kind: tokMetaValue, text: formatOriginalTime(e)},
+		{kind: tokMetaValue, text: formatOriginalTime(e, m.theme.Icons.Arrow)},
 	})
 
 	lvlLabel := e.Level.String()
@@ -1069,16 +1069,19 @@ func encodeJSONString(s string) string {
 //   - String JSON timestamp: original string value + zone/offset.
 //   - Prefix fallback (HasTime without a JSON time field): timestamp + zone + k8s prefix label.
 //   - Missing timestamp: "(none)".
-func formatOriginalTime(e parser.Entry) string {
+func formatOriginalTime(e parser.Entry, arrow string) string {
 	if !e.HasTime {
 		return "(none)"
+	}
+	if arrow == "" {
+		arrow = "->"
 	}
 	zone := formatZone(e.Time)
 	if key, raw, isNumeric, ok := e.RawTimeField(); ok {
 		cleanKey := sanitizeSingleLine(key)
 		cleanRaw := sanitizeSingleLine(raw)
 		if isNumeric {
-			return fmt.Sprintf("%s -> %s (%s, %s)", cleanRaw, e.Time.UTC().Format(time.RFC3339Nano), zone, cleanKey)
+			return fmt.Sprintf("%s %s %s (%s, %s)", cleanRaw, arrow, e.Time.UTC().Format(time.RFC3339Nano), zone, cleanKey)
 		}
 		return fmt.Sprintf("%s (%s)", cleanRaw, zone)
 	}
