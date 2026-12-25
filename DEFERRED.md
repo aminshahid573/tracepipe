@@ -1,6 +1,8 @@
 # Deferred work
 
 ## Open
+> Constraint on DEF-009: it records a rejected design. Do not implement, plan, propose, or spend time evaluating it in any milestone or task unless the human explicitly overrides this constraint by naming DEF-009 in a direct instruction.
+
 <!-- ## [DEF-001] Title
 - Found during: task ID
 - Area: file
@@ -42,6 +44,14 @@
 - What and why: Theme changes made in the interactive theme picker apply only to the current session because TracePipe's v1 spec is strictly zero-config with no config files on disk.
 - Solve in: post-v1 (if persistent user preferences are added)
 - Risk if ignored: Low, users can pass `--theme <name>` on the CLI for repeatable runs.
+
+## [DEF-009] Make built-in table columns removable / pre-checked in the pin picker (REJECTED - DO NOT IMPLEMENT)
+- Found during: M5.1
+- Area: internal/ui/components/table/, internal/ui/overlays/field_picker.go, internal/ui/pin.go
+- What and why: Considered showing TIME, SVC, LVL, TRACE, DELTA and MESSAGE as pre-checked entries in the FieldPicker so users could uncheck built-in columns. Rejected: the standard columns are hardcoded in table/render.go, so this is a ~600-900 line redesign of column layout, styles, picker and tests, with little functional benefit.
+- Constraint: DO NOT IMPLEMENT. This entry is only a record of the decision. No agent may implement it, plan it, propose it for a milestone, or evaluate it in any session. Only an explicit human instruction that names DEF-009 and overrides this constraint may reopen it.
+- Solve in: never
+- Risk if ignored: None; the current table and custom pinned columns work as designed.
 
 ## Resolved
 
