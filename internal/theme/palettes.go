@@ -20,6 +20,7 @@ type Palette struct {
 	DisplayName string
 	IsDark      bool
 	NoColor     bool
+	Custom      bool
 
 	// Brand and accent roles.
 	Primary   color.Color
@@ -71,6 +72,17 @@ func BuiltinNames() []string {
 	}
 	sort.Strings(names)
 	return names
+}
+
+// IsBuiltin reports whether name matches one of TracePipe's 8 built-in themes
+// (case-insensitive, including "no-color" / "nocolor").
+func IsBuiltin(name string) bool {
+	key := normalizeName(name)
+	if key == "no-color" || key == "nocolor" {
+		return true
+	}
+	_, ok := builtinPalettes[key]
+	return ok
 }
 
 func normalizeName(name string) string {

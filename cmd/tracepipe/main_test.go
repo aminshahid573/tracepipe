@@ -1194,3 +1194,97 @@ func TestRunLoadsSavedConfigAndRespectsThemeFlagOverride(t *testing.T) {
 		}
 	})
 }
+
+func TestRunCustomThemesStartupConfigAndThemeFlag(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+
+	baseDir := t.TempDir()
+	cfgPath := filepath.Join(baseDir, "config.toml")
+	themesDir := filepath.Join(baseDir, "themes")
+	if err := os.MkdirAll(themesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write one valid custom theme, one invalid hex file, and one built-in collision.
+	writeTempFile(t, filepath.Join(themesDir, "aurora.toml"), "primary = \"#0af\"\nbg_base = \"#101820\"\n")
+	writeTempFile(t, filepath.Join(themesDir, "broken.toml"), "primary = \"not-hex\"\n")
+	writeTempFile(t, filepath.Join(themesDir, "deckard.toml"), "primary = \"#112233\"\n")
+
+	if err := config.Save(cfgPath, config.Config{
+		Theme:         "aurora",
+		ContextRadius: 7,
+		TimeZone:      config.TimeZoneLocal,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("loads saved custom theme from config.toml on startup", func(t *testing.T) {
+		var gotModel ui.Model
+		deps := newTestDeps(t, strings.NewReader(`{"msg":"hi"}`+"\n"), false, func(m tea.Model, _, _ io.Writer) error {
+			gotModel = m.(ui.Model)
+			return nil
+		})
+		deps.configPath = func() (string, error) { return cfgPath, nil }
+		deps.themesDir = func() (string, error) { return themesDir, nil }
+
+		if code := run(nil, deps); code != 0 {
+			t.Fatalf("run exit code = %d, want 0", code)
+		}
+		if gotModel.Theme().Name() != "aurora" || !gotModel.Theme().IsCustom() {
+			t.Fatalf("startup Theme = (%q, custom=%v), want (aurora, true)", gotModel.Theme().Name(), gotModel.Theme().IsCustom())
+		}
+		if gotModel.SavedTheme() != "aurora" {
+			t.Errorf("SavedTheme = %q, want aurora", gotModel.SavedTheme())
+		}
+		if theme.FormatHexColor(gotModel.Theme().Palette.Primary) != "#00AAFF" {
+			t.Errorf("Primary = %s, want #00AAFF", theme.FormatHexColor(gotModel.Theme().Palette.Primary))
+		}
+		if len(gotModel.CustomThemes()) != 1 || gotModel.CustomThemes()[0].Name() != "aurora" {
+			t.Errorf("CustomThemes = %v, want only [aurora]", gotModel.CustomThemes())
+		}
+	})
+
+	t.Run("--theme selects custom theme without rewriting config.toml", func(t *testing.T) {
+		cfgPath2 := filepath.Join(t.TempDir(), "config.toml")
+		if err := config.Save(cfgPath2, config.Config{Theme: "gruvbox-dark", ContextRadius: 5, TimeZone: config.TimeZoneLocal}); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := os.ReadFile(cfgPath2)
+
+		var gotModel ui.Model
+		deps := newTestDeps(t, strings.NewReader(`{"msg":"hi"}`+"\n"), false, func(m tea.Model, _, _ io.Writer) error {
+			gotModel = m.(ui.Model)
+			return nil
+		})
+		deps.configPath = func() (string, error) { return cfgPath2, nil }
+		deps.themesDir = func() (string, error) { return themesDir, nil }
+
+		if code := run([]string{"--theme", "aurora"}, deps); code != 0 {
+			t.Fatalf("run --theme aurora exit code = %d, want 0", code)
+		}
+		if gotModel.Theme().Name() != "aurora" || gotModel.SavedTheme() != "gruvbox-dark" {
+			t.Fatalf("Theme=%q SavedTheme=%q, want aurora / gruvbox-dark", gotModel.Theme().Name(), gotModel.SavedTheme())
+		}
+		after, _ := os.ReadFile(cfgPath2)
+		if string(after) != string(before) {
+			t.Fatalf("--theme modified config.toml")
+		}
+	})
+
+	t.Run("built-in deckard is never overridden by colliding deckard.toml", func(t *testing.T) {
+		var gotModel ui.Model
+		deps := newTestDeps(t, strings.NewReader(`{"msg":"hi"}`+"\n"), false, func(m tea.Model, _, _ io.Writer) error {
+			gotModel = m.(ui.Model)
+			return nil
+		})
+		deps.themesDir = func() (string, error) { return themesDir, nil }
+
+		if code := run([]string{"--theme", "deckard"}, deps); code != 0 {
+			t.Fatalf("run --theme deckard exit code = %d, want 0", code)
+		}
+		if gotModel.Theme().IsCustom() || theme.FormatHexColor(gotModel.Theme().Palette.Primary) != "#00FF41" {
+			t.Fatalf("deckard was overridden: custom=%v primary=%s",
+				gotModel.Theme().IsCustom(), theme.FormatHexColor(gotModel.Theme().Palette.Primary))
+		}
+	})
+}

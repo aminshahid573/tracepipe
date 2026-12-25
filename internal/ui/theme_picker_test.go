@@ -3,16 +3,20 @@ package ui
 import (
 	"fmt"
 	"image/color"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/aminshahid573/tracepipe/internal/config"
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/theme"
+	"github.com/aminshahid573/tracepipe/internal/ui/overlays"
 )
 
 func newThemePickerTestModel(t *testing.T, cfgTheme *theme.Theme) Model {
@@ -199,11 +203,18 @@ func TestModelThemePickerNoColorZeroANSIWheelPasteAndStacking(t *testing.T) {
 	m := newThemePickerTestModel(t, nil)
 	_ = m.OpenThemePicker()
 
-	// Mouse wheel moves selection and live-previews (wrap-around up from index 0 -> no-color).
+	// Mouse wheel moves selection and live-previews: wheel up once lands on
+	// "New Theme…" (keeping preview steady), wheel up again wraps to no-color.
 	next, _ := m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
 	m = next.(Model)
+	if !m.ThemePicker().SelectedIsNewTheme() || m.Theme().Name() != "tracepipe-conduit" {
+		t.Fatalf("first wheel up = (isNew=%v, theme=%q), want (true, tracepipe-conduit)",
+			m.ThemePicker().SelectedIsNewTheme(), m.Theme().Name())
+	}
+	next, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	m = next.(Model)
 	if !m.Theme().IsNoColor() || m.Theme().Name() != "no-color" {
-		t.Fatalf("wheel up from top = %q, want no-color", m.Theme().Name())
+		t.Fatalf("second wheel up wrap = %q, want no-color", m.Theme().Name())
 	}
 
 	// Live preview of no-color must emit zero ANSI sequences across the entire screen.
@@ -267,5 +278,247 @@ func TestModelThemePickerWorksOverInspectorWaterfallAndContext(t *testing.T) {
 	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
 	if m.Theme().Name() != "rose-pine-moon" {
 		t.Fatalf("theme over waterfall = %q, want rose-pine-moon", m.Theme().Name())
+	}
+}
+
+func runBatchCmds(m Model, cmd tea.Cmd) Model {
+	if cmd == nil {
+		return m
+	}
+	msg := cmd()
+	if msg == nil {
+		return m
+	}
+	if batch, ok := msg.(tea.BatchMsg); ok {
+		for _, sub := range batch {
+			m = runBatchCmds(m, sub)
+		}
+		return m
+	}
+	next, _ := m.Update(msg)
+	return next.(Model)
+}
+
+func TestModelCustomThemeCreateEditSaveDeleteRollbackAndPersistence(t *testing.T) {
+	t.Cleanup(func() { theme.SetCustomThemes(nil) })
+	t.Setenv("NO_COLOR", "")
+
+	baseDir := t.TempDir()
+	cfgPath := filepath.Join(baseDir, "config.toml")
+	themesDir := filepath.Join(baseDir, "themes")
+
+	st := store.New(store.Config{MaxEntries: 100})
+	st.AppendBatch([]parser.Entry{
+		{Time: time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC), HasTime: true, Level: parser.LevelInfo, Service: "api", TraceID: "tr-1", Message: "hello"},
+	})
+
+	m := NewModel(Config{
+		Store:          st,
+		Mode:           ModeStdin,
+		ConfigPath:     cfgPath,
+		ThemesDir:      themesDir,
+		NoticeDuration: time.Millisecond,
+	})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 26})
+	m = next.(Model)
+
+	// 1. Open ThemePicker -> select "New Theme…" -> name "my-ocean" -> edit Primary -> live preview without writing.
+	_ = m.OpenThemePicker()
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyUp}) // moves from tracepipe-conduit to "New Theme…"
+	if !m.ThemePicker().SelectedIsNewTheme() {
+		t.Fatal("expected New Theme row selected")
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.ThemeEditorOpen() || m.ThemeEditor().Stage() != overlays.ThemeEditorStageName {
+		t.Fatalf("expected ThemeEditor Name stage: open=%v stage=%v", m.ThemeEditorOpen(), m.ThemeEditor().Stage())
+	}
+
+	// Colliding built-in name rejected with inline error.
+	m = typePickerChars(m, "deckard")
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.ThemeEditor().Stage() != overlays.ThemeEditorStageName || m.ThemeEditor().ErrText() == "" {
+		t.Fatalf("built-in collision should stay in Name stage with error: stage=%v err=%q", m.ThemeEditor().Stage(), m.ThemeEditor().ErrText())
+	}
+
+	// Clear and type valid slug "my-ocean".
+	for i := 0; i < 10; i++ {
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyBackspace})
+	}
+	m = typePickerChars(m, "my-ocean")
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.ThemeEditor().Stage() != overlays.ThemeEditorStageEdit {
+		t.Fatalf("expected Edit stage after valid name, got %v", m.ThemeEditor().Stage())
+	}
+
+	// Live preview edit on role 0 (primary): change to #123456.
+	for i := 0; i < 10; i++ {
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyBackspace})
+	}
+	m = typePickerChars(m, "#123456")
+	if got := theme.FormatHexColor(m.Theme().Palette.Primary); got != "#123456" {
+		t.Fatalf("live preview Primary = %s, want #123456", got)
+	}
+	// No disk writes during live preview!
+	if _, err := os.Stat(themesDir); !os.IsNotExist(err) {
+		t.Fatalf("live preview wrote to themesDir prematurely (stat err=%v)", err)
+	}
+
+	// Press esc: rolls back live preview without writing anything to disk.
+	var cmd tea.Cmd
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.ThemeEditorOpen() || !m.ThemePickerOpen() {
+		t.Fatalf("esc from editor should return to ThemePicker: editor=%v picker=%v", m.ThemeEditorOpen(), m.ThemePickerOpen())
+	}
+	if m.Theme().Name() != "tracepipe-conduit" {
+		t.Fatalf("esc did not roll back theme: got %q, want tracepipe-conduit", m.Theme().Name())
+	}
+	if _, err := os.Stat(themesDir); !os.IsNotExist(err) {
+		t.Fatalf("esc rollback created themesDir (stat err=%v)", err)
+	}
+	_ = cmd
+
+	// 2. Create again, test invalid hex refusal, then save atomically via tea.Cmd.
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEnter}) // still on "New Theme…"
+	m = typePickerChars(m, "my-ocean")
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+
+	// Type invalid hex and try ctrl+s: must refuse save and keep last valid Primary.
+	for i := 0; i < 10; i++ {
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyBackspace})
+	}
+	m = typePickerChars(m, "#nope")
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	if cmd != nil || !m.ThemeEditorOpen() || !m.ThemeEditor().HasInvalidHex() {
+		t.Fatalf("ctrl+s with invalid hex should refuse save: cmd=%v open=%v invalid=%v",
+			cmd != nil, m.ThemeEditorOpen(), m.ThemeEditor().HasInvalidHex())
+	}
+
+	// Fix hex to #0af -> #00AAFF and save via ctrl+s.
+	for i := 0; i < 10; i++ {
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyBackspace})
+	}
+	m = typePickerChars(m, "#0af")
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: 's', Mod: tea.ModCtrl})
+	if cmd == nil {
+		t.Fatal("expected non-nil async save tea.Cmd on ctrl+s")
+	}
+	// File must NOT exist before tea.Cmd executes!
+	themeFile := filepath.Join(themesDir, "my-ocean.toml")
+	if _, err := os.Stat(themeFile); !os.IsNotExist(err) {
+		t.Fatalf("save happened synchronously in Update() instead of tea.Cmd")
+	}
+
+	// Execute save tea.Cmd and chained config.toml save.
+	savedMsg := cmd()
+	nextModel, postSaveCmd := m.Update(savedMsg)
+	m = runBatchCmds(nextModel.(Model), postSaveCmd)
+
+	if m.ThemeEditorOpen() || m.ThemePickerOpen() {
+		t.Fatalf("expected editor and picker closed after save: editor=%v picker=%v", m.ThemeEditorOpen(), m.ThemePickerOpen())
+	}
+	if m.Theme().Name() != "my-ocean" || !m.Theme().IsCustom() || theme.FormatHexColor(m.Theme().Palette.Primary) != "#00AAFF" {
+		t.Fatalf("active theme after save = (%q, custom=%v, primary=%s)",
+			m.Theme().Name(), m.Theme().IsCustom(), theme.FormatHexColor(m.Theme().Palette.Primary))
+	}
+	if _, err := os.Stat(themeFile); err != nil {
+		t.Fatalf("expected saved custom theme file at %s: %v", themeFile, err)
+	}
+	if loadedCfg := config.Load(cfgPath); loadedCfg.Theme != "my-ocean" {
+		t.Fatalf("config.toml theme = %q, want my-ocean", loadedCfg.Theme)
+	}
+
+	// 3. Re-open ThemePicker: "my-ocean" appears in User section with "current" marker; ctrl+e edits it.
+	_ = m.OpenThemePicker()
+	plain := ingest.StripControl(m.View().Content)
+	if !strings.Contains(plain, "User ─") || !strings.Contains(plain, "my-ocean") || !strings.Contains(plain, "current") {
+		t.Errorf("ThemePicker missing User section / my-ocean / current:\n%s", plain)
+	}
+
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'e', Mod: tea.ModCtrl})
+	if !m.ThemeEditorOpen() || m.ThemeEditor().IsNew() || m.ThemeEditor().ThemeName() != "my-ocean" {
+		t.Fatalf("ctrl+e did not open editor for my-ocean: open=%v isNew=%v name=%q",
+			m.ThemeEditorOpen(), m.ThemeEditor().IsNew(), m.ThemeEditor().ThemeName())
+	}
+
+	// Verify explicit backgrounds on every cell while ThemeEditor is open in solid mode.
+	edLines := strings.Split(m.View().Content, "\n")
+	if len(edLines) != 26 {
+		t.Fatalf("rendered %d lines, want 26", len(edLines))
+	}
+	for i, line := range edLines {
+		assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("theme-editor-100x26[%d]", i), line, 100)
+	}
+
+	// 4. Delete with confirmation from ThemeEditor (ctrl+x -> y) removes file, falls back to default, updates config.
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	if m.ThemeEditor().Stage() != overlays.ThemeEditorStageConfirmDelete {
+		t.Fatalf("ctrl+x stage = %v, want ConfirmDelete", m.ThemeEditor().Stage())
+	}
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if cmd == nil {
+		t.Fatal("expected async delete tea.Cmd on y")
+	}
+	delMsg := cmd()
+	nm, postDelCmd := m.Update(delMsg)
+	m = runBatchCmds(nm.(Model), postDelCmd)
+
+	if _, err := os.Stat(themeFile); !os.IsNotExist(err) {
+		t.Fatalf("deleted theme file still exists (stat err=%v)", err)
+	}
+	if m.Theme().Name() != "tracepipe-conduit" {
+		t.Fatalf("after deleting active custom theme, theme = %q, want tracepipe-conduit", m.Theme().Name())
+	}
+	if len(m.CustomThemes()) != 0 {
+		t.Fatalf("CustomThemes() len = %d, want 0", len(m.CustomThemes()))
+	}
+	if loadedCfg := config.Load(cfgPath); loadedCfg.Theme != "" {
+		t.Fatalf("config.toml theme after deleting active custom theme = %q, want empty", loadedCfg.Theme)
+	}
+
+	// 5. Delete via ThemePicker inline confirmation (ctrl+x -> y) and check ASCII/transparent/NO_COLOR safety.
+	savedPal := theme.ClonePalette(theme.Default(true).Palette, "solar")
+	if _, err := theme.SaveCustom(themesDir, savedPal); err != nil {
+		t.Fatal(err)
+	}
+	m2 := NewModel(Config{
+		Store:          st,
+		Mode:           ModeStdin,
+		ConfigPath:     cfgPath,
+		ThemesDir:      themesDir,
+		CustomThemes:   theme.LoadCustom(themesDir),
+		ASCII:          true,
+		Transparent:    true,
+		NoticeDuration: time.Millisecond,
+	})
+	nm2, _ := m2.Update(tea.WindowSizeMsg{Width: 100, Height: 26})
+	m2 = nm2.(Model)
+
+	_ = m2.OpenThemePicker()
+	m2 = typePickerChars(m2, "solar")
+	if !m2.ThemePicker().SelectedIsCustom() {
+		t.Fatal("expected solar custom theme selected in picker")
+	}
+	// Verify ASCII rendering in picker User section.
+	asciiPlain := ingest.StripControl(m2.View().Content)
+	if !strings.Contains(asciiPlain, "User -") {
+		t.Errorf("ASCII ThemePicker missing 'User -':\n%s", asciiPlain)
+	}
+	// Inline delete confirmation via ctrl+x -> y.
+	m2, _ = pressKey(m2, tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	if !m2.ThemePicker().ConfirmingDelete() {
+		t.Fatal("expected ThemePicker confirming delete")
+	}
+	m2, cmd = pressKey(m2, tea.KeyPressMsg{Code: 'y', Text: "y"})
+	if cmd == nil {
+		t.Fatal("expected delete tea.Cmd from ThemePicker")
+	}
+	delMsg2 := cmd()
+	nm2, postDelCmd2 := m2.Update(delMsg2)
+	m2 = runBatchCmds(nm2.(Model), postDelCmd2)
+	if len(m2.CustomThemes()) != 0 {
+		t.Fatalf("expected 0 custom themes after picker delete, got %d", len(m2.CustomThemes()))
+	}
+	if _, err := os.Stat(filepath.Join(themesDir, "solar.toml")); !os.IsNotExist(err) {
+		t.Fatal("solar.toml should be deleted")
 	}
 }
