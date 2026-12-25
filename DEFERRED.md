@@ -10,13 +10,6 @@
 - Solve in: task or milestone
 - Risk if ignored: Low / Medium / High, one line -->
 
-## [DEF-007] User-editable custom theme files and in-TUI theme editor
-- Found during: M4.2
-- Area: internal/theme/, internal/ui/overlays/theme_picker.go
-- What and why: TracePipe is zero-config by spec and ships 8 built-in palettes (tracepipe-conduit, rose-pine-dawn, gruvbox-dark, deckard, nostromo, rose-pine, rose-pine-moon, no-color). Crush's custom user theme files (creating, editing, renaming, overriding, or deleting themes on disk) are intentionally out of scope for v1.
-- Solve in: post-v1 (if user-defined palettes are requested)
-- Risk if ignored: Low, built-in themes cover dark, light, high-contrast, and NO_COLOR terminals without config files.
-
 ## [DEF-010] Optional SSH demo server using Wish v2 (skipped for v1)
 - Found during: M5.5
 - Area: cmd/tracepipe/main.go, internal/demo/, internal/ui/
@@ -34,6 +27,12 @@
 - Risk if ignored: None; the current table and custom pinned columns work as designed.
 
 ## Resolved
+
+## [DEF-007] User-editable custom theme files and in-TUI theme editor
+- Found during: M4.2
+- Area: internal/config/, internal/theme/, internal/ui/overlays/theme_picker.go, internal/ui/overlays/theme_editor.go, internal/ui/theme.go, cmd/tracepipe/main.go
+- What and why: TracePipe shipped only the 8 built-in palettes with no user-editable custom theme files or in-TUI theme editor.
+- Resolved: Added `$XDG_CONFIG_HOME/tracepipe/themes/*.toml` (`config.ResolveThemesDir`) flat-TOML custom theme parsing, `#rgb`/`#rrggbb` validation, missing-role fallback to `tracepipe-conduit`, built-in collision protection, atomic save/delete, and registry lookup in `internal/theme`; added a Crush-style `"User"` section, `"New Theme…"` action, fuzzy filter, and delete confirmation to `ThemePicker`; added the grouped-role in-TUI `ThemeEditor` (Brand / Foregrounds / Backgrounds / Semantic) with live preview, inline hex validation, `esc` rollback, and async `tea.Cmd` persistence; wired startup loading from `config.toml` and `--theme`.
 
 ## [DEF-008] Persist selected theme across restarts
 - Found during: M4.2

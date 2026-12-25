@@ -255,3 +255,67 @@ func TestTimeZoneLocationAndClamp(t *testing.T) {
 		t.Errorf("ClampContextRadius failed")
 	}
 }
+
+func TestResolveThemesDir(t *testing.T) {
+	t.Run("prefers XDG_CONFIG_HOME when set", func(t *testing.T) {
+		got, err := ResolveThemesDir(
+			func(k string) string {
+				if k == "XDG_CONFIG_HOME" {
+					return "/custom/xdg"
+				}
+				return ""
+			},
+			func() (string, error) {
+				t.Fatal("userHome should not be called when XDG_CONFIG_HOME is set")
+				return "", nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("ResolveThemesDir err = %v", err)
+		}
+		want := filepath.Join("/custom/xdg", "tracepipe", "themes")
+		if got != want {
+			t.Fatalf("ResolveThemesDir = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("falls back to ~/.config/tracepipe/themes", func(t *testing.T) {
+		got, err := ResolveThemesDir(
+			func(string) string { return "  " },
+			func() (string, error) { return "/home/tester", nil },
+		)
+		if err != nil {
+			t.Fatalf("ResolveThemesDir err = %v", err)
+		}
+		want := filepath.Join("/home/tester", ".config", "tracepipe", "themes")
+		if got != want {
+			t.Fatalf("ResolveThemesDir = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("returns error when home lookup fails or is empty", func(t *testing.T) {
+		if _, err := ResolveThemesDir(func(string) string { return "" }, func() (string, error) {
+			return "", errors.New("no home")
+		}); err == nil {
+			t.Fatal("expected error when home lookup fails")
+		}
+		if _, err := ResolveThemesDir(func(string) string { return "" }, func() (string, error) {
+			return "   ", nil
+		}); err == nil {
+			t.Fatal("expected error when home is empty")
+		}
+	})
+
+	t.Run("DefaultThemesDir honors XDG_CONFIG_HOME env", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("XDG_CONFIG_HOME", dir)
+		got, err := DefaultThemesDir()
+		if err != nil {
+			t.Fatalf("DefaultThemesDir err = %v", err)
+		}
+		want := filepath.Join(dir, "tracepipe", "themes")
+		if got != want {
+			t.Fatalf("DefaultThemesDir = %q, want %q", got, want)
+		}
+	})
+}

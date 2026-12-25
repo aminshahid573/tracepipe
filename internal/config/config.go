@@ -31,6 +31,7 @@ const (
 
 	configDirName  = "tracepipe"
 	configFileName = "config.toml"
+	themesDirName  = "themes"
 	maxConfigBytes = 1 << 20 // 1 MiB safety cap for reading config.toml
 )
 
@@ -133,9 +134,34 @@ func DefaultPath() (string, error) {
 // ResolvePath resolves the config file path using the provided environment and
 // home-directory lookups.
 func ResolvePath(getenv func(string) string, userHome func() (string, error)) (string, error) {
+	dir, err := resolveConfigDir(getenv, userHome)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, configFileName), nil
+}
+
+// DefaultThemesDir returns $XDG_CONFIG_HOME/tracepipe/themes when
+// XDG_CONFIG_HOME is set and non-empty, falling back to
+// ~/.config/tracepipe/themes.
+func DefaultThemesDir() (string, error) {
+	return ResolveThemesDir(os.Getenv, os.UserHomeDir)
+}
+
+// ResolveThemesDir resolves the custom themes directory using the provided
+// environment and home-directory lookups.
+func ResolveThemesDir(getenv func(string) string, userHome func() (string, error)) (string, error) {
+	dir, err := resolveConfigDir(getenv, userHome)
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, themesDirName), nil
+}
+
+func resolveConfigDir(getenv func(string) string, userHome func() (string, error)) (string, error) {
 	if getenv != nil {
 		if xdg := strings.TrimSpace(getenv("XDG_CONFIG_HOME")); xdg != "" {
-			return filepath.Join(xdg, configDirName, configFileName), nil
+			return filepath.Join(xdg, configDirName), nil
 		}
 	}
 	if userHome == nil {
@@ -149,7 +175,7 @@ func ResolvePath(getenv func(string) string, userHome func() (string, error)) (s
 	if home == "" {
 		return "", errors.New("user home directory is empty")
 	}
-	return filepath.Join(home, ".config", configDirName, configFileName), nil
+	return filepath.Join(home, ".config", configDirName), nil
 }
 
 // Load reads and parses config.toml from path. Missing, unreadable, corrupt, or

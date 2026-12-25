@@ -49,6 +49,7 @@ type runtimeDeps struct {
 	openTTY          func() (*os.File, *os.File, error)
 	runProgram       func(model tea.Model, in io.Reader, out io.Writer) error
 	configPath       func() (string, error)
+	themesDir        func() (string, error)
 }
 
 func defaultDeps() runtimeDeps {
@@ -78,6 +79,7 @@ func defaultDeps() runtimeDeps {
 			return err
 		},
 		configPath: config.DefaultPath,
+		themesDir:  config.DefaultThemesDir,
 	}
 }
 
@@ -138,7 +140,16 @@ func main() {
 }
 
 func run(args []string, deps runtimeDeps) int {
-	cfg, err := parseFlags(args)
+	var themesDir string
+	var customThemes []theme.Theme
+	if deps.themesDir != nil {
+		if d, dirErr := deps.themesDir(); dirErr == nil {
+			themesDir = d
+			customThemes = theme.LoadCustom(d)
+		}
+	}
+
+	cfg, err := parseFlagsWithCustom(args, customThemes)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			writeUsageWithOpts(deps.stdout, deps.stdoutOpts(cfg))
@@ -263,7 +274,7 @@ func run(args []string, deps runtimeDeps) int {
 	var savedThemeName string
 	var activeTheme *theme.Theme
 	if userCfg.Theme != "" {
-		if th, themeErr := theme.ByName(userCfg.Theme); themeErr == nil {
+		if th, themeErr := theme.ByNameWithCustom(userCfg.Theme, customThemes); themeErr == nil {
 			savedThemeName = th.Name()
 			if !theme.EnvNoColor() {
 				resolved := th
@@ -289,6 +300,8 @@ func run(args []string, deps runtimeDeps) int {
 		ContextRadius: userCfg.ContextRadius,
 		TimeZone:      userCfg.TimeZone,
 		Transparent:   userCfg.Transparent,
+		ThemesDir:     themesDir,
+		CustomThemes:  customThemes,
 	})
 
 	if err := deps.runProgram(model, ttyIn, ttyOut); err != nil {
@@ -547,6 +560,10 @@ finish:
 // by positional paths (in CLI argument order). All files are merged
 // chronologically, with ties broken by that file order.
 func parseFlags(args []string) (cliConfig, error) {
+	return parseFlagsWithCustom(args, nil)
+}
+
+func parseFlagsWithCustom(args []string, customThemes []theme.Theme) (cliConfig, error) {
 	cfg := cliConfig{
 		Buffer:   store.DefaultMaxEntries,
 		MaxBytes: store.DefaultMaxBytes,
@@ -557,7 +574,7 @@ func parseFlags(args []string) (cliConfig, error) {
 
 	var flagFiles stringSliceFlag
 	maxBytes := byteSizeFlag(store.DefaultMaxBytes)
-	var tf themeFlag
+	tf := themeFlag{custom: customThemes}
 	var asciiFlag bool
 
 	fs.Var(&flagFiles, "file", "input log file (repeatable)")
@@ -618,9 +635,10 @@ func parseFlags(args []string) (cliConfig, error) {
 }
 
 type themeFlag struct {
-	set   bool
-	raw   string
-	theme theme.Theme
+	set    bool
+	raw    string
+	theme  theme.Theme
+	custom []theme.Theme
 }
 
 func (f *themeFlag) String() string {
@@ -632,7 +650,7 @@ func (f *themeFlag) Set(val string) error {
 		return fmt.Errorf("theme name cannot be empty; available themes: %s, no-color",
 			strings.Join(theme.BuiltinNames(), ", "))
 	}
-	th, err := theme.ByName(val)
+	th, err := theme.ByNameWithCustom(val, f.custom)
 	if err != nil {
 		return fmt.Errorf("%w, no-color", err)
 	}

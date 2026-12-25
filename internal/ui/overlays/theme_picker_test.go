@@ -33,11 +33,15 @@ func TestThemePickerEntriesFilteringNavigationAndWrapAround(t *testing.T) {
 	tp.SetSize(80, 24)
 	tp.Open(theme.Default(true))
 
-	if tp.VisibleCount() != len(wantThemes) {
-		t.Fatalf("VisibleCount() = %d, want %d", tp.VisibleCount(), len(wantThemes))
+	// 1 ("New Theme…") + 8 built-ins = 9 selectable rows; cursor opens on tracepipe-conduit (index 1).
+	if tp.VisibleCount() != len(wantThemes)+1 {
+		t.Fatalf("VisibleCount() = %d, want %d", tp.VisibleCount(), len(wantThemes)+1)
 	}
 	if tp.CurrentName() != "tracepipe-conduit" {
 		t.Fatalf("CurrentName() = %q, want tracepipe-conduit", tp.CurrentName())
+	}
+	if tp.Cursor() != 1 {
+		t.Fatalf("initial Cursor() = %d, want 1 (tracepipe-conduit below New Theme)", tp.Cursor())
 	}
 
 	// Verify all 8 built-in themes appear in exact order and resolve cleanly.
@@ -57,24 +61,27 @@ func TestThemePickerEntriesFilteringNavigationAndWrapAround(t *testing.T) {
 		}
 	}
 
-	// Single-step MoveDown from last item wraps around to index 0 (tracepipe-conduit).
-	if !tp.MoveDown(1) || tp.Cursor() != 0 {
-		t.Fatalf("MoveDown wrap-around failed: cursor = %d, want 0", tp.Cursor())
+	// Single-step MoveDown from last item wraps around to index 0 ("New Theme…").
+	if !tp.MoveDown(1) || tp.Cursor() != 0 || !tp.SelectedIsNewTheme() {
+		t.Fatalf("MoveDown wrap-around failed: cursor = %d, isNew = %v, want 0/true", tp.Cursor(), tp.SelectedIsNewTheme())
+	}
+	if _, ok := tp.SelectedTheme(); ok {
+		t.Fatal("SelectedTheme() on New Theme row must return false")
 	}
 	// Single-step MoveUp from index 0 wraps around to last item (no-color).
-	if !tp.MoveUp(1) || tp.Cursor() != len(wantThemes)-1 {
-		t.Fatalf("MoveUp wrap-around failed: cursor = %d, want %d", tp.Cursor(), len(wantThemes)-1)
+	if !tp.MoveUp(1) || tp.Cursor() != len(wantThemes) {
+		t.Fatalf("MoveUp wrap-around failed: cursor = %d, want %d", tp.Cursor(), len(wantThemes))
 	}
 
 	// GotoTop / GotoBottom / PageUp / PageDown clamp without wrapping.
-	if !tp.GotoTop() || tp.Cursor() != 0 {
-		t.Fatalf("GotoTop cursor = %d, want 0", tp.Cursor())
+	if !tp.GotoTop() || tp.Cursor() != 0 || !tp.SelectedIsNewTheme() {
+		t.Fatalf("GotoTop cursor = %d (isNew=%v), want 0 (true)", tp.Cursor(), tp.SelectedIsNewTheme())
 	}
 	if tp.GotoTop() {
 		t.Fatal("GotoTop at top should return false")
 	}
-	if !tp.GotoBottom() || tp.Cursor() != len(wantThemes)-1 {
-		t.Fatalf("GotoBottom cursor = %d, want %d", tp.Cursor(), len(wantThemes)-1)
+	if !tp.GotoBottom() || tp.Cursor() != len(wantThemes) {
+		t.Fatalf("GotoBottom cursor = %d, want %d", tp.Cursor(), len(wantThemes))
 	}
 	if tp.GotoBottom() {
 		t.Fatal("GotoBottom at bottom should return false")
@@ -82,8 +89,8 @@ func TestThemePickerEntriesFilteringNavigationAndWrapAround(t *testing.T) {
 	if !tp.PageUp() || tp.Cursor() != 0 {
 		t.Fatalf("PageUp cursor = %d, want 0", tp.Cursor())
 	}
-	if !tp.PageDown() || tp.Cursor() != len(wantThemes)-1 {
-		t.Fatalf("PageDown cursor = %d, want %d", tp.Cursor(), len(wantThemes)-1)
+	if !tp.PageDown() || tp.Cursor() != len(wantThemes) {
+		t.Fatalf("PageDown cursor = %d, want %d", tp.Cursor(), len(wantThemes))
 	}
 
 	// Opening with another active theme positions cursor on it.
@@ -320,4 +327,81 @@ func mustThemeByName(t *testing.T, name string) theme.Theme {
 		t.Fatalf("theme.ByName(%q): %v", name, err)
 	}
 	return th
+}
+
+func TestThemePickerUserSectionFuzzyFilterAndDeleteConfirm(t *testing.T) {
+	aurora := theme.Build(theme.ClonePalette(theme.Default(true).Palette, "aurora"))
+	sunset := theme.Build(theme.ClonePalette(theme.Default(false).Palette, "sunset"))
+
+	tp := NewThemePickerWithTheme(aurora)
+	tp.SetSize(80, 24)
+	tp.OpenWithCustom(aurora, []theme.Theme{sunset, aurora})
+
+	if tp.CustomCount() != 2 {
+		t.Fatalf("CustomCount() = %d, want 2", tp.CustomCount())
+	}
+	if tp.VisibleCount() != 1+8+2 {
+		t.Fatalf("VisibleCount() = %d, want 11", tp.VisibleCount())
+	}
+	if name, ok := tp.SelectedName(); !ok || name != "aurora" || !tp.SelectedIsCustom() {
+		t.Fatalf("opened on custom theme: got (%q, ok=%v, custom=%v)", name, ok, tp.SelectedIsCustom())
+	}
+
+	content, _, _, _ := tp.Render()
+	plain := ingest.StripControl(content)
+	for _, want := range []string{"User ─", "aurora", "current", "ctrl+e edit", "ctrl+x del"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("custom theme picker render missing %q:\n%s", want, plain)
+		}
+	}
+
+	// Fuzzy filter matches non-contiguous characters ("rpm" -> rose-pine-moon, "gvd" -> gruvbox-dark).
+	typeTextIntoThemePicker(&tp, "rpm")
+	if name, ok := tp.SelectedName(); !ok || name != "rose-pine-moon" {
+		t.Fatalf("fuzzy 'rpm' matched (%q, %v), want rose-pine-moon", name, ok)
+	}
+
+	// Clear filter, navigate to built-in, verify delete confirm is refused on built-ins.
+	tp.OpenWithCustom(theme.Default(true), []theme.Theme{aurora, sunset})
+	if tp.EnterDeleteConfirm() {
+		t.Fatal("EnterDeleteConfirm must return false on built-in theme")
+	}
+
+	// Move to "aurora" and test inline delete confirmation in solid, transparent, ASCII, and NO_COLOR.
+	typeTextIntoThemePicker(&tp, "aur")
+	if !tp.SelectedIsCustom() {
+		t.Fatal("expected aurora custom theme selected")
+	}
+	if !tp.EnterDeleteConfirm() || !tp.ConfirmingDelete() || tp.DeletingName() != "aurora" || tp.SelectedDelete() {
+		t.Fatalf("EnterDeleteConfirm unexpected state: confirming=%v name=%q yes=%v",
+			tp.ConfirmingDelete(), tp.DeletingName(), tp.SelectedDelete())
+	}
+	confirmOut, _, _, cur := tp.Render()
+	if cur != nil {
+		t.Error("expected nil cursor during delete confirm")
+	}
+	confirmPlain := ingest.StripControl(confirmOut)
+	if !strings.Contains(confirmPlain, `Delete custom theme "aurora"?`) || !strings.Contains(confirmPlain, "Delete") || !strings.Contains(confirmPlain, "Cancel") {
+		t.Errorf("delete confirm render missing expected text:\n%s", confirmPlain)
+	}
+	tp.ToggleDeleteConfirm()
+	if !tp.SelectedDelete() {
+		t.Error("expected SelectedDelete() == true after toggle")
+	}
+
+	// ASCII + NO_COLOR renders pure ASCII with zero ANSI sequences.
+	tp.SetTheme(theme.NoColor().WithASCII(true))
+	ncConfirm, _, _, _ := tp.Render()
+	if strings.Contains(ncConfirm, "\x1b") {
+		t.Fatalf("NO_COLOR delete confirm emitted ANSI: %q", ncConfirm)
+	}
+	for i := 0; i < len(ncConfirm); i++ {
+		if ncConfirm[i] > 0x7e {
+			t.Fatalf("ASCII delete confirm contained non-ASCII byte 0x%02x", ncConfirm[i])
+		}
+	}
+	tp.CancelDelete()
+	if tp.ConfirmingDelete() {
+		t.Fatal("expected ConfirmingDelete() == false after CancelDelete()")
+	}
 }

@@ -302,8 +302,10 @@ func ResolveASCIIEnv(getenv func(string) string) bool {
 	return false
 }
 
-// ByName resolves a built-in theme by name (case-insensitive). It also accepts
-// "no-color" / "nocolor". An empty name returns tracepipe-conduit.
+// ByName resolves a built-in or registered custom theme by name
+// (case-insensitive). Built-in themes always take precedence over custom
+// themes. It also accepts "no-color" / "nocolor". An empty name returns
+// tracepipe-conduit.
 func ByName(name string) (Theme, error) {
 	key := normalizeName(name)
 	if key == "" {
@@ -312,11 +314,13 @@ func ByName(name string) (Theme, error) {
 	if key == "no-color" || key == "nocolor" {
 		return NoColor(), nil
 	}
-	fn, ok := builtinPalettes[key]
-	if !ok {
-		return Theme{}, fmt.Errorf("unknown theme %q; available themes: %s", name, strings.Join(BuiltinNames(), ", "))
+	if fn, ok := builtinPalettes[key]; ok {
+		return Build(fn()), nil
 	}
-	return Build(fn()), nil
+	if pal, ok := lookupRegisteredCustom(key); ok {
+		return Build(pal), nil
+	}
+	return Theme{}, fmt.Errorf("unknown theme %q; available themes: %s", name, strings.Join(BuiltinNames(), ", "))
 }
 
 // Name returns the theme's canonical identifier.
@@ -352,6 +356,12 @@ func (t Theme) IsDark() bool {
 // IsNoColor reports whether ANSI color and attribute emission is disabled.
 func (t Theme) IsNoColor() bool {
 	return t.Palette.NoColor
+}
+
+// IsCustom reports whether the theme was loaded from or created as a user
+// custom theme rather than one of TracePipe's 8 built-in palettes.
+func (t Theme) IsCustom() bool {
+	return t.Palette.Custom
 }
 
 // IsASCII reports whether pure-ASCII icon and border fallback is active.
