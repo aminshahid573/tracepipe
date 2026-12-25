@@ -97,6 +97,10 @@ type Config struct {
 	// DefaultNoticeDuration (3s).
 	NoticeDuration time.Duration
 
+	// Now returns the current wall-clock time used for default export
+	// filenames. When nil, time.Now is used.
+	Now func() time.Time
+
 	// Theme optionally pins an explicit theme (for example theme.NoColor() or
 	// a named built-in palette). When nil, NewModel respects NO_COLOR and
 	// otherwise tracks light/dark terminal background changes automatically.
@@ -223,6 +227,7 @@ type Model struct {
 	notice             string
 	noticeDuration     time.Duration
 	noticeGen          uint64
+	nowFn              func() time.Time
 	inspectorOpen      bool
 	inspector          inspector.Model
 	servicePickerOpen  bool
@@ -231,6 +236,11 @@ type Model struct {
 	themePicker        overlays.ThemePicker
 	themePrev          theme.Theme
 	themePrevExplicit  bool
+	exportOpen         bool
+	export             overlays.Export
+	exportSource       exportSource
+	exportGen          uint64
+	exportCancel       context.CancelFunc
 	helpOpen           bool
 	help               overlays.Help
 	quitOpen           bool
@@ -258,6 +268,11 @@ func NewModel(cfg Config) Model {
 	noticeDuration := cfg.NoticeDuration
 	if noticeDuration <= 0 {
 		noticeDuration = DefaultNoticeDuration
+	}
+
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
 	}
 
 	var sources []string
@@ -310,10 +325,12 @@ func NewModel(cfg Config) Model {
 		batchInterval:     batchInterval,
 		sparklineInterval: sparklineInterval,
 		noticeDuration:    noticeDuration,
+		nowFn:             nowFn,
 		searchInput:       ti,
 		inspector:         inspector.NewWithTheme(th),
 		servicePicker:     overlays.NewServicePickerWithTheme(th),
 		themePicker:       overlays.NewThemePickerWithTheme(th),
+		export:            overlays.NewExportWithTheme(th),
 		help:              overlays.NewHelpWithTheme(th, keys.HelpSectionsForIcons(th.Icons)),
 		quit:              overlays.NewQuitWithTheme(th),
 	}
@@ -360,6 +377,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.themePickerOpen {
 			return m.updateThemePickerKey(msg)
+		}
+		if m.exportOpen {
+			return m.updateExportKey(msg)
 		}
 		if m.inspectorOpen {
 			return m.updateInspectorKey(msg)
@@ -411,6 +431,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if key.Matches(msg, m.keys.CopyTrace) {
 			return m, m.copySelectedTrace()
 		}
+		if key.Matches(msg, m.keys.Export) {
+			return m, m.openExportDialog()
+		}
 		if key.Matches(msg, m.keys.NextError) {
 			m.jumpError(true)
 			return m, nil
@@ -458,6 +481,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.previewSelectedTheme()
 			return m, cmd
 		}
+		if m.exportOpen {
+			cmd := m.export.UpdateInput(msg)
+			return m, cmd
+		}
 		if m.inspectorOpen {
 			return m, nil
 		}
@@ -494,6 +521,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					m.previewSelectedTheme()
 				}
 			}
+			return m, nil
+		}
+		if m.exportOpen {
 			return m, nil
 		}
 		if m.inspectorOpen {
@@ -539,7 +569,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseClickMsg:
-		if m.quitting || m.quitOpen || m.helpOpen || m.inspectorOpen || m.servicePickerOpen || m.themePickerOpen || msg.Button != tea.MouseLeft {
+		if m.quitting || m.quitOpen || m.helpOpen || m.inspectorOpen || m.servicePickerOpen || m.themePickerOpen || m.exportOpen || msg.Button != tea.MouseLeft {
 			return m, nil
 		}
 		lay := m.currentLayout()
@@ -565,6 +595,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.inspector.SetSize(m.width, m.height)
 		m.servicePicker.SetSize(m.width, m.height)
 		m.themePicker.SetSize(m.width, m.height)
+		m.export.SetSize(m.width, m.height)
 		m.help.SetSize(m.width, m.height)
 		m.resizeSparkline()
 		m.resizeTable()
@@ -644,6 +675,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sparklineGen++
 		return m, waitStoreOrSparklineCmd(m.ctx, m.store.Notify(), m.sparklineInterval, m.sparklineGen, decayActive)
 
+	case ExportResultMsg:
+		return m.handleExportResult(msg)
+
 	case NoticeClearMsg:
 		if !m.quitting && msg.Gen == m.noticeGen {
 			m.notice = ""
@@ -700,6 +734,10 @@ func (m Model) View() tea.View {
 		}
 		if m.themePickerOpen {
 			v.SetContent(m.themePicker.PlainText())
+			return v
+		}
+		if m.exportOpen {
+			v.SetContent(m.export.PlainText())
 			return v
 		}
 		if m.inspectorOpen {
@@ -846,7 +884,7 @@ func (m Model) View() tea.View {
 		bar, cursor := m.renderSearchBar(lay.contentW, lay.marginX, lay.searchY)
 		sections = append(sections, frameRow(bar))
 		lineCount++
-		if m.searchOpen && cursor != nil && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.themePickerOpen && !m.quitOpen {
+		if m.searchOpen && cursor != nil && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.themePickerOpen && !m.exportOpen && !m.quitOpen {
 			v.Cursor = cursor
 		}
 	}
@@ -876,7 +914,7 @@ func (m Model) View() tea.View {
 	}
 
 	baseContent := strings.Join(sections, "\n")
-	if m.inspectorOpen || m.servicePickerOpen || m.themePickerOpen || m.helpOpen || m.quitOpen {
+	if m.inspectorOpen || m.servicePickerOpen || m.themePickerOpen || m.exportOpen || m.helpOpen || m.quitOpen {
 		v.Cursor = nil
 		layers := []*lipgloss.Layer{
 			lipgloss.NewLayer(baseContent).X(0).Y(0).Z(0),
@@ -889,8 +927,16 @@ func (m Model) View() tea.View {
 		if m.servicePickerOpen {
 			if pickerBox, px, py, pCur := m.servicePicker.Render(); pickerBox != "" {
 				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(1))
-				if !m.themePickerOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
+				if !m.themePickerOpen && !m.exportOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
 					v.Cursor = pCur
+				}
+			}
+		}
+		if m.exportOpen {
+			if exportBox, ex, ey, eCur := m.export.Render(); exportBox != "" {
+				layers = append(layers, lipgloss.NewLayer(exportBox).X(ex).Y(ey).Z(2))
+				if !m.themePickerOpen && !m.helpOpen && !m.quitOpen && eCur != nil {
+					v.Cursor = eCur
 				}
 			}
 		}
@@ -988,6 +1034,22 @@ func (m Model) footerHints() []footerHint {
 			{key: "ctrl+c", desc: "quit"},
 		}
 	}
+	if m.exportOpen {
+		if m.export.Stage() == overlays.ExportStageConfirmOverwrite {
+			return []footerHint{
+				{key: ic.ArrowLeft + "/" + ic.ArrowRight + "/tab", desc: "switch"},
+				{key: "enter", desc: "select"},
+				{key: "y/n", desc: "confirm"},
+				{key: "esc", desc: "back"},
+				{key: "ctrl+c", desc: "quit"},
+			}
+		}
+		return []footerHint{
+			{key: "enter", desc: "export"},
+			{key: "esc", desc: "cancel"},
+			{key: "ctrl+c", desc: "quit"},
+		}
+	}
 	if m.inspectorOpen {
 		if m.inspector.Mode() == inspector.ModeRaw {
 			return []footerHint{
@@ -1050,6 +1112,7 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
 			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
+			{key: m.keys.Export.Help().Key, desc: "export"},
 		}
 	}
 
@@ -1066,6 +1129,7 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
 			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
+			{key: m.keys.Export.Help().Key, desc: "export"},
 		}
 	}
 
@@ -1083,6 +1147,7 @@ func (m Model) footerHints() []footerHint {
 				{key: "q", desc: "quit"},
 				{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 				{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
+				{key: m.keys.Export.Help().Key, desc: "export"},
 				{key: m.keys.Context.Help().Key, desc: "context"},
 				{key: "n/N", desc: "error"},
 				{key: m.keys.Confirm.Help().Key, desc: "inspect"},
@@ -1101,6 +1166,7 @@ func (m Model) footerHints() []footerHint {
 			{key: "q", desc: "quit"},
 			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
+			{key: m.keys.Export.Help().Key, desc: "export"},
 			{key: m.keys.Context.Help().Key, desc: "context"},
 			{key: "n/N", desc: "error"},
 		}
@@ -1117,6 +1183,7 @@ func (m Model) footerHints() []footerHint {
 			{key: "q", desc: "quit"},
 			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
+			{key: m.keys.Export.Help().Key, desc: "export"},
 			{key: "n/N", desc: "error"},
 			{key: m.keys.Context.Help().Key, desc: "context"},
 			{key: m.keys.ServicePicker.Help().Key, desc: "services"},
@@ -1136,6 +1203,7 @@ func (m Model) footerHints() []footerHint {
 			{key: "q", desc: "quit"},
 			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
+			{key: m.keys.Export.Help().Key, desc: "export"},
 			{key: "n/N", desc: "error"},
 			{key: m.keys.Context.Help().Key, desc: "context"},
 			{key: m.keys.ServicePicker.Help().Key, desc: "services"},
@@ -1154,6 +1222,7 @@ func (m Model) footerHints() []footerHint {
 		{key: "q", desc: "quit"},
 		{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 		{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
+		{key: m.keys.Export.Help().Key, desc: "export"},
 		{key: "n/N", desc: "error"},
 		{key: m.keys.Context.Help().Key, desc: "context"},
 		{key: m.keys.ServicePicker.Help().Key, desc: "services"},
@@ -1209,7 +1278,7 @@ func (m Model) renderFooter(width int) string {
 	sepW := lipgloss.Width(sepText)
 	space := baseStyle.Render(" ")
 
-	if !m.quitOpen && !m.helpOpen && !m.servicePickerOpen && !m.themePickerOpen && !m.searchOpen && m.notice != "" {
+	if !m.quitOpen && !m.helpOpen && !m.servicePickerOpen && !m.themePickerOpen && !m.exportOpen && !m.searchOpen && m.notice != "" {
 		pad := ""
 		avail := width
 		if width >= 24 {
@@ -1721,6 +1790,7 @@ func (m *Model) setTheme(t theme.Theme) {
 	m.inspector.SetTheme(t)
 	m.servicePicker.SetTheme(t)
 	m.themePicker.SetTheme(t)
+	m.export.SetTheme(t)
 	m.help.SetTheme(t)
 	m.help.SetSections(m.keys.HelpSectionsForIcons(t.Icons))
 	m.quit.SetTheme(t)
@@ -3012,6 +3082,7 @@ func (m Model) openQuitDialog() (tea.Model, tea.Cmd) {
 func (m Model) initiateQuit() (tea.Model, tea.Cmd) {
 	m.quitting = true
 	m.quitOpen = false
+	m.closeExportDialog()
 	m.clearNotice()
 	m.batchPending = false
 	m.batchGen++
@@ -3093,6 +3164,9 @@ func (m Model) updateWaterfallKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case key.Matches(msg, m.keys.CopyTrace):
 		return m, m.copySelectedTrace()
+
+	case key.Matches(msg, m.keys.Export):
+		return m, m.openExportDialog()
 
 	case key.Matches(msg, m.keys.NextError):
 		m.jumpError(true)
