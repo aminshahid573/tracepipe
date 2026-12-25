@@ -17,6 +17,7 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/theme"
+	"github.com/aminshahid573/tracepipe/internal/ui/components/diff"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/inspector"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/sparkline"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/table"
@@ -201,6 +202,7 @@ type Model struct {
 	stats                store.Stats
 	table                table.Model
 	waterfall            waterfall.Model
+	diffView             diff.Model
 	sparkline            sparkline.Model
 	batchInterval        time.Duration
 	batchPending         bool
@@ -233,6 +235,9 @@ type Model struct {
 	exprCancel         *exprEditSnapshot
 	trace              *traceState
 	context            *contextState
+	markA              string
+	markB              string
+	diff               *diffState
 	notice             string
 	noticeDuration     time.Duration
 	noticeGen          uint64
@@ -332,6 +337,7 @@ func NewModel(cfg Config) Model {
 		explicitTheme:     explicitTheme,
 		table:             table.NewWithTheme(th),
 		waterfall:         waterfall.NewWithTheme(th),
+		diffView:          diff.NewWithTheme(th),
 		sparkline:         sparkline.NewWithTheme(th),
 		batchInterval:     batchInterval,
 		sparklineInterval: sparklineInterval,
@@ -410,6 +416,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.exprOpen {
 			return m.updateExprKey(msg)
 		}
+		if m.diffActive() {
+			return m.updateDiffKey(msg)
+		}
 		if m.contextActive() {
 			return m.updateContextKey(msg)
 		}
@@ -456,6 +465,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if key.Matches(msg, m.keys.PinField) {
 			return m, m.openFieldPicker()
+		}
+		if key.Matches(msg, m.keys.MarkTrace) {
+			return m, m.markSelectedTrace()
+		}
+		if key.Matches(msg, m.keys.DiffTraces) {
+			return m, m.openDiff()
 		}
 		if key.Matches(msg, m.keys.NextError) {
 			m.jumpError(true)
@@ -591,6 +606,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.diffActive() {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				m.diffView.ScrollUp(diff.DefaultWheelLines)
+			case tea.MouseWheelDown:
+				m.diffView.ScrollDown(diff.DefaultWheelLines)
+			}
+			return m, nil
+		}
 		if m.waterfallActive() {
 			switch msg.Button {
 			case tea.MouseWheelUp:
@@ -619,6 +643,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if lay.tableHeight > 0 &&
 			msg.X >= lay.marginX && msg.X < lay.marginX+lay.contentW &&
 			msg.Y >= lay.tableY && msg.Y < lay.tableY+lay.tableHeight {
+			if m.diffActive() {
+				m.diffView.ClickRow(msg.Y - lay.tableY)
+				return m, nil
+			}
 			if m.waterfallActive() {
 				m.waterfall.ClickRow(msg.Y - lay.tableY)
 				return m, nil
@@ -801,6 +829,18 @@ func (m Model) View() tea.View {
 			return v
 		}
 		ic := m.theme.Icons
+		if m.diffActive() {
+			var b strings.Builder
+			b.WriteString(m.plainStatusLine())
+			b.WriteString("\n\n")
+			b.WriteString(m.diffView.PlainText())
+			if m.notice != "" {
+				fmt.Fprintf(&b, "\nnotice: %s", sanitizeInline(m.notice))
+			}
+			b.WriteString("\n\nesc back" + ic.Sep + "enter inspect" + ic.Sep + "tab side A/B" + ic.Sep + "y copy" + ic.Sep + "? help" + ic.Sep + "q/ctrl+c quit")
+			v.SetContent(b.String())
+			return v
+		}
 		if m.waterfallActive() {
 			var b strings.Builder
 			b.WriteString(m.plainStatusLine())
@@ -938,7 +978,9 @@ func (m Model) View() tea.View {
 		lineCount++
 	}
 	if lay.showTrace {
-		if m.contextActive() {
+		if m.diffActive() {
+			sections = append(sections, frameRow(m.renderDiffBar(lay.contentW)))
+		} else if m.contextActive() {
 			sections = append(sections, frameRow(m.renderContextBar(lay.contentW)))
 		} else {
 			sections = append(sections, frameRow(m.renderTraceBar(lay.contentW)))
@@ -970,7 +1012,9 @@ func (m Model) View() tea.View {
 		lineCount++
 	}
 	if lay.tableHeight > 0 {
-		if m.waterfallActive() {
+		if m.diffActive() {
+			sections = append(sections, frameBlock(m.diffView.View()))
+		} else if m.waterfallActive() {
 			sections = append(sections, frameBlock(m.waterfall.View()))
 		} else {
 			sections = append(sections, frameBlock(m.table.View()))
@@ -1199,6 +1243,21 @@ func (m Model) footerHints() []footerHint {
 		pauseDesc = "resume"
 	}
 
+	if m.diffActive() {
+		return []footerHint{
+			{key: m.keys.Back.Help().Key, desc: "back"},
+			{key: "j/k", desc: "move"},
+			{key: "n/N", desc: "error"},
+			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
+			{key: "tab", desc: "side A/B"},
+			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
+			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
+			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
+			{key: "q", desc: "quit"},
+			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
+		}
+	}
+
 	if m.contextActive() {
 		return []footerHint{
 			{key: m.keys.Back.Help().Key, desc: "back"},
@@ -1214,6 +1273,8 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 			{key: m.keys.Export.Help().Key, desc: "export"},
 			{key: m.keys.PinField.Help().Key, desc: "pin"},
+			{key: m.keys.MarkTrace.Help().Key, desc: "mark"},
+			{key: m.keys.DiffTraces.Help().Key, desc: "diff"},
 		}
 	}
 
@@ -1231,6 +1292,8 @@ func (m Model) footerHints() []footerHint {
 			{key: "q", desc: "quit"},
 			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 			{key: m.keys.Export.Help().Key, desc: "export"},
+			{key: m.keys.MarkTrace.Help().Key, desc: "mark"},
+			{key: m.keys.DiffTraces.Help().Key, desc: "diff"},
 		}
 	}
 
@@ -1254,6 +1317,8 @@ func (m Model) footerHints() []footerHint {
 				{key: m.keys.Context.Help().Key, desc: "context"},
 				{key: "n/N", desc: "error"},
 				{key: m.keys.Confirm.Help().Key, desc: "inspect"},
+				{key: m.keys.MarkTrace.Help().Key, desc: "mark"},
+				{key: m.keys.DiffTraces.Help().Key, desc: "diff"},
 			}
 		}
 		return []footerHint{
@@ -1274,6 +1339,8 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.PinField.Help().Key, desc: "pin"},
 			{key: m.keys.Context.Help().Key, desc: "context"},
 			{key: "n/N", desc: "error"},
+			{key: m.keys.MarkTrace.Help().Key, desc: "mark"},
+			{key: m.keys.DiffTraces.Help().Key, desc: "diff"},
 		}
 	}
 
@@ -1340,6 +1407,8 @@ func (m Model) footerHints() []footerHint {
 		{key: m.keys.TracePivot.Help().Key, desc: "trace"},
 		{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
 		{key: m.keys.Confirm.Help().Key, desc: "inspect"},
+		{key: m.keys.MarkTrace.Help().Key, desc: "mark"},
+		{key: m.keys.DiffTraces.Help().Key, desc: "diff"},
 		{key: "g/G", desc: "top/bottom"},
 		{key: "ctrl+u/d", desc: ic.Half + " page"},
 	}
@@ -1530,6 +1599,9 @@ func (m Model) plainStatusLine() string {
 		fmt.Fprintf(&b, " %s", chip)
 	}
 	if chip := m.serviceChipLabel(); chip != "" {
+		fmt.Fprintf(&b, " %s", chip)
+	}
+	if chip := m.markChipPlain(); chip != "" {
 		fmt.Fprintf(&b, " %s", chip)
 	}
 	b.WriteString(m.statusMetrics())
@@ -1727,6 +1799,8 @@ func (m Model) renderHeader(width int) string {
 	lvlChipW := lipgloss.Width(lvlChip)
 	svcChip := m.renderServiceChip(width)
 	svcChipW := lipgloss.Width(svcChip)
+	markChip := m.renderMarkChip(width)
+	markChipW := lipgloss.Width(markChip)
 
 	wordmark := st.Wordmark
 	wordmarkW := lipgloss.Width(wordmark)
@@ -1741,6 +1815,9 @@ func (m Model) renderHeader(width int) string {
 	}
 	if svcChipW > 0 {
 		chipReserve += 1 + svcChipW
+	}
+	if markChipW > 0 {
+		chipReserve += 1 + markChipW
 	}
 	showWordmark := width >= 20 && pillW+1+wordmarkW+extrasW+chipReserve <= innerW
 
@@ -1774,49 +1851,52 @@ func (m Model) renderHeader(width int) string {
 		width    int
 		priority int
 	}
-	items := make([]headerItem, 0, 10)
+	items := make([]headerItem, 0, 11)
 	if lvlChipW > 0 {
 		items = append(items, headerItem{rendered: lvlChip, width: lvlChipW, priority: 1})
 	}
 	if svcChipW > 0 {
 		items = append(items, headerItem{rendered: svcChip, width: svcChipW, priority: 2})
 	}
+	if markChipW > 0 {
+		items = append(items, headerItem{rendered: markChip, width: markChipW, priority: 3})
+	}
 	if sparkW := m.sparkline.Width(); sparkW > 0 {
-		items = append(items, headerItem{rendered: m.sparkline.View(), width: sparkW, priority: 7})
+		items = append(items, headerItem{rendered: m.sparkline.View(), width: sparkW, priority: 8})
 	}
 	if m.filterActive() {
 		txt := fmt.Sprintf("matches:%d/%d", m.table.TotalRows(), m.visibleSourceCount())
-		items = append(items, headerItem{rendered: metricStyle.Render(txt), width: lipgloss.Width(txt), priority: 3})
+		items = append(items, headerItem{rendered: metricStyle.Render(txt), width: lipgloss.Width(txt), priority: 4})
 	}
 	{
 		txt := fmt.Sprintf("entries:%d", m.stats.LiveEntries)
-		items = append(items, headerItem{rendered: metricStyle.Render(txt), width: lipgloss.Width(txt), priority: 4})
+		items = append(items, headerItem{rendered: metricStyle.Render(txt), width: lipgloss.Width(txt), priority: 5})
 	}
 	if m.stats.Dropped > 0 {
 		txt := fmt.Sprintf("dropped:%d", m.stats.Dropped)
-		items = append(items, headerItem{rendered: droppedStyle.Render(txt), width: lipgloss.Width(txt), priority: 5})
+		items = append(items, headerItem{rendered: droppedStyle.Render(txt), width: lipgloss.Width(txt), priority: 6})
 	}
 	if evicted := m.stats.EvictedByCount + m.stats.EvictedByBytes; evicted > 0 {
 		txt := fmt.Sprintf("evicted:%d", evicted)
-		items = append(items, headerItem{rendered: evictedStyle.Render(txt), width: lipgloss.Width(txt), priority: 6})
+		items = append(items, headerItem{rendered: evictedStyle.Render(txt), width: lipgloss.Width(txt), priority: 7})
 	}
 	{
 		txt := fmt.Sprintf("traces:%d", m.stats.ActiveTraces)
-		items = append(items, headerItem{rendered: metricStyle.Render(txt), width: lipgloss.Width(txt), priority: 8})
-	}
-	{
-		txt := fmt.Sprintf("total:%d", m.stats.TotalIngested)
 		items = append(items, headerItem{rendered: metricStyle.Render(txt), width: lipgloss.Width(txt), priority: 9})
 	}
 	{
-		txt := "mode:" + m.mode.String()
+		txt := fmt.Sprintf("total:%d", m.stats.TotalIngested)
 		items = append(items, headerItem{rendered: metricStyle.Render(txt), width: lipgloss.Width(txt), priority: 10})
+	}
+	{
+		txt := "mode:" + m.mode.String()
+		items = append(items, headerItem{rendered: metricStyle.Render(txt), width: lipgloss.Width(txt), priority: 11})
 	}
 
 	// Pack items by priority while preserving at least a 1-cell gap after the
 	// left section, then render accepted items in display order.
 	availRight := innerW - leftW - 1
-	var order [10]int
+	var order [11]int
 	for i := range items {
 		order[i] = i
 	}
@@ -1830,7 +1910,7 @@ func (m Model) renderHeader(width int) string {
 		order[j+1] = idx
 	}
 
-	var included [10]bool
+	var included [11]bool
 	rightW := 0
 	rightCount := 0
 	for k := 0; k < len(items); k++ {
@@ -1905,6 +1985,7 @@ func (m *Model) setTheme(t theme.Theme) {
 	m.theme = t
 	m.table.SetTheme(t)
 	m.waterfall.SetTheme(t)
+	m.diffView.SetTheme(t)
 	m.sparkline.SetTheme(t)
 	m.inspector.SetTheme(t)
 	m.servicePicker.SetTheme(t)
@@ -2682,9 +2763,9 @@ func (m *Model) handleNavKey(msg tea.KeyPressMsg) bool {
 func (m Model) currentLayout() screenLayout {
 	hasSources := m.mode == ModeFiles && len(m.sources) > 0
 	hasErr := m.ingestErr != ""
-	showBanner := m.contextActive() || m.traceActive()
-	showSearchBar := !m.waterfallActive() && !m.contextActive() && (m.searchOpen || m.filter.search.Active())
-	showExprBar := !m.waterfallActive() && !m.contextActive() && (m.exprOpen || m.filter.expr.Active())
+	showBanner := m.diffActive() || m.contextActive() || m.traceActive()
+	showSearchBar := !m.diffActive() && !m.waterfallActive() && !m.contextActive() && (m.searchOpen || m.filter.search.Active())
+	showExprBar := !m.diffActive() && !m.waterfallActive() && !m.contextActive() && (m.exprOpen || m.filter.expr.Active())
 	return computeScreenLayout(m.width, m.height, showBanner, showSearchBar, showExprBar, hasSources, hasErr)
 }
 
@@ -2692,6 +2773,7 @@ func (m *Model) resizeTable() {
 	lay := m.currentLayout()
 	m.table.SetSize(lay.contentW, lay.tableHeight)
 	m.waterfall.SetSize(lay.contentW, lay.tableHeight)
+	m.diffView.SetSize(lay.contentW, lay.tableHeight)
 }
 
 func (m *Model) togglePause() {
@@ -2704,6 +2786,17 @@ func (m *Model) togglePause() {
 		m.pausedTotalIngest = m.stats.TotalIngested
 		m.pausedBeforeFollow = m.table.Follow()
 		m.pausedNew = 0
+		m.updateEmptyText()
+		return
+	}
+
+	if m.diffActive() {
+		m.paused = false
+		m.pausedAtSeq = 0
+		m.pausedTotalIngest = 0
+		m.pausedBeforeFollow = false
+		m.pausedNew = 0
+		m.syncFromStore()
 		m.updateEmptyText()
 		return
 	}
@@ -2737,6 +2830,10 @@ func (m *Model) togglePause() {
 }
 
 func (m *Model) updateEmptyText() {
+	if m.diffActive() {
+		m.updateDiffEmptyText()
+		return
+	}
 	if m.contextActive() {
 		if m.paused && m.pausedAtSeq > 0 && pausedRowCount(m.stats, m.pausedAtSeq) == 0 {
 			m.table.SetEmptyText("Pre-pause entries evicted from buffer. Press space to resume or esc to go back.")
@@ -2892,6 +2989,9 @@ func (m *Model) syncFromStore() bool {
 	}
 	if !m.eof {
 		m.syncSparkline()
+	}
+	if m.diffActive() {
+		return m.syncDiffStore(false)
 	}
 	if m.contextActive() {
 		return m.syncContextStore()
@@ -3299,6 +3399,12 @@ func (m Model) updateWaterfallKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case key.Matches(msg, m.keys.Export):
 		return m, m.openExportDialog()
+
+	case key.Matches(msg, m.keys.MarkTrace):
+		return m, m.markSelectedTrace()
+
+	case key.Matches(msg, m.keys.DiffTraces):
+		return m, m.openDiff()
 
 	case key.Matches(msg, m.keys.NextError):
 		m.jumpError(true)

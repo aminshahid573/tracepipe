@@ -24,6 +24,8 @@ type Model struct {
 	contiguous   bool
 	selectedSeq  uint64
 	anchorSeq    uint64
+	markTraceA   string
+	markTraceB   string
 	windowStart  int
 	rows         []store.StoredEntry
 	hasPrevTime  bool
@@ -113,6 +115,19 @@ func (m *Model) SetAnchorSeq(seq uint64) {
 
 // AnchorSeq returns the currently highlighted anchor sequence ID, or 0 if none.
 func (m Model) AnchorSeq() uint64 { return m.anchorSeq }
+
+// SetMarkedTraces sets up to two marked trace correlation IDs displayed in
+// cell 1 of the 2-cell marker column (" A"/">A" and " B"/">B") on non-anchor
+// rows so marked traces remain visible without relying on color alone.
+func (m *Model) SetMarkedTraces(a, b string) {
+	m.markTraceA = a
+	m.markTraceB = b
+}
+
+// MarkedTraces returns the currently marked trace correlation IDs (A, B).
+func (m Model) MarkedTraces() (string, string) {
+	return m.markTraceA, m.markTraceB
+}
 
 // SetPinnedFields sets the ordered list of JSON field paths displayed as extra
 // columns immediately before MESSAGE. Keys are sanitized of control sequences,
