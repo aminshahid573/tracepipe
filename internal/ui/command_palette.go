@@ -9,31 +9,32 @@ import (
 )
 
 const (
-	paletteCmdSearch      = "search"
-	paletteCmdFilterExpr  = "filter_expr"
-	paletteCmdToggleDebug = "toggle_debug"
-	paletteCmdToggleInfo  = "toggle_info"
-	paletteCmdToggleWarn  = "toggle_warn"
-	paletteCmdToggleError = "toggle_error"
-	paletteCmdErrorsOnly  = "errors_only"
-	paletteCmdServices    = "services"
-	paletteCmdTracePivot  = "trace_pivot"
-	paletteCmdWaterfall   = "waterfall"
-	paletteCmdInspect     = "inspect"
-	paletteCmdPause       = "pause"
-	paletteCmdCopyLine    = "copy_line"
-	paletteCmdCopyTrace   = "copy_trace"
-	paletteCmdExport      = "export"
-	paletteCmdPinField    = "pin_field"
-	paletteCmdNextError   = "next_error"
-	paletteCmdPrevError   = "prev_error"
-	paletteCmdContext     = "context"
-	paletteCmdMarkTrace   = "mark_trace"
-	paletteCmdDiffTraces  = "diff_traces"
-	paletteCmdThemes      = "themes"
-	paletteCmdPreferences = "preferences"
-	paletteCmdHelp        = "help"
-	paletteCmdQuit        = "quit"
+	paletteCmdSearch           = "search"
+	paletteCmdFilterExpr       = "filter_expr"
+	paletteCmdToggleDebug      = "toggle_debug"
+	paletteCmdToggleInfo       = "toggle_info"
+	paletteCmdToggleWarn       = "toggle_warn"
+	paletteCmdToggleError      = "toggle_error"
+	paletteCmdErrorsOnly       = "errors_only"
+	paletteCmdServices         = "services"
+	paletteCmdTracePivot       = "trace_pivot"
+	paletteCmdWaterfall        = "waterfall"
+	paletteCmdInspect          = "inspect"
+	paletteCmdPause            = "pause"
+	paletteCmdCopyLine         = "copy_line"
+	paletteCmdCopyTrace        = "copy_trace"
+	paletteCmdExport           = "export"
+	paletteCmdPinField         = "pin_field"
+	paletteCmdNextError        = "next_error"
+	paletteCmdPrevError        = "prev_error"
+	paletteCmdContext          = "context"
+	paletteCmdMarkTrace        = "mark_trace"
+	paletteCmdDiffTraces       = "diff_traces"
+	paletteCmdThemes           = "themes"
+	paletteCmdPreferences      = "preferences"
+	paletteCmdToggleBackground = "toggle_background"
+	paletteCmdHelp             = "help"
+	paletteCmdQuit             = "quit"
 )
 
 // CommandPaletteOpen reports whether the floating command palette modal is open.
@@ -47,6 +48,10 @@ func (m Model) CommandPalette() overlays.CommandPalette {
 }
 
 func (m Model) paletteCommands() []overlays.PaletteCommand {
+	bgName := "Disable Background Color"
+	if m.transparent {
+		bgName = "Enable Background Color"
+	}
 	return []overlays.PaletteCommand{
 		{ID: paletteCmdSearch, Name: "Search Logs", Shortcut: "/"},
 		{ID: paletteCmdFilterExpr, Name: "Filter Expression", Shortcut: "f"},
@@ -71,6 +76,7 @@ func (m Model) paletteCommands() []overlays.PaletteCommand {
 		{ID: paletteCmdDiffTraces, Name: "Diff Marked Traces", Shortcut: "d"},
 		{ID: paletteCmdThemes, Name: "Themes"},
 		{ID: paletteCmdPreferences, Name: "Preferences"},
+		{ID: paletteCmdToggleBackground, Name: bgName},
 		{ID: paletteCmdHelp, Name: "Help", Shortcut: "?"},
 		{ID: paletteCmdQuit, Name: "Quit", Shortcut: "q"},
 	}
@@ -337,6 +343,9 @@ func (m Model) executePaletteCommand(id string) (tea.Model, tea.Cmd) {
 	case paletteCmdPreferences:
 		m.OpenPreferences()
 		return m, nil
+
+	case paletteCmdToggleBackground:
+		return m, m.toggleTransparent()
 
 	case paletteCmdHelp:
 		m.helpOpen = true

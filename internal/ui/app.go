@@ -133,6 +133,10 @@ type Config struct {
 	// TimeZone sets the initial table time display zone ("local" or "utc").
 	// Empty or invalid values fall back to config.TimeZoneLocal.
 	TimeZone config.TimeZone
+
+	// Transparent disables background color SGR fills across chrome,
+	// components, and overlays so the terminal's background shows through.
+	Transparent bool
 }
 
 // StoreUpdatedMsg signals that new data or counters are available in Store.
@@ -236,62 +240,64 @@ type Model struct {
 	// pausedTotalIngest is Store.Stats().TotalIngested at pause time.
 	// pausedNew counts all entries ingested since pausing, including ones
 	// later evicted by ring-buffer count or byte limits.
-	pausedTotalIngest  uint64
-	pausedBeforeFollow bool
-	pausedNew          uint64
-	searchOpen         bool
-	searchRegex        bool
-	searchErr          string
-	searchInput        textinput.Model
-	exprOpen           bool
-	exprErr            string
-	exprInput          textinput.Model
-	filter             filterState
-	preErrorsLevels    filter.LevelFilter
-	hasPreErrorsLevels bool
-	preFilterScroll    *scrollSnapshot
-	editCancel         *searchEditSnapshot
-	exprCancel         *exprEditSnapshot
-	trace              *traceState
-	context            *contextState
-	markA              string
-	markB              string
-	diff               *diffState
-	notice             string
-	noticeDuration     time.Duration
-	noticeGen          uint64
-	nowFn              func() time.Time
-	inspectorOpen      bool
-	inspector          inspector.Model
-	servicePickerOpen  bool
-	servicePicker      overlays.ServicePicker
-	fieldPickerOpen    bool
-	fieldPicker        overlays.FieldPicker
-	themePickerOpen    bool
-	themePicker        overlays.ThemePicker
-	themePrev          theme.Theme
-	themePrevExplicit  bool
-	configPath         string
-	savedTheme         string
-	contextRadius      int
-	timeZone           config.TimeZone
-	preferencesOpen    bool
-	preferences        overlays.Preferences
-	prefPrevRadius     int
-	prefPrevTimeZone   config.TimeZone
-	configSaveGen      uint64
-	exportOpen         bool
-	export             overlays.Export
-	exportSource       exportSource
-	exportGen          uint64
-	exportCancel       context.CancelFunc
-	commandPaletteOpen bool
-	commandPalette     overlays.CommandPalette
-	helpOpen           bool
-	help               overlays.Help
-	quitOpen           bool
-	quit               overlays.Quit
-	quitting           bool
+	pausedTotalIngest   uint64
+	pausedBeforeFollow  bool
+	pausedNew           uint64
+	searchOpen          bool
+	searchRegex         bool
+	searchErr           string
+	searchInput         textinput.Model
+	exprOpen            bool
+	exprErr             string
+	exprInput           textinput.Model
+	filter              filterState
+	preErrorsLevels     filter.LevelFilter
+	hasPreErrorsLevels  bool
+	preFilterScroll     *scrollSnapshot
+	editCancel          *searchEditSnapshot
+	exprCancel          *exprEditSnapshot
+	trace               *traceState
+	context             *contextState
+	markA               string
+	markB               string
+	diff                *diffState
+	notice              string
+	noticeDuration      time.Duration
+	noticeGen           uint64
+	nowFn               func() time.Time
+	inspectorOpen       bool
+	inspector           inspector.Model
+	servicePickerOpen   bool
+	servicePicker       overlays.ServicePicker
+	fieldPickerOpen     bool
+	fieldPicker         overlays.FieldPicker
+	themePickerOpen     bool
+	themePicker         overlays.ThemePicker
+	themePrev           theme.Theme
+	themePrevExplicit   bool
+	configPath          string
+	savedTheme          string
+	contextRadius       int
+	timeZone            config.TimeZone
+	transparent         bool
+	preferencesOpen     bool
+	preferences         overlays.Preferences
+	prefPrevRadius      int
+	prefPrevTimeZone    config.TimeZone
+	prefPrevTransparent bool
+	configSaveGen       uint64
+	exportOpen          bool
+	export              overlays.Export
+	exportSource        exportSource
+	exportGen           uint64
+	exportCancel        context.CancelFunc
+	commandPaletteOpen  bool
+	commandPalette      overlays.CommandPalette
+	helpOpen            bool
+	help                overlays.Help
+	quitOpen            bool
+	quit                overlays.Quit
+	quitting            bool
 }
 
 // NewModel constructs a root Model wired to cfg.
@@ -351,7 +357,8 @@ func NewModel(cfg Config) Model {
 		th = theme.Default(true)
 	}
 	ascii := cfg.ASCII || th.IsASCII()
-	th = th.WithASCII(ascii)
+	transparent := cfg.Transparent || th.IsTransparent()
+	th = th.WithASCII(ascii).WithTransparent(transparent)
 
 	keys := DefaultKeyMap()
 	contextRadius := config.DefaultContextRadius
@@ -382,6 +389,7 @@ func NewModel(cfg Config) Model {
 		savedTheme:        strings.TrimSpace(ingest.StripControl(cfg.SavedTheme)),
 		contextRadius:     contextRadius,
 		timeZone:          tz,
+		transparent:       transparent,
 		table:             tbl,
 		waterfall:         waterfall.NewWithTheme(th),
 		diffView:          diff.NewWithTheme(th),
@@ -439,9 +447,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateQuitKey(msg)
 		}
 		if key.Matches(msg, m.keys.ForceQuit) {
-			if m.preferencesOpen && !m.helpOpen && !m.commandPaletteOpen {
-				return m.initiateQuit()
-			}
 			return m.openQuitDialog()
 		}
 		if m.helpOpen {
@@ -788,12 +793,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.isDark = msg.IsDark()
 		if m.themePickerOpen {
 			if !m.themePrevExplicit {
-				m.themePrev = theme.Default(m.isDark).WithASCII(m.ascii)
+				m.themePrev = theme.Default(m.isDark).WithASCII(m.ascii).WithTransparent(m.transparent)
 			}
 			return m, nil
 		}
 		if !m.explicitTheme {
-			m.setTheme(theme.Default(m.isDark).WithASCII(m.ascii))
+			m.setTheme(theme.Default(m.isDark).WithASCII(m.ascii).WithTransparent(m.transparent))
 		}
 
 	case FilterResultMsg:
@@ -1297,7 +1302,7 @@ func (m Model) footerHints() []footerHint {
 		return []footerHint{
 			{key: ic.ArrowUp + "/" + ic.ArrowDown, desc: "move"},
 			{key: ic.ArrowLeft + "/" + ic.ArrowRight, desc: "change"},
-			{key: "enter", desc: "save"},
+			{key: "enter", desc: "apply"},
 			{key: "esc", desc: "cancel"},
 			{key: "?", desc: "help"},
 			{key: "q", desc: "quit"},
@@ -2134,7 +2139,7 @@ func (m Model) renderHeader(width int) string {
 }
 
 func (m *Model) setTheme(t theme.Theme) {
-	t = t.WithASCII(m.ascii)
+	t = t.WithASCII(m.ascii).WithTransparent(m.transparent)
 	m.theme = t
 	m.table.SetTheme(t)
 	m.waterfall.SetTheme(t)

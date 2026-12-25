@@ -46,6 +46,9 @@ func (m Model) TimeZone() config.TimeZone {
 // when auto light/dark detection is used).
 func (m Model) SavedTheme() string { return m.savedTheme }
 
+// Transparent reports whether background color SGR emission is disabled.
+func (m Model) Transparent() bool { return m.transparent }
+
 // OpenPreferences opens the session Preferences modal and snapshots the
 // current values so pressing esc restores them without writing config.toml.
 func (m *Model) OpenPreferences() {
@@ -54,27 +57,44 @@ func (m *Model) OpenPreferences() {
 	}
 	m.prefPrevRadius = m.ContextRadius()
 	m.prefPrevTimeZone = m.TimeZone()
+	m.prefPrevTransparent = m.transparent
 	m.preferencesOpen = true
 	m.preferences.SetSize(m.width, m.height)
-	m.preferences.Open(m.prefPrevRadius, m.prefPrevTimeZone)
+	m.preferences.Open(m.prefPrevRadius, m.prefPrevTimeZone, m.prefPrevTransparent)
 }
 
 func (m *Model) cancelPreferences() {
 	m.preferencesOpen = false
 	m.setContextRadius(m.prefPrevRadius)
 	m.setTimeZone(m.prefPrevTimeZone)
+	m.setTransparent(m.prefPrevTransparent)
 }
 
 func (m *Model) commitPreferences() tea.Cmd {
 	m.preferencesOpen = false
 	m.setContextRadius(m.preferences.ContextRadius())
 	m.setTimeZone(m.preferences.TimeZone())
+	m.setTransparent(m.preferences.Transparent())
 	return m.saveConfig()
 }
 
 func (m *Model) previewPreferences() {
 	m.setContextRadius(m.preferences.ContextRadius())
 	m.setTimeZone(m.preferences.TimeZone())
+	m.setTransparent(m.preferences.Transparent())
+}
+
+func (m *Model) setTransparent(transparent bool) {
+	if m.transparent == transparent {
+		return
+	}
+	m.transparent = transparent
+	m.setTheme(m.theme.WithTransparent(transparent))
+}
+
+func (m *Model) toggleTransparent() tea.Cmd {
+	m.setTransparent(!m.transparent)
+	return m.saveConfig()
 }
 
 func (m *Model) setContextRadius(radius int) {
@@ -105,9 +125,6 @@ func (m *Model) refreshContextHelpBinding() {
 
 func (m Model) updatePreferencesKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch {
-	case key.Matches(msg, m.keys.ForceQuit):
-		return m.initiateQuit()
-
 	case key.Matches(msg, m.keys.Quit):
 		return m.openQuitDialog()
 
@@ -168,6 +185,7 @@ func (m Model) currentPersistedConfig() config.Config {
 		Theme:         m.savedTheme,
 		ContextRadius: m.ContextRadius(),
 		TimeZone:      m.TimeZone(),
+		Transparent:   m.transparent,
 	}
 }
 

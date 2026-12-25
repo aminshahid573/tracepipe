@@ -92,15 +92,15 @@ Search: plain search is case-insensitive and matches anywhere in the line. Regex
 - Optional SSH demo server using Wish v2.
 
 ## Preferences
-- Zero-config by default: TracePipe runs immediately with no config file.
-- Optional preferences file at `$XDG_CONFIG_HOME/tracepipe/config.toml` (fallback `~/.config/tracepipe/config.toml`) stores `theme`, `context_radius` (1–25, default 5), and `time_zone` (`"local"` or `"utc"`).
-- Written atomically only when the user commits a change in **Themes** or **Preferences** (both opened from `ctrl+p`); cancelling with `esc` restores pre-open values without writing.
+- Zero-config by default: TracePipe runs immediately with no config file (solid theme background, `±5` context radius, local time).
+- Optional preferences file at `$XDG_CONFIG_HOME/tracepipe/config.toml` (fallback `~/.config/tracepipe/config.toml`) stores `theme`, `context_radius` (1–25, default 5), `time_zone` (`"local"` or `"utc"`), and `transparent` (`false` default = solid, `true` = disable background colors).
+- Written atomically only when the user commits a change in **Themes**, **Preferences** (Context radius, Time display, Background: Solid / Transparent), or the **Disable/Enable Background Color** toggle (all opened from `ctrl+p`); cancelling with `esc` restores pre-open values without writing.
 - Missing, unreadable, or invalid config values fall back silently to defaults; deleting the file restores all defaults. `--theme` overrides the saved theme for that run without rewriting `config.toml`.
 
 ## Visual design
 - Restraint: rounded borders, subtle selection and zebra rows.
 - Themes: tracepipe-conduit (default dark), rose-pine-dawn (light), gruvbox-dark, deckard, nostromo, rose-pine, rose-pine-moon, no-color (`NO_COLOR`).
-- Fill the screen with the theme's bgBase background; every foreground and background color comes from a theme role.
+- Fill the screen with the theme's bgBase background by default; every foreground and background color comes from a theme role. Optional transparent mode (`transparent = true`, toggled via `ctrl+p` **Disable/Enable Background Color** or **Preferences**) omits canvas, surface, chrome, zebra, and modal background fills so the terminal background shows through while keeping foreground colors, borders, status pills, buttons, and selection highlights intact.
 - Query terminal background once; pass an explicit theme struct.
 - Levels: DEBUG slate, INFO sky, WARN amber, ERROR rose.
 - Deltas: under 50ms teal, 50 to 500ms amber, over 500ms rose.

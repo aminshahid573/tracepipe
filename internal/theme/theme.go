@@ -221,11 +221,13 @@ func isASCIIString(s string) bool {
 
 // Theme bundles a resolved Palette with pre-built, cached style groups and
 // icon definitions. Models hold a Theme value and rebuild it only when the
-// active theme, ASCII mode, or terminal background changes—never inside View().
+// active theme, ASCII mode, transparent mode, or terminal background
+// changes—never inside View().
 type Theme struct {
-	Palette Palette
-	ASCII   bool
-	Icons   Icons
+	Palette     Palette
+	ASCII       bool
+	Transparent bool
+	Icons       Icons
 
 	Chrome ChromeStyles
 	Status StatusStyles
@@ -357,9 +359,42 @@ func (t Theme) IsASCII() bool {
 	return t.ASCII
 }
 
+// IsTransparent reports whether background color SGR emission is disabled so
+// the host terminal's background shows through.
+func (t Theme) IsTransparent() bool {
+	return t.Transparent
+}
+
+// Bg returns a Lip Gloss style with background c when color and solid
+// background mode are active, or an empty style when NoColor, Transparent, or
+// c == nil.
+func (t Theme) Bg(c color.Color) lipgloss.Style {
+	if t.Palette.NoColor || t.Transparent || c == nil {
+		return lipgloss.NewStyle()
+	}
+	return lipgloss.NewStyle().Background(c)
+}
+
+// On returns a Lip Gloss style with foreground fg and background bg. When
+// NoColor is active it returns an empty style; when Transparent is active it
+// keeps fg and omits Background(bg).
+func (t Theme) On(fg, bg color.Color) lipgloss.Style {
+	if t.Palette.NoColor {
+		return lipgloss.NewStyle()
+	}
+	st := lipgloss.NewStyle()
+	if fg != nil {
+		st = st.Foreground(fg)
+	}
+	if !t.Transparent && bg != nil {
+		st = st.Background(bg)
+	}
+	return st
+}
+
 // WithASCII returns a copy of t configured for Unicode (ascii == false) or
 // pure-ASCII (ascii == true) icons and dialog borders. ASCII mode is
-// orthogonal to color/NoColor mode.
+// orthogonal to color/NoColor and Transparent mode.
 func (t Theme) WithASCII(ascii bool) Theme {
 	t.ASCII = ascii
 	if ascii {
@@ -369,6 +404,16 @@ func (t Theme) WithASCII(ascii bool) Theme {
 	}
 	t.Dialog.Frame = t.Dialog.Frame.Border(t.Icons.Border)
 	return t
+}
+
+// WithTransparent returns a copy of t with background color fills disabled
+// (transparent == true) or enabled (transparent == false), rebuilding cached
+// styles while preserving ASCII and NoColor modes.
+func (t Theme) WithTransparent(transparent bool) Theme {
+	if t.Transparent == transparent {
+		return t
+	}
+	return buildTheme(t.Palette, t.ASCII, transparent)
 }
 
 // ServicePalette returns the theme's deterministic, deduplicated slice of
@@ -512,16 +557,13 @@ func (t Theme) RenderGradientRule(count int, glyph string, from, to, bg color.Co
 		if from != nil {
 			st = st.Foreground(from)
 		}
-		if bg != nil {
+		if !t.Transparent && bg != nil {
 			st = st.Background(bg)
 		}
 		return st.Render(glyph)
 	}
 	stops := lipgloss.Blend1D(count, from, to)
-	base := lipgloss.NewStyle()
-	if bg != nil {
-		base = base.Background(bg)
-	}
+	base := t.Bg(bg)
 	var b strings.Builder
 	b.Grow(count * (len(glyph) + 24))
 	for _, c := range stops {
@@ -543,16 +585,13 @@ func (t Theme) RenderBoldGradientText(text string, from, to, bg color.Color) str
 		if from != nil {
 			st = st.Foreground(from)
 		}
-		if bg != nil {
+		if !t.Transparent && bg != nil {
 			st = st.Background(bg)
 		}
 		return st.Render(text)
 	}
 	stops := lipgloss.Blend1D(len(runes), from, to)
-	base := lipgloss.NewStyle().Bold(true)
-	if bg != nil {
-		base = base.Background(bg)
-	}
+	base := t.Bg(bg).Bold(true)
 	var b strings.Builder
 	b.Grow(len(runes) * 28)
 	for i, r := range runes {

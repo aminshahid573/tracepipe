@@ -100,14 +100,9 @@ func (e *Export) SetTheme(t theme.Theme) {
 		Foreground(p.OnPrimary).
 		Background(p.Primary).
 		Bold(true)
-	e.unselectedBtn = lipgloss.NewStyle().
-		Foreground(p.FgBase).
-		Background(p.BgLessVisible)
+	e.unselectedBtn = t.On(p.FgBase, p.BgLessVisible)
 	e.errStyle = t.Chrome.Error
-	e.warnStyle = lipgloss.NewStyle().
-		Foreground(p.Warning).
-		Background(p.BgBase).
-		Bold(true)
+	e.warnStyle = t.On(p.Warning, p.BgBase).Bold(true)
 }
 
 // SetSize updates the host terminal dimensions.

@@ -288,6 +288,7 @@ func run(args []string, deps runtimeDeps) int {
 		SavedTheme:    savedThemeName,
 		ContextRadius: userCfg.ContextRadius,
 		TimeZone:      userCfg.TimeZone,
+		Transparent:   userCfg.Transparent,
 	})
 
 	if err := deps.runProgram(model, ttyIn, ttyOut); err != nil {
