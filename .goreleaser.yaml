@@ -1,0 +1,74 @@
+version: 2
+
+project_name: tracepipe
+
+builds:
+  - id: tracepipe
+    main: ./cmd/tracepipe
+    binary: tracepipe
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    format_overrides:
+      - goos: windows
+        formats:
+          - zip
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: "checksums.txt"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^docs\\("
+      - "^test:"
+      - "^test\\("
+      - "^chore:"
+      - "^chore\\("
+      - "^ci:"
+      - "^ci\\("
+      - "^style:"
+      - "Merge pull request"
+      - "Merge branch"
+
+brews:
+  - name: tracepipe
+    ids:
+      - default
+    repository:
+      owner: aminshahid573
+      name: homebrew-tracepipe
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Formula
+    commit_author:
+      name: Shahid Amin
+      email: 96911219+aminshahid573@users.noreply.github.com
+    homepage: https://github.com/aminshahid573/tracepipe
+    description: Trace-first terminal explorer for piped JSON logs
+    license: MIT
+    install: |
+      bin.install "tracepipe"
+    test: |
+      assert_match "tracepipe", shell_output("#{bin}/tracepipe --version")

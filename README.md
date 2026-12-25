@@ -30,7 +30,27 @@ Run `tracepipe --demo`, then:
 
 ## Install
 
-Source builds only for now. Release packages and Homebrew are planned later. Requires Go 1.27+.
+Release packages and the Homebrew formula are published on tagged `v*` releases. The main repository must be public for Homebrew to download release archives.
+
+### Homebrew (macOS / Linux)
+
+```sh
+brew install aminshahid573/tracepipe/tracepipe
+```
+
+Or tap first:
+
+```sh
+brew tap aminshahid573/tracepipe && brew install tracepipe
+```
+
+### Prebuilt binaries
+
+Download archives (`linux`, `darwin`, `windows`; `amd64` and `arm64`) and `checksums.txt` from [GitHub Releases](https://github.com/aminshahid573/tracepipe/releases).
+
+### From source
+
+Requires Go 1.27+.
 
 ```sh
 git clone https://github.com/aminshahid573/tracepipe.git
@@ -39,7 +59,7 @@ make build
 ./tracepipe --demo
 ```
 
-See [docs/installation.md](docs/installation.md) for verification targets and static release builds.
+See [docs/installation.md](docs/installation.md) for checksum verification, build checks, and static release builds.
 
 ## Features
 
