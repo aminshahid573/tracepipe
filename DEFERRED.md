@@ -45,6 +45,14 @@
 - Solve in: post-v1 (if persistent user preferences are added)
 - Risk if ignored: Low, users can pass `--theme <name>` on the CLI for repeatable runs.
 
+## [DEF-010] Optional SSH demo server using Wish v2 (skipped for v1)
+- Found during: M5.5
+- Area: cmd/tracepipe/main.go, internal/demo/, internal/ui/
+- What and why: Spec lists an optional read-only SSH demo server (no shell, connection and idle limits) using `charm.land/wish/v2 v2.0.6`. Skipped for v1: it needs a new direct dependency (wish/v2, verified only via `go list -m -versions`, never compiled) plus SSH host-key, auth, listener, connection-limit and idle-timeout handling, for a showcase feature that does not help debug real logs.
+- Solve in: post-v1, only if explicitly requested
+- Constraint: Do not implement or plan in M5 or any v1 milestone without an explicit human instruction naming DEF-010 and overriding this deferral.
+- Risk if ignored: None; `--demo` runs locally and covers the demo goal.
+
 ## [DEF-009] Make built-in table columns removable / pre-checked in the pin picker (REJECTED - DO NOT IMPLEMENT)
 - Found during: M5.1
 - Area: internal/ui/components/table/, internal/ui/overlays/field_picker.go, internal/ui/pin.go
