@@ -109,7 +109,7 @@ func TestInspectorFormattedJSONHighlightingAndOriginalTimestamps(t *testing.T) {
 			name: "zap numeric unix seconds shows raw numeric and interpreted UTC",
 			line: `{"level":"info","ts":1798020001.105,"logger":"auth.jwt","caller":"auth/verify.go:67","msg":"token verified","traceId":"t-zap-001"}`,
 			wantParts: []string{
-				"1798020001.105 -> 2026-12-23T10:00:01.105Z (UTC, ts)",
+				"1798020001.105 → 2026-12-23T10:00:01.105Z (UTC, ts)",
 				"auth.jwt",
 				"t-zap-001",
 				`"ts": 1798020001.105`,
@@ -119,7 +119,7 @@ func TestInspectorFormattedJSONHighlightingAndOriginalTimestamps(t *testing.T) {
 			name: "pino numeric unix millis shows raw numeric and interpreted UTC",
 			line: `{"level":30,"time":1798020003010,"service":"checkout-bff","msg":"completed"}`,
 			wantParts: []string{
-				"1798020003010 -> 2026-12-23T10:00:03.01Z (UTC, time)",
+				"1798020003010 → 2026-12-23T10:00:03.01Z (UTC, time)",
 				"checkout-bff",
 			},
 		},
@@ -829,6 +829,59 @@ func TestInspectorTraceBadgesConsistencyASCIIAndNoColor(t *testing.T) {
 			}
 			if pt := m.PlainText(); !strings.Contains(pt, "Trace: "+wantTrace) {
 				t.Errorf("%s missing %q in PlainText:\n%s", tc.name, "Trace: "+wantTrace, pt)
+			}
+		})
+	}
+}
+
+func TestInspectorNumericTimeArrowUnicodeAndASCII(t *testing.T) {
+	se := makeStoredFromLine(
+		1,
+		`{"__REALTIME_TIMESTAMP":"1798020003010123","PRIORITY":"6","_SYSTEMD_UNIT":"sshd.service","MESSAGE":"Accepted publickey"}`,
+		"journal.jsonl",
+	)
+
+	for _, tc := range []struct {
+		name      string
+		th        theme.Theme
+		wantArrow string
+	}{
+		{"color_unicode", theme.Default(true), "→"},
+		{"nocolor_unicode", theme.NoColor(), "→"},
+		{"color_ascii", theme.Default(true).WithASCII(true), "->"},
+		{"nocolor_ascii", theme.NoColor().WithASCII(true), "->"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewWithTheme(tc.th)
+			m.SetSize(110, 24)
+			m.SetEntry(se)
+
+			content, _, _ := m.Render()
+			if tc.th.IsNoColor() && strings.Contains(content, "\x1b") {
+				t.Fatalf("%s emitted ANSI: %q", tc.name, content)
+			}
+			plain := ingest.StripControl(content)
+			pt := m.PlainText()
+
+			if tc.th.IsASCII() {
+				for i := 0; i < len(plain); i++ {
+					if plain[i] > 0x7e {
+						t.Fatalf("%s rendered non-ASCII byte 0x%02x:\n%s", tc.name, plain[i], plain)
+					}
+				}
+				for i := 0; i < len(pt); i++ {
+					if pt[i] > 0x7e {
+						t.Fatalf("%s PlainText non-ASCII byte 0x%02x:\n%s", tc.name, pt[i], pt)
+					}
+				}
+			}
+
+			wantTime := "1798020003010123 " + tc.wantArrow + " 2026-12-23T10:00:03.010123Z (UTC, __REALTIME_TIMESTAMP)"
+			if !strings.Contains(plain, wantTime) {
+				t.Errorf("%s Render missing %q:\n%s", tc.name, wantTime, plain)
+			}
+			if !strings.Contains(pt, "Time: "+wantTime) {
+				t.Errorf("%s PlainText missing %q:\n%s", tc.name, "Time: "+wantTime, pt)
 			}
 		})
 	}
