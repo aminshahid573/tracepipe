@@ -1,7 +1,5 @@
 # Contributing to TracePipe
 
-Read [AGENTS.md](AGENTS.md) before making changes. It defines the repository's hard rules, architecture boundaries, and workflow.
-
 ## Workflow
 
 1. Scope each change to one task per session.
