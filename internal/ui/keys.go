@@ -25,6 +25,7 @@ type KeyMap struct {
 	MouseSelect     key.Binding
 	Pause           key.Binding
 	Search          key.Binding
+	FilterExpr      key.Binding
 	ToggleRegex     key.Binding
 	ToggleDebug     key.Binding
 	ToggleInfo      key.Binding
@@ -109,6 +110,10 @@ func DefaultKeyMap() KeyMap {
 		Search: key.NewBinding(
 			key.WithKeys("/"),
 			key.WithHelp("/", "search"),
+		),
+		FilterExpr: key.NewBinding(
+			key.WithKeys("f"),
+			key.WithHelp("f", "filter expr"),
 		),
 		ToggleRegex: key.NewBinding(
 			key.WithKeys("ctrl+r"),
@@ -277,6 +282,7 @@ func (k KeyMap) HelpSectionsForIcons(ic theme.Icons) []overlays.HelpSection {
 				k.ErrorsOnly,
 				k.TracePivot,
 				k.Waterfall,
+				k.FilterExpr,
 				k.Context,
 				k.ServicePicker,
 				k.CopyLine,

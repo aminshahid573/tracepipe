@@ -156,10 +156,11 @@ type FilterResultMsg struct {
 }
 
 // filterState is the single filtered-sequence seam feeding the table when any
-// filter is active (search, level toggles, service picker, and future
-// structured filter expressions in M5.2 compose into this same seam).
+// filter is active (search, structured filter expressions, level toggles, and
+// service picker compose into this same seam).
 type filterState struct {
 	search        filter.Search
+	expr          filter.Expression
 	levels        filter.LevelFilter
 	services      filter.ServiceFilter
 	seqs          []uint64
@@ -221,11 +222,15 @@ type Model struct {
 	searchRegex        bool
 	searchErr          string
 	searchInput        textinput.Model
+	exprOpen           bool
+	exprErr            string
+	exprInput          textinput.Model
 	filter             filterState
 	preErrorsLevels    filter.LevelFilter
 	hasPreErrorsLevels bool
 	preFilterScroll    *scrollSnapshot
 	editCancel         *searchEditSnapshot
+	exprCancel         *exprEditSnapshot
 	trace              *traceState
 	context            *contextState
 	notice             string
@@ -333,6 +338,7 @@ func NewModel(cfg Config) Model {
 		noticeDuration:    noticeDuration,
 		nowFn:             nowFn,
 		searchInput:       ti,
+		exprInput:         newExprInput(),
 		inspector:         inspector.NewWithTheme(th),
 		servicePicker:     overlays.NewServicePickerWithTheme(th),
 		fieldPicker:       overlays.NewFieldPickerWithTheme(th),
@@ -342,6 +348,7 @@ func NewModel(cfg Config) Model {
 		quit:              overlays.NewQuitWithTheme(th),
 	}
 	m.applySearchInputStyles()
+	m.applyExprInputStyles()
 	m.syncFromStore()
 	return m
 }
@@ -399,6 +406,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.searchOpen {
 			return m.updateSearchKey(msg)
+		}
+		if m.exprOpen {
+			return m.updateExprKey(msg)
 		}
 		if m.contextActive() {
 			return m.updateContextKey(msg)
@@ -463,6 +473,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd := m.openSearch()
 			return m, cmd
 		}
+		if key.Matches(msg, m.keys.FilterExpr) {
+			cmd := m.openExpr()
+			return m, cmd
+		}
 		if key.Matches(msg, m.keys.Back) {
 			if m.filterActive() {
 				m.clearFiltersAndRestore()
@@ -509,10 +523,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd := m.servicePicker.UpdateInput(msg)
 			return m, cmd
 		}
-		if !m.searchOpen {
-			return m, nil
+		if m.searchOpen {
+			return m.updateSearchInput(msg)
 		}
-		return m.updateSearchInput(msg)
+		if m.exprOpen {
+			return m.updateExprInput(msg)
+		}
+		return m, nil
 
 	case tea.MouseWheelMsg:
 		if m.quitting || m.quitOpen {
@@ -825,6 +842,17 @@ func (m Model) View() tea.View {
 			}
 			b.WriteByte('\n')
 		}
+		if m.exprOpen || m.filter.expr.Active() {
+			query := m.exprInput.Value()
+			if !m.exprOpen {
+				query = m.filter.expr.Raw()
+			}
+			fmt.Fprintf(&b, "filter [EXPR]: %s", sanitizeInline(query))
+			if m.exprOpen && m.exprErr != "" {
+				fmt.Fprintf(&b, " (err: %s)", sanitizeInline(m.exprErr))
+			}
+			b.WriteByte('\n')
+		}
 		if hasSources {
 			fmt.Fprintf(&b, "sources: %s\n", strings.Join(m.sources, ", "))
 		}
@@ -854,6 +882,8 @@ func (m Model) View() tea.View {
 		}
 		if m.searchOpen {
 			b.WriteString("\nenter apply" + ic.Sep + "ctrl+r toggle regex" + ic.Sep + "esc cancel" + ic.Sep + "ctrl+c quit")
+		} else if m.exprOpen {
+			b.WriteString("\nenter apply" + ic.Sep + "esc cancel" + ic.Sep + "ctrl+c quit")
 		} else if m.contextActive() {
 			b.WriteString("\nesc back" + ic.Sep + "n/N error" + ic.Sep + "enter inspect" + ic.Sep + "t trace" + ic.Sep + "w waterfall" + ic.Sep + "? help" + ic.Sep + "q/ctrl+c quit")
 		} else if m.traceActive() {
@@ -916,6 +946,14 @@ func (m Model) View() tea.View {
 		sections = append(sections, frameRow(bar))
 		lineCount++
 		if m.searchOpen && cursor != nil && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.quitOpen {
+			v.Cursor = cursor
+		}
+	}
+	if lay.showExpr {
+		bar, cursor := m.renderExprBar(lay.contentW, lay.marginX, lay.exprY)
+		sections = append(sections, frameRow(bar))
+		lineCount++
+		if m.exprOpen && cursor != nil && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.quitOpen {
 			v.Cursor = cursor
 		}
 	}
@@ -1144,6 +1182,13 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.ForceQuit.Help().Key, desc: m.keys.ForceQuit.Help().Desc},
 		}
 	}
+	if m.exprOpen {
+		return []footerHint{
+			{key: m.keys.Confirm.Help().Key, desc: "apply"},
+			{key: m.keys.Back.Help().Key, desc: "cancel"},
+			{key: m.keys.ForceQuit.Help().Key, desc: m.keys.ForceQuit.Help().Desc},
+		}
+	}
 
 	pauseDesc := "pause"
 	if m.paused {
@@ -1200,6 +1245,7 @@ func (m Model) footerHints() []footerHint {
 				{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 				{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 				{key: m.keys.Export.Help().Key, desc: "export"},
+				{key: m.keys.FilterExpr.Help().Key, desc: "filter"},
 				{key: m.keys.PinField.Help().Key, desc: "pin"},
 				{key: m.keys.Context.Help().Key, desc: "context"},
 				{key: "n/N", desc: "error"},
@@ -1220,6 +1266,7 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 			{key: m.keys.Export.Help().Key, desc: "export"},
+			{key: m.keys.FilterExpr.Help().Key, desc: "filter"},
 			{key: m.keys.PinField.Help().Key, desc: "pin"},
 			{key: m.keys.Context.Help().Key, desc: "context"},
 			{key: "n/N", desc: "error"},
@@ -1238,6 +1285,7 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 			{key: m.keys.Export.Help().Key, desc: "export"},
+			{key: m.keys.FilterExpr.Help().Key, desc: "filter"},
 			{key: m.keys.PinField.Help().Key, desc: "pin"},
 			{key: "n/N", desc: "error"},
 			{key: m.keys.Context.Help().Key, desc: "context"},
@@ -1259,6 +1307,7 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 			{key: m.keys.Export.Help().Key, desc: "export"},
+			{key: m.keys.FilterExpr.Help().Key, desc: "filter"},
 			{key: m.keys.PinField.Help().Key, desc: "pin"},
 			{key: "n/N", desc: "error"},
 			{key: m.keys.Context.Help().Key, desc: "context"},
@@ -1279,6 +1328,7 @@ func (m Model) footerHints() []footerHint {
 		{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 		{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 		{key: m.keys.Export.Help().Key, desc: "export"},
+		{key: m.keys.FilterExpr.Help().Key, desc: "filter"},
 		{key: m.keys.PinField.Help().Key, desc: "pin"},
 		{key: "n/N", desc: "error"},
 		{key: m.keys.Context.Help().Key, desc: "context"},
@@ -1296,6 +1346,9 @@ func (m Model) clearFilterDesc() string {
 	if m.filter.search.Active() {
 		activeKinds++
 	}
+	if m.filter.expr.Active() {
+		activeKinds++
+	}
 	if m.filter.levels.Active() {
 		activeKinds++
 	}
@@ -1308,6 +1361,8 @@ func (m Model) clearFilterDesc() string {
 	switch {
 	case m.filter.search.Active():
 		return "clear search"
+	case m.filter.expr.Active():
+		return "clear filter"
 	case m.filter.levels.Active():
 		return "clear levels"
 	case m.filter.services.Active():
@@ -1335,7 +1390,7 @@ func (m Model) renderFooter(width int) string {
 	sepW := lipgloss.Width(sepText)
 	space := baseStyle.Render(" ")
 
-	if !m.quitOpen && !m.helpOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.searchOpen && m.notice != "" {
+	if !m.quitOpen && !m.helpOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.searchOpen && !m.exprOpen && m.notice != "" {
 		pad := ""
 		avail := width
 		if width >= 24 {
@@ -1408,12 +1463,15 @@ func (m Model) searchChipLabelCapped(maxQueryW int) string {
 }
 
 func (m Model) activeFilterSummary() string {
-	parts := make([]string, 0, 3)
+	parts := make([]string, 0, 4)
 	if lvl := m.levelChipLabel(); lvl != "" {
 		parts = append(parts, lvl)
 	}
 	if svc := m.serviceChipLabel(); svc != "" {
 		parts = append(parts, svc)
+	}
+	if expr := m.exprChipLabel(); expr != "" {
+		parts = append(parts, expr)
 	}
 	if srch := m.searchChipLabel(); srch != "" {
 		parts = append(parts, srch)
@@ -1853,6 +1911,7 @@ func (m *Model) setTheme(t theme.Theme) {
 	m.help.SetSections(m.keys.HelpSectionsForIcons(t.Icons))
 	m.quit.SetTheme(t)
 	m.applySearchInputStyles()
+	m.applyExprInputStyles()
 }
 
 // Theme returns the cached theme currently used by the model.
@@ -2514,12 +2573,16 @@ func (m *Model) clearFiltersAndRestore() {
 	m.searchErr = ""
 	m.searchRegex = false
 	m.searchInput.SetValue("")
+	m.exprErr = ""
+	m.exprInput.SetValue("")
 	m.filter.search = filter.Search{}
+	m.filter.expr = filter.Expression{}
 	m.filter.levels = filter.AllLevels()
 	m.filter.services = filter.AllServices()
 	m.preErrorsLevels = filter.AllLevels()
 	m.hasPreErrorsLevels = false
 	m.applySearchInputStyles()
+	m.applyExprInputStyles()
 
 	m.resetFilterCache()
 	m.resizeTable()
@@ -2533,16 +2596,15 @@ func (m *Model) clearFiltersAndRestore() {
 }
 
 // filterActive reports whether any filter in the single filtered-sequence seam
-// is active (search, level toggles, service picker, and future structured
-// expressions).
+// is active (search, structured expressions, level toggles, or service picker).
 func (m Model) filterActive() bool {
-	return m.filter.levels.Active() || m.filter.services.Active() || m.filter.search.Active()
+	return m.filter.levels.Active() || m.filter.services.Active() || m.filter.expr.Active() || m.filter.search.Active()
 }
 
 // activeFilterMatcher returns the composed predicate for the single
 // filtered-sequence seam in cheapest-first short-circuit order.
 func (m Model) activeFilterMatcher() filter.Matcher {
-	var matchers [3]filter.Matcher
+	var matchers [4]filter.Matcher
 	n := 0
 	if m.filter.levels.Active() {
 		matchers[n] = m.filter.levels
@@ -2550,6 +2612,10 @@ func (m Model) activeFilterMatcher() filter.Matcher {
 	}
 	if m.filter.services.Active() {
 		matchers[n] = m.filter.services
+		n++
+	}
+	if m.filter.expr.Active() {
+		matchers[n] = m.filter.expr
 		n++
 	}
 	if m.filter.search.Active() {
@@ -2614,7 +2680,8 @@ func (m Model) currentLayout() screenLayout {
 	hasErr := m.ingestErr != ""
 	showBanner := m.contextActive() || m.traceActive()
 	showSearchBar := !m.waterfallActive() && !m.contextActive() && (m.searchOpen || m.filter.search.Active())
-	return computeScreenLayout(m.width, m.height, showBanner, showSearchBar, hasSources, hasErr)
+	showExprBar := !m.waterfallActive() && !m.contextActive() && (m.exprOpen || m.filter.expr.Active())
+	return computeScreenLayout(m.width, m.height, showBanner, showSearchBar, showExprBar, hasSources, hasErr)
 }
 
 func (m *Model) resizeTable() {

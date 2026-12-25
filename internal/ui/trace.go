@@ -22,6 +22,7 @@ import (
 // esc to exit trace view restores the exact previous view.
 type traceViewSnapshot struct {
 	search             filter.Search
+	expr               filter.Expression
 	levels             filter.LevelFilter
 	services           filter.ServiceFilter
 	preErrorsLevels    filter.LevelFilter
@@ -135,6 +136,10 @@ func (m *Model) openWaterfall() {
 		m.searchInput.Blur()
 		m.searchErr = ""
 		m.editCancel = nil
+		m.exprOpen = false
+		m.exprInput.Blur()
+		m.exprErr = ""
+		m.exprCancel = nil
 		m.servicePickerOpen = false
 		m.servicePicker.Close()
 
@@ -164,6 +169,7 @@ func (m *Model) enterTrace(entry store.StoredEntry, asWaterfall bool) {
 
 	snap := traceViewSnapshot{
 		search:             m.filter.search,
+		expr:               m.filter.expr,
 		levels:             m.filter.levels,
 		services:           m.filter.services,
 		preErrorsLevels:    m.preErrorsLevels,
@@ -176,17 +182,24 @@ func (m *Model) enterTrace(entry store.StoredEntry, asWaterfall bool) {
 		pending:            m.filter.pending,
 	}
 
-	// Clear active search, level, and service filters so trace/waterfall view
-	// reveals the full request across all services and severity levels.
+	// Clear active search, expression, level, and service filters so
+	// trace/waterfall view reveals the full request across all services and
+	// severity levels.
 	m.searchOpen = false
 	m.searchInput.Blur()
 	m.searchErr = ""
 	m.searchRegex = false
 	m.searchInput.SetValue("")
 	m.editCancel = nil
+	m.exprOpen = false
+	m.exprInput.Blur()
+	m.exprErr = ""
+	m.exprInput.SetValue("")
+	m.exprCancel = nil
 	m.servicePickerOpen = false
 	m.servicePicker.Close()
 	m.filter.search = filter.Search{}
+	m.filter.expr = filter.Expression{}
 	m.filter.levels = filter.AllLevels()
 	m.filter.services = filter.AllServices()
 	m.preErrorsLevels = filter.AllLevels()
@@ -194,6 +207,7 @@ func (m *Model) enterTrace(entry store.StoredEntry, asWaterfall bool) {
 	m.preFilterScroll = nil
 	m.resetFilterCache()
 	m.applySearchInputStyles()
+	m.applyExprInputStyles()
 
 	m.trace = &traceState{
 		id:                  entry.Entry.TraceID,
@@ -245,10 +259,15 @@ func (m *Model) exitTraceView() tea.Cmd {
 	m.searchInput.Blur()
 	m.searchErr = ""
 	m.editCancel = nil
+	m.exprOpen = false
+	m.exprInput.Blur()
+	m.exprErr = ""
+	m.exprCancel = nil
 	m.servicePickerOpen = false
 	m.servicePicker.Close()
 
 	m.filter.search = saved.search
+	m.filter.expr = saved.expr
 	m.filter.levels = saved.levels
 	m.filter.services = saved.services
 	m.preErrorsLevels = saved.preErrorsLevels
@@ -257,7 +276,9 @@ func (m *Model) exitTraceView() tea.Cmd {
 
 	m.searchRegex = saved.search.Regex()
 	m.searchInput.SetValue(saved.search.Query())
+	m.exprInput.SetValue(saved.expr.Raw())
 	m.applySearchInputStyles()
+	m.applyExprInputStyles()
 	m.resizeTable()
 
 	m.table.RestorePosition(saved.scroll.follow, saved.scroll.selectedSeq, saved.scroll.cursor, saved.scroll.offset)
