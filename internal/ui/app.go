@@ -236,6 +236,8 @@ type Model struct {
 	inspector          inspector.Model
 	servicePickerOpen  bool
 	servicePicker      overlays.ServicePicker
+	fieldPickerOpen    bool
+	fieldPicker        overlays.FieldPicker
 	themePickerOpen    bool
 	themePicker        overlays.ThemePicker
 	themePrev          theme.Theme
@@ -333,6 +335,7 @@ func NewModel(cfg Config) Model {
 		searchInput:       ti,
 		inspector:         inspector.NewWithTheme(th),
 		servicePicker:     overlays.NewServicePickerWithTheme(th),
+		fieldPicker:       overlays.NewFieldPickerWithTheme(th),
 		themePicker:       overlays.NewThemePickerWithTheme(th),
 		export:            overlays.NewExportWithTheme(th),
 		help:              overlays.NewHelpWithTheme(th, keys.HelpSectionsForIcons(th.Icons)),
@@ -384,6 +387,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.exportOpen {
 			return m.updateExportKey(msg)
+		}
+		if m.fieldPickerOpen {
+			return m.updateFieldPickerKey(msg)
 		}
 		if m.inspectorOpen {
 			return m.updateInspectorKey(msg)
@@ -438,6 +444,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if key.Matches(msg, m.keys.Export) {
 			return m, m.openExportDialog()
 		}
+		if key.Matches(msg, m.keys.PinField) {
+			return m, m.openFieldPicker()
+		}
 		if key.Matches(msg, m.keys.NextError) {
 			m.jumpError(true)
 			return m, nil
@@ -489,6 +498,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmd := m.export.UpdateInput(msg)
 			return m, cmd
 		}
+		if m.fieldPickerOpen {
+			cmd := m.fieldPicker.UpdateInput(msg)
+			return m, cmd
+		}
 		if m.inspectorOpen {
 			return m, nil
 		}
@@ -528,6 +541,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if m.exportOpen {
+			return m, nil
+		}
+		if m.fieldPickerOpen {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				m.fieldPicker.MoveUp(1)
+			case tea.MouseWheelDown:
+				m.fieldPicker.MoveDown(1)
+			}
 			return m, nil
 		}
 		if m.inspectorOpen {
@@ -573,7 +595,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseClickMsg:
-		if m.quitting || m.quitOpen || m.helpOpen || m.inspectorOpen || m.servicePickerOpen || m.themePickerOpen || m.exportOpen || msg.Button != tea.MouseLeft {
+		if m.quitting || m.quitOpen || m.helpOpen || m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themePickerOpen || m.exportOpen || msg.Button != tea.MouseLeft {
 			return m, nil
 		}
 		lay := m.currentLayout()
@@ -598,6 +620,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.quit.SetSize(m.width, m.height)
 		m.inspector.SetSize(m.width, m.height)
 		m.servicePicker.SetSize(m.width, m.height)
+		m.fieldPicker.SetSize(m.width, m.height)
 		m.themePicker.SetSize(m.width, m.height)
 		m.export.SetSize(m.width, m.height)
 		m.help.SetSize(m.width, m.height)
@@ -744,6 +767,10 @@ func (m Model) View() tea.View {
 			v.SetContent(m.export.PlainText())
 			return v
 		}
+		if m.fieldPickerOpen {
+			v.SetContent(m.fieldPicker.PlainText())
+			return v
+		}
 		if m.inspectorOpen {
 			txt := m.inspector.PlainText()
 			if m.notice != "" {
@@ -888,7 +915,7 @@ func (m Model) View() tea.View {
 		bar, cursor := m.renderSearchBar(lay.contentW, lay.marginX, lay.searchY)
 		sections = append(sections, frameRow(bar))
 		lineCount++
-		if m.searchOpen && cursor != nil && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.themePickerOpen && !m.exportOpen && !m.quitOpen {
+		if m.searchOpen && cursor != nil && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.quitOpen {
 			v.Cursor = cursor
 		}
 	}
@@ -918,7 +945,7 @@ func (m Model) View() tea.View {
 	}
 
 	baseContent := strings.Join(sections, "\n")
-	if m.inspectorOpen || m.servicePickerOpen || m.themePickerOpen || m.exportOpen || m.helpOpen || m.quitOpen {
+	if m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themePickerOpen || m.exportOpen || m.helpOpen || m.quitOpen {
 		v.Cursor = nil
 		layers := []*lipgloss.Layer{
 			lipgloss.NewLayer(baseContent).X(0).Y(0).Z(0),
@@ -931,6 +958,14 @@ func (m Model) View() tea.View {
 		if m.servicePickerOpen {
 			if pickerBox, px, py, pCur := m.servicePicker.Render(); pickerBox != "" {
 				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(1))
+				if !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
+					v.Cursor = pCur
+				}
+			}
+		}
+		if m.fieldPickerOpen {
+			if pickerBox, px, py, pCur := m.fieldPicker.Render(); pickerBox != "" {
+				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(2))
 				if !m.themePickerOpen && !m.exportOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
 					v.Cursor = pCur
 				}
@@ -1054,6 +1089,16 @@ func (m Model) footerHints() []footerHint {
 			{key: "ctrl+c", desc: "quit"},
 		}
 	}
+	if m.fieldPickerOpen {
+		return []footerHint{
+			{key: "enter", desc: "confirm"},
+			{key: "tab", desc: "toggle"},
+			{key: ic.ArrowUp + "/" + ic.ArrowDown, desc: "move"},
+			{key: "esc", desc: "cancel"},
+			{key: "?", desc: "help"},
+			{key: "ctrl+c", desc: "quit"},
+		}
+	}
 	if m.inspectorOpen {
 		if m.inspector.Mode() == inspector.ModeRaw {
 			return []footerHint{
@@ -1065,6 +1110,7 @@ func (m Model) footerHints() []footerHint {
 				{key: "esc", desc: "close"},
 				{key: "?", desc: "help"},
 				{key: "ctrl+c", desc: "quit"},
+				{key: m.keys.PinField.Help().Key, desc: "pin"},
 				{key: "Y", desc: "copy trace"},
 			}
 		}
@@ -1076,6 +1122,7 @@ func (m Model) footerHints() []footerHint {
 			{key: "esc", desc: "close"},
 			{key: "?", desc: "help"},
 			{key: "ctrl+c", desc: "quit"},
+			{key: m.keys.PinField.Help().Key, desc: "pin"},
 			{key: "Y", desc: "copy trace"},
 		}
 	}
@@ -1117,6 +1164,7 @@ func (m Model) footerHints() []footerHint {
 			{key: "q", desc: "quit"},
 			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 			{key: m.keys.Export.Help().Key, desc: "export"},
+			{key: m.keys.PinField.Help().Key, desc: "pin"},
 		}
 	}
 
@@ -1152,6 +1200,7 @@ func (m Model) footerHints() []footerHint {
 				{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 				{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 				{key: m.keys.Export.Help().Key, desc: "export"},
+				{key: m.keys.PinField.Help().Key, desc: "pin"},
 				{key: m.keys.Context.Help().Key, desc: "context"},
 				{key: "n/N", desc: "error"},
 				{key: m.keys.Confirm.Help().Key, desc: "inspect"},
@@ -1171,6 +1220,7 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 			{key: m.keys.Export.Help().Key, desc: "export"},
+			{key: m.keys.PinField.Help().Key, desc: "pin"},
 			{key: m.keys.Context.Help().Key, desc: "context"},
 			{key: "n/N", desc: "error"},
 		}
@@ -1188,6 +1238,7 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 			{key: m.keys.Export.Help().Key, desc: "export"},
+			{key: m.keys.PinField.Help().Key, desc: "pin"},
 			{key: "n/N", desc: "error"},
 			{key: m.keys.Context.Help().Key, desc: "context"},
 			{key: m.keys.ServicePicker.Help().Key, desc: "services"},
@@ -1208,6 +1259,7 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 			{key: m.keys.Export.Help().Key, desc: "export"},
+			{key: m.keys.PinField.Help().Key, desc: "pin"},
 			{key: "n/N", desc: "error"},
 			{key: m.keys.Context.Help().Key, desc: "context"},
 			{key: m.keys.ServicePicker.Help().Key, desc: "services"},
@@ -1227,6 +1279,7 @@ func (m Model) footerHints() []footerHint {
 		{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 		{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 		{key: m.keys.Export.Help().Key, desc: "export"},
+		{key: m.keys.PinField.Help().Key, desc: "pin"},
 		{key: "n/N", desc: "error"},
 		{key: m.keys.Context.Help().Key, desc: "context"},
 		{key: m.keys.ServicePicker.Help().Key, desc: "services"},
@@ -1282,7 +1335,7 @@ func (m Model) renderFooter(width int) string {
 	sepW := lipgloss.Width(sepText)
 	space := baseStyle.Render(" ")
 
-	if !m.quitOpen && !m.helpOpen && !m.servicePickerOpen && !m.themePickerOpen && !m.exportOpen && !m.searchOpen && m.notice != "" {
+	if !m.quitOpen && !m.helpOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.searchOpen && m.notice != "" {
 		pad := ""
 		avail := width
 		if width >= 24 {
@@ -1793,6 +1846,7 @@ func (m *Model) setTheme(t theme.Theme) {
 	m.sparkline.SetTheme(t)
 	m.inspector.SetTheme(t)
 	m.servicePicker.SetTheme(t)
+	m.fieldPicker.SetTheme(t)
 	m.themePicker.SetTheme(t)
 	m.export.SetTheme(t)
 	m.help.SetTheme(t)
@@ -3227,6 +3281,9 @@ func (m Model) updateInspectorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	case key.Matches(msg, m.keys.CopyTrace):
 		return m, m.copySelectedTrace()
+
+	case key.Matches(msg, m.keys.PinField):
+		return m, m.openFieldPicker()
 
 	case key.Matches(msg, m.keys.ToggleRaw):
 		m.inspector.ToggleMode()

@@ -1,6 +1,7 @@
 package table
 
 import (
+	"strings"
 	"time"
 
 	"github.com/aminshahid573/tracepipe/internal/store"
@@ -14,25 +15,26 @@ import (
 // top visible line). View() is pure and deterministic, performing no store
 // access or I/O.
 type Model struct {
-	width       int
-	height      int
-	totalRows   int
-	offset      int
-	cursor      int
-	follow      bool
-	contiguous  bool
-	selectedSeq uint64
-	anchorSeq   uint64
-	windowStart int
-	rows        []store.StoredEntry
-	hasPrevTime bool
-	prevTime    time.Time
-	isDark      bool
-	ascii       bool
-	icons       theme.Icons
-	styles      Styles
-	emptyText   string
-	loc         *time.Location
+	width        int
+	height       int
+	totalRows    int
+	offset       int
+	cursor       int
+	follow       bool
+	contiguous   bool
+	selectedSeq  uint64
+	anchorSeq    uint64
+	windowStart  int
+	rows         []store.StoredEntry
+	hasPrevTime  bool
+	prevTime     time.Time
+	isDark       bool
+	ascii        bool
+	icons        theme.Icons
+	styles       Styles
+	emptyText    string
+	loc          *time.Location
+	pinnedFields []string
 }
 
 // New creates a virtualized table model in follow mode with default styles.
@@ -111,6 +113,45 @@ func (m *Model) SetAnchorSeq(seq uint64) {
 
 // AnchorSeq returns the currently highlighted anchor sequence ID, or 0 if none.
 func (m Model) AnchorSeq() uint64 { return m.anchorSeq }
+
+// SetPinnedFields sets the ordered list of JSON field paths displayed as extra
+// columns immediately before MESSAGE. Keys are sanitized of control sequences,
+// trimmed, and deduplicated while preserving exact case and order.
+func (m *Model) SetPinnedFields(fields []string) {
+	if len(fields) == 0 {
+		m.pinnedFields = nil
+		return
+	}
+	seen := make(map[string]struct{}, len(fields))
+	cleaned := make([]string, 0, len(fields))
+	for _, f := range fields {
+		key := strings.TrimSpace(sanitizeSingleLine(f))
+		if key == "" {
+			continue
+		}
+		if _, dup := seen[key]; dup {
+			continue
+		}
+		seen[key] = struct{}{}
+		cleaned = append(cleaned, key)
+	}
+	if len(cleaned) == 0 {
+		m.pinnedFields = nil
+		return
+	}
+	m.pinnedFields = cleaned
+}
+
+// PinnedFields returns a defensive copy of the active pinned field paths in
+// display order, or nil when no fields are pinned.
+func (m Model) PinnedFields() []string {
+	if len(m.pinnedFields) == 0 {
+		return nil
+	}
+	out := make([]string, len(m.pinnedFields))
+	copy(out, m.pinnedFields)
+	return out
+}
 
 // FetchBounds computes the logical range [fetchStart, end) to read from a
 // backing sequence of length totalRows starting at oldestSeq, along with the

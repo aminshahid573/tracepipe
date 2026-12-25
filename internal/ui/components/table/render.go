@@ -1,8 +1,10 @@
 package table
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,6 +24,14 @@ const (
 
 	deltaFastThreshold = 50 * time.Millisecond
 	deltaSlowThreshold = 500 * time.Millisecond
+
+	pinnedMinTableWidth = 60
+	pinnedMinColWidth   = 8
+	pinnedNarrowPrefW   = 10
+	pinnedMedPrefW      = 12
+	pinnedWidePrefW     = 14
+	minMsgWidthNarrow   = 12
+	minMsgWidthWide     = 16
 )
 
 type colLayout struct {
@@ -31,10 +41,15 @@ type colLayout struct {
 	lvlW       int
 	traceW     int
 	deltaW     int
+	pinnedW    []int
 	msgW       int
 }
 
 func computeColumns(width int) colLayout {
+	return computeColumnsWithPins(width, 0)
+}
+
+func computeColumnsWithPins(width, pinnedCount int) colLayout {
 	if width <= 0 {
 		return colLayout{}
 	}
@@ -94,6 +109,42 @@ func computeColumns(width int) colLayout {
 	if c.msgW < 0 {
 		c.msgW = 0
 	}
+
+	// Allocate pinned columns before MESSAGE while preserving a minimum
+	// readable MESSAGE width (at least 12 cells on 80-col terminals, 16 on
+	// wider terminals). Excess pinned columns are hidden from right to left.
+	if pinnedCount > 0 && width >= pinnedMinTableWidth {
+		minMsgW := minMsgWidthNarrow
+		prefW := pinnedNarrowPrefW
+		if width >= 140 {
+			minMsgW = minMsgWidthWide
+			prefW = pinnedWidePrefW
+		} else if width >= 100 {
+			minMsgW = minMsgWidthWide
+			prefW = pinnedMedPrefW
+		}
+
+		budget := c.msgW - minMsgW
+		maxFit := budget / (pinnedMinColWidth + 1)
+		if maxFit > 0 {
+			count := pinnedCount
+			if count > maxFit {
+				count = maxFit
+			}
+			colW := budget/count - 1
+			if colW > prefW {
+				colW = prefW
+			}
+			if colW < pinnedMinColWidth {
+				colW = pinnedMinColWidth
+			}
+			c.pinnedW = make([]int, count)
+			for i := range count {
+				c.pinnedW[i] = colW
+			}
+			c.msgW -= count * (colW + 1)
+		}
+	}
 	return c
 }
 
@@ -106,7 +157,7 @@ func (m Model) View() string {
 		return ""
 	}
 
-	cols := computeColumns(m.width)
+	cols := computeColumnsWithPins(m.width, len(m.pinnedFields))
 	lines := make([]string, 0, m.height)
 	lines = append(lines, m.renderHeader(cols))
 
@@ -191,6 +242,11 @@ func (m Model) renderHeader(cols colLayout) string {
 	writeCol("LVL", cols.lvlW, false)
 	writeCol("TRACE", cols.traceW, false)
 	writeCol("DELTA", cols.deltaW, true)
+	for i, w := range cols.pinnedW {
+		if i < len(m.pinnedFields) {
+			writeCol(m.pinnedFields[i], w, false)
+		}
+	}
 	writeCol("MESSAGE", cols.msgW, false)
 
 	return m.styles.Header.Render(padRightWithIcons(b.String(), m.width, m.icons))
@@ -307,6 +363,18 @@ func (m Model) renderRow(
 		writeCell(deltaStr, cols.deltaW, true, deltaStyle)
 	}
 
+	// Pinned JSON fields (resolved via parser.LookupField; blank when absent).
+	for i, w := range cols.pinnedW {
+		if i >= len(m.pinnedFields) {
+			break
+		}
+		if val, ok := parser.LookupField(e.Fields, m.pinnedFields[i]); ok {
+			writeCell(formatPinnedValue(val), w, false, rs.pinned)
+		} else {
+			writeCell("", w, false, rs.gap)
+		}
+	}
+
 	// MESSAGE (sanitized single-line message or first line of Raw, with [trunc] marker).
 	if cols.msgW > 0 {
 		msg := formatEntryMessage(e)
@@ -343,6 +411,52 @@ func (m Model) deltaStyle(d time.Duration) lipgloss.Style {
 		return m.styles.DeltaMedium
 	default:
 		return m.styles.DeltaSlow
+	}
+}
+
+// formatPinnedValue converts a decoded JSON field value into a compact,
+// single-line, control-sequence-stripped string in O(1) work for containers.
+func formatPinnedValue(v any) string {
+	switch val := v.(type) {
+	case nil:
+		return "null"
+	case string:
+		return sanitizeSingleLine(val)
+	case json.Number:
+		return sanitizeSingleLine(val.String())
+	case bool:
+		if val {
+			return "true"
+		}
+		return "false"
+	case int:
+		return strconv.Itoa(val)
+	case int64:
+		return strconv.FormatInt(val, 10)
+	case uint64:
+		return strconv.FormatUint(val, 10)
+	case float64:
+		return strconv.FormatFloat(val, 'f', -1, 64)
+	case map[string]any:
+		switch len(val) {
+		case 0:
+			return "{}"
+		case 1:
+			return "{1 key}"
+		default:
+			return fmt.Sprintf("{%d keys}", len(val))
+		}
+	case []any:
+		switch len(val) {
+		case 0:
+			return "[]"
+		case 1:
+			return "[1 item]"
+		default:
+			return fmt.Sprintf("[%d items]", len(val))
+		}
+	default:
+		return sanitizeSingleLine(fmt.Sprint(v))
 	}
 }
 

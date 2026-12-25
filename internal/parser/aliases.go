@@ -118,7 +118,39 @@ var (
 		"start_time",
 		"start",
 	}
+
+	builtinAliasKeys = func() map[string]struct{} {
+		groups := [][]string{
+			timeKeys,
+			levelKeys,
+			messageKeys,
+			serviceKeys,
+			correlationKeys,
+			spanKeys,
+			parentSpanKeys,
+			durationMsKeys,
+			durationKeys,
+		}
+		m := make(map[string]struct{}, 40)
+		for _, g := range groups {
+			for _, k := range g {
+				m[k] = struct{}{}
+			}
+		}
+		return m
+	}()
 )
+
+// IsBuiltinAliasKey reports whether key matches one of TracePipe's canonical
+// normalized field aliases already represented by standard table/trace columns
+// (time, level, message, service, correlation, span, parent span, or duration).
+func IsBuiltinAliasKey(key string) bool {
+	if key == "" {
+		return false
+	}
+	_, ok := builtinAliasKeys[key]
+	return ok
+}
 
 // LookupField returns the value for key in fields. It checks the literal
 // top-level key first (supporting flat dotted keys like "service.name" or
