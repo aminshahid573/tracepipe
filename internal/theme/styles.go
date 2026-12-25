@@ -45,15 +45,17 @@ type StatusStyles struct {
 // TraceStyles holds cached styles for the trace pivot context bar and inline
 // trace ID badges.
 type TraceStyles struct {
-	Bar    lipgloss.Style
-	Badge  lipgloss.Style
-	ID     lipgloss.Style
-	Metric lipgloss.Style
-	Muted  lipgloss.Style
-	Error  lipgloss.Style
-	Sep    lipgloss.Style
-	Badges []lipgloss.Style
-	IDs    []lipgloss.Style
+	Bar       lipgloss.Style
+	Badge     lipgloss.Style
+	SlowBadge lipgloss.Style
+	ID        lipgloss.Style
+	Metric    lipgloss.Style
+	Muted     lipgloss.Style
+	Error     lipgloss.Style
+	Slow      lipgloss.Style
+	Sep       lipgloss.Style
+	Badges    []lipgloss.Style
+	IDs       []lipgloss.Style
 }
 
 // BadgeStyle returns the deterministic cached badge style for correlation ID
@@ -202,6 +204,7 @@ func Build(pal Palette) Theme {
 	pausedInk := ContrastInk(pal.Warning, pal.BgBase, pal.FgBase)
 	eofInk := ContrastInk(pal.BgLessVisible, pal.FgSubtle, pal.BgBase)
 	traceInk := ContrastInk(pal.Accent, pal.BgBase, pal.FgBase)
+	slowInk := ContrastInk(pal.Warning, pal.BgBase, pal.FgBase)
 	exprInk := ContrastInk(pal.Secondary, pal.BgBase, pal.FgBase)
 
 	icons := UnicodeIcons()
@@ -237,13 +240,15 @@ func Build(pal Palette) Theme {
 			ServiceChip:    styleOn(pal.Accent, pal.BgBase).Bold(true),
 		},
 		Trace: TraceStyles{
-			Bar:    styleOn(pal.FgBase, pal.BgLeastVisible),
-			Badge:  styleOn(traceInk, pal.Accent).Bold(true),
-			ID:     styleOn(pal.FgBase, pal.BgLeastVisible).Bold(true),
-			Metric: styleOn(pal.FgSubtle, pal.BgLeastVisible),
-			Muted:  styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
-			Error:  styleOn(pal.Destructive, pal.BgLeastVisible).Bold(true),
-			Sep:    styleOn(pal.Separator, pal.BgLeastVisible),
+			Bar:       styleOn(pal.FgBase, pal.BgLeastVisible),
+			Badge:     styleOn(traceInk, pal.Accent).Bold(true),
+			SlowBadge: styleOn(slowInk, pal.Warning).Bold(true),
+			ID:        styleOn(pal.FgBase, pal.BgLeastVisible).Bold(true),
+			Metric:    styleOn(pal.FgSubtle, pal.BgLeastVisible),
+			Muted:     styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
+			Error:     styleOn(pal.Destructive, pal.BgLeastVisible).Bold(true),
+			Slow:      styleOn(pal.Warning, pal.BgLeastVisible).Bold(true),
+			Sep:       styleOn(pal.Separator, pal.BgLeastVisible),
 		},
 		Search: SearchStyles{
 			Bar:          styleOn(pal.FgBase, pal.BgLeastVisible),
@@ -370,15 +375,17 @@ func buildNoColor(pal Palette) Theme {
 			ServiceChip:    plain,
 		},
 		Trace: TraceStyles{
-			Bar:    plain,
-			Badge:  plain,
-			ID:     plain,
-			Metric: plain,
-			Muted:  plain,
-			Error:  plain,
-			Sep:    plain,
-			Badges: []lipgloss.Style{plain},
-			IDs:    []lipgloss.Style{plain},
+			Bar:       plain,
+			Badge:     plain,
+			SlowBadge: plain,
+			ID:        plain,
+			Metric:    plain,
+			Muted:     plain,
+			Error:     plain,
+			Slow:      plain,
+			Sep:       plain,
+			Badges:    []lipgloss.Style{plain},
+			IDs:       []lipgloss.Style{plain},
 		},
 		Search: SearchStyles{
 			Bar:          plain,

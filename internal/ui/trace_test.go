@@ -1130,3 +1130,301 @@ func TestTraceAndWaterfallBarBadgesConsistencyNarrowASCIIAndNoColor(t *testing.T
 		})
 	}
 }
+
+func appendTimedTrace(st *store.Store, traceID string, base time.Time, totalDur time.Duration, errRoot bool) {
+	authDur := 10 * time.Millisecond
+	if authDur > totalDur/2 {
+		authDur = totalDur / 4
+	}
+	rootLevel := parser.LevelInfo
+	if errRoot {
+		rootLevel = parser.LevelError
+	}
+	st.AppendBatch([]parser.Entry{
+		{
+			Time:         base.Add(authDur),
+			HasTime:      true,
+			Duration:     authDur,
+			HasDuration:  true,
+			Level:        parser.LevelInfo,
+			Service:      "auth",
+			Message:      "verify token",
+			TraceID:      traceID,
+			SpanID:       traceID + "-auth",
+			ParentSpanID: traceID + "-root",
+		},
+		{
+			Time:         base.Add(totalDur),
+			HasTime:      true,
+			StartTime:    base,
+			HasStartTime: true,
+			Duration:     totalDur,
+			HasDuration:  true,
+			Level:        rootLevel,
+			Service:      "api-gateway",
+			Message:      "POST /checkout",
+			TraceID:      traceID,
+			SpanID:       traceID + "-root",
+		},
+	})
+}
+
+func TestModelSlowTraceFlagThresholdViewsThemesAndHeaderBudget(t *testing.T) {
+	base := time.Date(2026, 12, 25, 12, 0, 0, 0, time.UTC)
+
+	t.Run("below_20_traces_and_20_identical_never_slow", func(t *testing.T) {
+		st := store.New(store.Config{MaxEntries: 500, Now: func() time.Time { return base }})
+		// 18 fast (100ms) + 1 huge outlier (900ms) = 19 traces -> still below 20, NEVER slow!
+		for i := 1; i <= 18; i++ {
+			appendTimedTrace(st, fmt.Sprintf("tr-fast-%02d", i), base.Add(time.Duration(i)*time.Second), 100*time.Millisecond, false)
+		}
+		appendTimedTrace(st, "tr-huge-19", base.Add(19*time.Second), 900*time.Millisecond, true)
+
+		m := NewModel(Config{Store: st, Mode: ModeStdin})
+		next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+		m = next.(Model)
+
+		// Follow sits on tr-huge-19. Neither trace view nor waterfall may show SLOW.
+		next, _ = m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+		m = next.(Model)
+		if m.TraceSlow() {
+			t.Fatal("19 traces must not flag SLOW in trace view")
+		}
+		if strings.Contains(ingest.StripControl(m.View().Content), "SLOW") {
+			t.Errorf("19-trace view unexpectedly contained SLOW:\n%s", ingest.StripControl(m.View().Content))
+		}
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'w', Text: "w"})
+		m = next.(Model)
+		if m.TraceSlow() || m.ActiveTrace().Slow {
+			t.Fatal("19 traces must not flag SLOW in waterfall view")
+		}
+		if strings.Contains(ingest.StripControl(m.View().Content), "SLOW") {
+			t.Errorf("19-trace waterfall unexpectedly contained SLOW:\n%s", ingest.StripControl(m.View().Content))
+		}
+
+		// Fresh store with 20 identical 100ms traces -> p95 == 100ms, NO trace flagged SLOW.
+		stEq := store.New(store.Config{MaxEntries: 500, Now: func() time.Time { return base }})
+		for i := 1; i <= 20; i++ {
+			appendTimedTrace(stEq, fmt.Sprintf("tr-eq-%02d", i), base.Add(time.Duration(i)*time.Second), 100*time.Millisecond, false)
+		}
+		mEq := NewModel(Config{Store: stEq, Mode: ModeStdin})
+		next, _ = mEq.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+		mEq = next.(Model)
+		next, _ = mEq.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+		mEq = next.(Model)
+		if mEq.TraceSlow() || mEq.TraceSlowP95() != 100*time.Millisecond {
+			t.Fatalf("20 identical traces: slow=%v p95=%v, want false/100ms", mEq.TraceSlow(), mEq.TraceSlowP95())
+		}
+		if strings.Contains(ingest.StripControl(mEq.View().Content), "SLOW") {
+			t.Errorf("20 identical traces should not render SLOW:\n%s", ingest.StripControl(mEq.View().Content))
+		}
+	})
+
+	t.Run("outlier_above_p95_surfaces_in_trace_waterfall_and_caches_in_update", func(t *testing.T) {
+		st := store.New(store.Config{MaxEntries: 500, Now: func() time.Time { return base }})
+		for i := 1; i <= 20; i++ {
+			appendTimedTrace(st, fmt.Sprintf("tr-base-%02d", i), base.Add(time.Duration(i)*time.Second), 100*time.Millisecond, false)
+		}
+		appendTimedTrace(st, "tr-slow-outlier", base.Add(25*time.Second), 800*time.Millisecond, true)
+
+		m := NewModel(Config{Store: st, Mode: ModeStdin})
+		next, _ := m.Update(tea.WindowSizeMsg{Width: 110, Height: 24})
+		m = next.(Model)
+
+		// Open trace view on tr-slow-outlier (selected in follow mode).
+		next, _ = m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+		m = next.(Model)
+		if !m.TraceSlow() || m.TraceSlowP95() != 100*time.Millisecond {
+			t.Fatalf("slow trace view: slow=%v p95=%v, want true/100ms", m.TraceSlow(), m.TraceSlowP95())
+		}
+		tracePlain := ingest.StripControl(m.View().Content)
+		for _, want := range []string{"TRACE", "SLOW", "#tr-slow-outlier", ">p95:100ms"} {
+			if !strings.Contains(tracePlain, want) {
+				t.Errorf("slow trace view missing %q:\n%s", want, tracePlain)
+			}
+		}
+
+		// Zero-size trace fallback includes [SLOW >p95:100ms].
+		mZero := m
+		next, _ = mZero.Update(tea.WindowSizeMsg{Width: 0, Height: 0})
+		mZero = next.(Model)
+		if z := mZero.View().Content; !strings.Contains(z, "[SLOW >p95:100ms]") {
+			t.Errorf("zero-size slow trace fallback missing [SLOW >p95:100ms]:\n%s", z)
+		}
+
+		// Open waterfall on tr-slow-outlier.
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'w', Text: "w"})
+		m = next.(Model)
+		if !m.TraceSlow() || m.ActiveTrace() == nil || !m.ActiveTrace().Slow {
+			t.Fatalf("slow waterfall: TraceSlow=%v tree=%+v, want slow=true", m.TraceSlow(), m.ActiveTrace())
+		}
+		wfPlain := ingest.StripControl(m.View().Content)
+		for _, want := range []string{"WATERFALL", "SLOW", "#tr-slow-outlier", ">p95:100ms", "[SLOW] 800ms exceeds rolling p95 100ms (21 traces)"} {
+			if !strings.Contains(wfPlain, want) {
+				t.Errorf("slow waterfall view missing %q:\n%s", want, wfPlain)
+			}
+		}
+
+		// Caching invariant: View() must NOT recompute slow stats when Store mutates
+		// without an Update() sync. Reset the store behind the model's back and
+		// verify View() still renders purely from cached model state!
+		st.Reset()
+		cachedView := ingest.StripControl(m.View().Content)
+		if !strings.Contains(cachedView, "SLOW") || !strings.Contains(cachedView, ">p95:100ms") {
+			t.Errorf("View() recomputed from Store instead of using cached state:\n%s", cachedView)
+		}
+	})
+
+	t.Run("themes_ascii_nocolor_explicit_backgrounds_and_80x24_header_budget", func(t *testing.T) {
+		now := base
+		st := store.New(store.Config{MaxEntries: 500, Now: func() time.Time { return now }})
+		for i := 1; i <= 20; i++ {
+			appendTimedTrace(st, fmt.Sprintf("tr-bg-%02d", i), base.Add(time.Duration(i)*time.Second), 100*time.Millisecond, false)
+		}
+		appendTimedTrace(st, "tr-slow-budget", base.Add(25*time.Second), 850*time.Millisecond, true)
+
+		// 1. Verify dark, light, colored ASCII, NO_COLOR, and NO_COLOR+ASCII
+		//    in both trace and waterfall views at 80x24 and 180x50.
+		for _, tc := range []struct {
+			name string
+			th   theme.Theme
+		}{
+			{"dark", theme.Default(true)},
+			{"light", theme.Default(false)},
+			{"color_ascii", theme.Default(true).WithASCII(true)},
+			{"nocolor", theme.NoColor()},
+			{"nocolor_ascii", theme.NoColor().WithASCII(true)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				th := tc.th
+				m := NewModel(Config{Store: st, Mode: ModeStdin, Theme: &th, ASCII: th.IsASCII()})
+				next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+				m = next.(Model)
+				next, _ = m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+				m = next.(Model)
+
+				for _, modeKey := range []struct {
+					label string
+					enter func(Model) Model
+				}{
+					{"trace", func(cur Model) Model { return cur }},
+					{"waterfall", func(cur Model) Model {
+						n, _ := cur.Update(tea.KeyPressMsg{Code: 'w', Text: "w"})
+						return n.(Model)
+					}},
+				} {
+					cur := modeKey.enter(m)
+					for _, sz := range [][2]int{{80, 24}, {180, 50}} {
+						n, _ := cur.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+						cur = n.(Model)
+
+						view := cur.View().Content
+						if th.IsNoColor() && strings.Contains(view, "\x1b") {
+							t.Fatalf("%s/%s %dx%d emitted ANSI escapes:\n%q", tc.name, modeKey.label, sz[0], sz[1], view)
+						}
+						lines := strings.Split(view, "\n")
+						if len(lines) != sz[1] {
+							t.Fatalf("%s/%s %dx%d lines = %d, want %d", tc.name, modeKey.label, sz[0], sz[1], len(lines), sz[1])
+						}
+						for i, line := range lines {
+							if w := lipgloss.Width(line); w != sz[0] {
+								t.Errorf("%s/%s %dx%d line %d width = %d, want %d", tc.name, modeKey.label, sz[0], sz[1], i, w, sz[0])
+							}
+							if !th.IsNoColor() {
+								assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("%s-%s-%dx%d[%d]", tc.name, modeKey.label, sz[0], sz[1], i), line, sz[0])
+							}
+						}
+
+						plain := ingest.StripControl(view)
+						if th.IsASCII() {
+							for i := 0; i < len(plain); i++ {
+								if plain[i] > 0x7e {
+									t.Fatalf("%s/%s %dx%d emitted non-ASCII byte 0x%02x:\n%s", tc.name, modeKey.label, sz[0], sz[1], plain[i], plain)
+								}
+							}
+						}
+
+						wantBadge := "SLOW"
+						if th.IsNoColor() || th.IsASCII() {
+							wantBadge = "[SLOW]"
+						}
+						if !strings.Contains(plain, wantBadge) {
+							t.Errorf("%s/%s %dx%d missing %q:\n%s", tc.name, modeKey.label, sz[0], sz[1], wantBadge, plain)
+						}
+						if !strings.Contains(plain, ">p95:100ms") {
+							t.Errorf("%s/%s %dx%d missing >p95:100ms:\n%s", tc.name, modeKey.label, sz[0], sz[1], plain)
+						}
+						if modeKey.label == "waterfall" {
+							if !strings.Contains(plain, "[SLOW] 850ms exceeds rolling p95 100ms (21 traces)") {
+								t.Errorf("%s/%s %dx%d missing slow warning banner:\n%s", tc.name, modeKey.label, sz[0], sz[1], plain)
+							}
+						}
+					}
+				}
+			})
+		}
+
+		// 2. 80x24 header budget with SLOW, PAUSED +N, matches, and sparkline all visible!
+		dark := theme.Default(true)
+		m := NewModel(Config{Store: st, Mode: ModeStdin, Theme: &dark})
+		next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+		m = next.(Model)
+
+		// Enter slow trace view, apply inner filter ('e' -> matches:1/2), pause,
+		// and ingest 3 new entries so PAUSED +3 new, matches:1/2, sparkline,
+		// and TRACE + SLOW + >p95:100ms are all active simultaneously at 80x24.
+		next, _ = m.Update(tea.KeyPressMsg{Code: 't', Text: "t"})
+		m = next.(Model)
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
+		m = next.(Model)
+		next, _ = m.Update(spaceKeyMsg())
+		m = next.(Model)
+
+		for i := 0; i < 3; i++ {
+			st.Append(parser.Entry{
+				Time:        base.Add(30*time.Second + time.Duration(i)*time.Millisecond),
+				HasTime:     true,
+				Duration:    40 * time.Millisecond,
+				HasDuration: true,
+				Level:       parser.LevelInfo,
+				Service:     "auth",
+				Message:     "post-pause event",
+				TraceID:     fmt.Sprintf("tr-post-%d", i),
+			})
+		}
+		next, _ = m.Update(StoreUpdatedMsg{})
+		m = next.(Model)
+
+		if !m.Paused() || m.PausedNew() != 3 || !m.TraceSlow() || !m.Sparkline().HasActivity() {
+			t.Fatalf("80x24 budget preconditions: paused=%v new=%d slow=%v spark=%v",
+				m.Paused(), m.PausedNew(), m.TraceSlow(), m.Sparkline().HasActivity())
+		}
+
+		view := m.View().Content
+		lines := strings.Split(view, "\n")
+		if len(lines) != 24 {
+			t.Fatalf("80x24 lines = %d, want 24", len(lines))
+		}
+		for i, line := range lines {
+			assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("80x24-budget[%d]", i), line, 80)
+		}
+
+		headerPlain := ingest.StripControl(lines[1])
+		for _, want := range []string{"PAUSED", "+3 new", "matches:1/2"} {
+			if !strings.Contains(headerPlain, want) {
+				t.Errorf("80x24 header missing %q: %q", want, headerPlain)
+			}
+		}
+		sparkPlain := ingest.StripControl(m.Sparkline().View())
+		if sparkPlain == "" || !strings.Contains(headerPlain, sparkPlain) {
+			t.Errorf("80x24 header missing sparkline %q: %q", sparkPlain, headerPlain)
+		}
+
+		traceBarPlain := ingest.StripControl(lines[3])
+		for _, want := range []string{"TRACE", "SLOW", "#tr-slow-", "1/2 events", ">p95:100ms"} {
+			if !strings.Contains(traceBarPlain, want) {
+				t.Errorf("80x24 trace bar missing %q: %q", want, traceBarPlain)
+			}
+		}
+	})
+}

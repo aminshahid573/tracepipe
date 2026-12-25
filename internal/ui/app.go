@@ -819,10 +819,14 @@ func (m Model) View() tea.View {
 		if m.contextActive() {
 			fmt.Fprintf(&b, "CONTEXT %s (%d lines, %s%d)\n", m.contextScopeLabel(), len(m.context.entries), ic.PlusMinus, ContextRadius)
 		} else if m.traceActive() {
+			slowSuffix := ""
+			if m.trace.slow {
+				slowSuffix = fmt.Sprintf(" [SLOW >p95:%s]", formatTraceSpan(m.trace.slowP95))
+			}
 			if m.filterActive() {
-				fmt.Fprintf(&b, "trace #%s (%d/%d events)\n", sanitizeInline(m.trace.id), len(m.trace.filtered), len(m.trace.entries))
+				fmt.Fprintf(&b, "trace #%s%s (%d/%d events)\n", sanitizeInline(m.trace.id), slowSuffix, len(m.trace.filtered), len(m.trace.entries))
 			} else {
-				fmt.Fprintf(&b, "trace #%s (%d events)\n", sanitizeInline(m.trace.id), len(m.trace.entries))
+				fmt.Fprintf(&b, "trace #%s%s (%d events)\n", sanitizeInline(m.trace.id), slowSuffix, len(m.trace.entries))
 			}
 		}
 		if m.searchOpen || m.filter.search.Active() {
