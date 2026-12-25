@@ -59,6 +59,7 @@ var (
 		"timestamp",
 		"@timestamp",
 		"datetime",
+		"__REALTIME_TIMESTAMP",
 	}
 
 	levelKeys = []string{
@@ -66,6 +67,7 @@ var (
 		"lvl",
 		"severity",
 		"log.level",
+		"PRIORITY",
 	}
 
 	messageKeys = []string{
@@ -73,6 +75,7 @@ var (
 		"message",
 		"event",
 		"log.msg",
+		"MESSAGE",
 	}
 
 	serviceKeys = []string{
@@ -80,6 +83,9 @@ var (
 		"service.name",
 		"app",
 		"logger",
+		"_SYSTEMD_UNIT",
+		"SYSLOG_IDENTIFIER",
+		"_COMM",
 	}
 
 	correlationKeys = []string{
@@ -131,7 +137,7 @@ var (
 			durationMsKeys,
 			durationKeys,
 		}
-		m := make(map[string]struct{}, 40)
+		m := make(map[string]struct{}, 48)
 		for _, g := range groups {
 			for _, k := range g {
 				m[k] = struct{}{}

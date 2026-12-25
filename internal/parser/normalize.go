@@ -10,14 +10,16 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 )
 
-// Unix epoch magnitude boundaries for distinguishing Unix seconds from Unix
-// milliseconds (positive values only):
+// Unix epoch magnitude boundaries for distinguishing Unix seconds,
+// milliseconds, and microseconds (positive values only):
 //   - 0 < v < 1e11: Unix seconds (1970-01-01 .. 5138-11-16; e.g. zap 1798020001.105)
 //   - 1e11 <= v < 1e14: Unix milliseconds (1973-03-03 .. 5138-11-16; e.g. pino 1798020003010)
-//   - v <= 0 or v >= 1e14: rejected as out of range for Unix s/ms timestamps.
+//   - 1e14 <= v < 1e17: Unix microseconds (1973-03-03 .. 5138-11-16; e.g. journald 1798020003010123)
+//   - v <= 0 or v >= 1e17: rejected as out of range for Unix s/ms/µs timestamps.
 const (
-	unixMilliThreshold = int64(100_000_000_000)     // 1e11
-	unixMilliMax       = int64(100_000_000_000_000) // 1e14
+	unixMilliThreshold = int64(100_000_000_000)         // 1e11
+	unixMicroThreshold = int64(100_000_000_000_000)     // 1e14
+	unixMicroMax       = int64(100_000_000_000_000_000) // 1e17
 )
 
 // Entry is a normalized log record produced from an ingest.Record.
@@ -206,11 +208,56 @@ func extractLevel(fields map[string]any) Level {
 		if !ok {
 			continue
 		}
+		if k == "PRIORITY" {
+			if lvl, ok := parseSyslogPriority(v); ok {
+				return lvl
+			}
+			continue
+		}
 		if lvl, ok := parseLevelValue(v); ok {
 			return lvl
 		}
 	}
 	return LevelUnknown
+}
+
+// parseSyslogPriority maps journald/syslog RFC 5424 PRIORITY values ("0".."7"
+// or integer 0..7) explicitly without confusing them with pino/Bunyan 10..60:
+//   - 0..3 (emerg, alert, crit, err) -> ERROR
+//   - 4 (warning)                    -> WARN
+//   - 5..6 (notice, info)            -> INFO
+//   - 7 (debug)                      -> DEBUG
+func parseSyslogPriority(v any) (Level, bool) {
+	var code int64
+	switch val := v.(type) {
+	case string:
+		trimmed := strings.TrimSpace(val)
+		if len(trimmed) != 1 || trimmed[0] < '0' || trimmed[0] > '7' {
+			return LevelUnknown, false
+		}
+		code = int64(trimmed[0] - '0')
+	case json.Number:
+		n, ok := jsonNumberInt(val)
+		if !ok || n < 0 || n > 7 {
+			return LevelUnknown, false
+		}
+		code = n
+	default:
+		return LevelUnknown, false
+	}
+
+	switch code {
+	case 0, 1, 2, 3:
+		return LevelError, true
+	case 4:
+		return LevelWarn, true
+	case 5, 6:
+		return LevelInfo, true
+	case 7:
+		return LevelDebug, true
+	default:
+		return LevelUnknown, false
+	}
 }
 
 // parseLevelValue normalizes string, numeric, and numeric-string levels.
@@ -400,16 +447,18 @@ func parseTimeString(s string) (time.Time, bool) {
 		return ts, true
 	}
 
-	// Fallback for stringified Unix seconds or milliseconds.
+	// Fallback for stringified Unix seconds, milliseconds, or microseconds.
 	return parseUnixNumber(trimmed)
 }
 
-// parseUnixNumber parses a positive Unix timestamp in seconds or milliseconds.
+// parseUnixNumber parses a positive Unix timestamp in seconds, milliseconds, or
+// microseconds.
 //
 // Magnitude rule:
-//   - 0 < whole < 1e11  -> Unix seconds (with exact fractional nanoseconds when written in decimal)
+//   - 0 < whole < 1e11     -> Unix seconds (with exact fractional nanoseconds when written in decimal)
 //   - 1e11 <= whole < 1e14 -> Unix milliseconds (with exact sub-ms nanoseconds when written in decimal)
-//   - <= 0 or >= 1e14   -> rejected
+//   - 1e14 <= whole < 1e17 -> Unix microseconds (with exact sub-µs nanoseconds when written in decimal)
+//   - <= 0 or >= 1e17      -> rejected
 func parseUnixNumber(raw string) (time.Time, bool) {
 	s := strings.TrimSpace(raw)
 	if s == "" || s[0] == '-' || s[0] == '+' {
@@ -417,7 +466,8 @@ func parseUnixNumber(raw string) (time.Time, bool) {
 	}
 
 	// Fast, exact decimal path without float64 rounding drift (handles e.g.
-	// zap's 1798020001.105 and pino's 1798020003010).
+	// zap's 1798020001.105, pino's 1798020003010, and journald's
+	// 1798020003010123).
 	if !strings.ContainsAny(s, "eE") {
 		intPart := s
 		fracPart := ""
@@ -435,8 +485,14 @@ func parseUnixNumber(raw string) (time.Time, bool) {
 		if err != nil {
 			return time.Time{}, false
 		}
-		if whole >= unixMilliMax {
+		if whole >= unixMicroMax {
 			return time.Time{}, false
+		}
+		if whole >= unixMicroThreshold {
+			sec := whole / 1_000_000
+			remUs := whole % 1_000_000
+			subNs := parseFracDigits(fracPart, 3) // fractional µs -> ns (up to 3 digits)
+			return time.Unix(sec, remUs*int64(time.Microsecond)+subNs).UTC(), true
 		}
 		if whole >= unixMilliThreshold {
 			sec := whole / 1000
@@ -452,13 +508,19 @@ func parseUnixNumber(raw string) (time.Time, bool) {
 		return time.Unix(whole, nsec).UTC(), true
 	}
 
-	// Scientific notation fallback (e.g. 1.79802000301e+12).
+	// Scientific notation fallback (e.g. 1.79802000301e+12 or 1.798020003010123e+15).
 	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 || f >= float64(unixMilliMax) {
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 || f >= float64(unixMicroMax) {
 		return time.Time{}, false
 	}
+	if f >= float64(unixMicroThreshold) {
+		us := math.Floor(f)
+		usInt := int64(us)
+		subNs := int64(math.Round((f - us) * float64(time.Microsecond)))
+		return time.Unix(usInt/1_000_000, (usInt%1_000_000)*int64(time.Microsecond)+subNs).UTC(), true
+	}
 	if f >= float64(unixMilliThreshold) {
-		// All integers up to unixMilliMax (1e14) are exact in float64 (< 2^53).
+		// All integers up to unixMicroThreshold (1e14) are exact in float64 (< 2^53).
 		ms := math.Floor(f)
 		msInt := int64(ms)
 		subNs := int64(math.Round((f - ms) * float64(time.Millisecond)))
