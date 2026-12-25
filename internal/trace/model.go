@@ -75,6 +75,12 @@ type Trace struct {
 	OrphanCount      int
 	DuplicateIDCount int
 	CycleBreakCount  int
+
+	// Slow-trace flag derived from rolling p95 latency (active once at least
+	// store.MinSlowTraces completed traces have been observed).
+	Slow            bool
+	SlowP95         time.Duration
+	SlowSampleCount int
 }
 
 // SpanCount returns the total number of spans in t (0 if t is nil).
@@ -83,4 +89,56 @@ func (t *Trace) SpanCount() int {
 		return 0
 	}
 	return len(t.Spans)
+}
+
+// EffectiveDuration returns the trace's measurable duration using the same
+// completion rule as store.SlowTracker: either a resolved timeline spanning at
+// least one explicit duration or at least two timed spans, or the maximum
+// explicit span duration when timestamps are absent.
+func (t *Trace) EffectiveDuration() (time.Duration, bool) {
+	if t == nil || len(t.Spans) == 0 {
+		return 0, false
+	}
+	if t.HasTimeline {
+		if t.HasDurations {
+			return t.Duration, true
+		}
+		timed := 0
+		for _, s := range t.Spans {
+			if s.HasTiming {
+				timed++
+				if timed >= 2 {
+					return t.Duration, true
+				}
+			}
+		}
+		return 0, false
+	}
+	if !t.HasDurations {
+		return 0, false
+	}
+	var maxDur time.Duration
+	for _, s := range t.Spans {
+		if !s.IsPoint && s.Duration > maxDur {
+			maxDur = s.Duration
+		}
+	}
+	return maxDur, true
+}
+
+// ApplySlow evaluates t against stats and caches Slow, SlowP95, and
+// SlowSampleCount on t so callers never recompute slow detection in View().
+func (t *Trace) ApplySlow(stats store.SlowStats) {
+	if t == nil {
+		return
+	}
+	t.Slow = false
+	t.SlowP95 = stats.P95
+	t.SlowSampleCount = stats.CompletedTraces
+	if !stats.Ready {
+		return
+	}
+	if dur, ok := t.EffectiveDuration(); ok && stats.IsSlow(dur) {
+		t.Slow = true
+	}
 }

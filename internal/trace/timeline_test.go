@@ -340,3 +340,70 @@ func TestSelfTimeClampingAndUnion(t *testing.T) {
 		}
 	})
 }
+
+func TestTraceApplySlowAndEffectiveDuration(t *testing.T) {
+	t0 := baseTime()
+
+	// Nil receiver must not panic.
+	var nilTrace *Trace
+	nilTrace.ApplySlow(store.SlowStats{CompletedTraces: 25, P95: 100 * time.Millisecond, Ready: true})
+	if _, ok := nilTrace.EffectiveDuration(); ok {
+		t.Fatal("nilTrace.EffectiveDuration() ok = true, want false")
+	}
+
+	// Standard timed trace (620ms).
+	slowTrace := Build("tr-slow", []store.StoredEntry{
+		makeStored(1, parser.Entry{
+			TraceID:      "tr-slow",
+			SpanID:       "root",
+			StartTime:    t0,
+			HasStartTime: true,
+			Duration:     620 * time.Millisecond,
+			HasDuration:  true,
+		}),
+	})
+
+	// Below 20 completed traces -> never flagged slow.
+	slowTrace.ApplySlow(store.SlowStats{CompletedTraces: 19, P95: 0, Ready: false})
+	if slowTrace.Slow || slowTrace.SlowSampleCount != 19 {
+		t.Fatalf("below threshold ApplySlow: slow=%v samples=%d, want false/19", slowTrace.Slow, slowTrace.SlowSampleCount)
+	}
+
+	// Equal to p95 -> not flagged slow.
+	slowTrace.ApplySlow(store.SlowStats{CompletedTraces: 20, P95: 620 * time.Millisecond, Ready: true})
+	if slowTrace.Slow {
+		t.Fatal("trace equal to p95 must not be flagged slow")
+	}
+
+	// Strictly greater than p95 -> flagged slow.
+	slowTrace.ApplySlow(store.SlowStats{CompletedTraces: 21, P95: 100 * time.Millisecond, Ready: true})
+	if !slowTrace.Slow || slowTrace.SlowP95 != 100*time.Millisecond || slowTrace.SlowSampleCount != 21 {
+		t.Fatalf("above p95 ApplySlow: slow=%v p95=%v samples=%d, want true/100ms/21",
+			slowTrace.Slow, slowTrace.SlowP95, slowTrace.SlowSampleCount)
+	}
+
+	// Single point marker without duration has no measurable duration -> never slow.
+	pointOnly := Build("tr-point", []store.StoredEntry{
+		makeStored(1, parser.Entry{TraceID: "tr-point", Time: t0, HasTime: true}),
+	})
+	if _, ok := pointOnly.EffectiveDuration(); ok {
+		t.Fatal("single point marker EffectiveDuration() ok = true, want false")
+	}
+	pointOnly.ApplySlow(store.SlowStats{CompletedTraces: 25, P95: 0, Ready: true})
+	if pointOnly.Slow {
+		t.Fatal("single point marker must not be flagged slow")
+	}
+
+	// Untimed trace with explicit durations uses max span duration.
+	untimedDur := Build("tr-untimed-dur", []store.StoredEntry{
+		makeStored(1, parser.Entry{TraceID: "tr-untimed-dur", Duration: 50 * time.Millisecond, HasDuration: true}),
+		makeStored(2, parser.Entry{TraceID: "tr-untimed-dur", Duration: 300 * time.Millisecond, HasDuration: true}),
+	})
+	if d, ok := untimedDur.EffectiveDuration(); !ok || d != 300*time.Millisecond {
+		t.Fatalf("untimed EffectiveDuration() = (%v, %v), want (300ms, true)", d, ok)
+	}
+	untimedDur.ApplySlow(store.SlowStats{CompletedTraces: 20, P95: 100 * time.Millisecond, Ready: true})
+	if !untimedDur.Slow {
+		t.Fatal("untimed duration-only trace above p95 should be flagged slow")
+	}
+}

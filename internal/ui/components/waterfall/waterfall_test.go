@@ -936,3 +936,97 @@ func TestWaterfallServiceColorsSelectionAndASCIIFallback(t *testing.T) {
 		})
 	}
 }
+
+func TestWaterfallSlowBannerThemesASCIINoColorAndTinySizes(t *testing.T) {
+	sgrBG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("48;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+	sgrFG := func(c interface {
+		RGBA() (uint32, uint32, uint32, uint32)
+	}) string {
+		r, g, b, _ := c.RGBA()
+		return fmt.Sprintf("38;2;%d;%d;%d", r>>8, g>>8, b>>8)
+	}
+
+	tr := loadSpansFixtureTrace(t, "a94f1c8e2b0d4f7a91c3e5b7d9f1a2c2")
+	tr.ApplySlow(store.SlowStats{
+		CompletedTraces: 21,
+		P95:             120 * time.Millisecond,
+		Ready:           true,
+	})
+	if !tr.Slow {
+		t.Fatal("expected fixture trace (620ms) to be flagged slow above 120ms p95")
+	}
+
+	for _, tc := range []struct {
+		name string
+		th   theme.Theme
+	}{
+		{"dark", theme.Default(true)},
+		{"light", theme.Default(false)},
+		{"color_ascii", theme.Default(true).WithASCII(true)},
+		{"nocolor", theme.NoColor()},
+		{"nocolor_ascii", theme.NoColor().WithASCII(true)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewWithTheme(tc.th)
+			m.SetSize(100, 18)
+			m.SetTraceWithAnchor(tr, 0)
+
+			banners := m.BannerLines()
+			if len(banners) == 0 || !strings.Contains(banners[0], "[SLOW] 620ms exceeds rolling p95 120ms (21 traces)") {
+				t.Fatalf("%s banners = %v, want [SLOW] 620ms exceeds rolling p95 120ms (21 traces)", tc.name, banners)
+			}
+
+			out := m.View()
+			if tc.th.IsNoColor() && strings.Contains(out, "\x1b") {
+				t.Fatalf("%s emitted ANSI: %q", tc.name, out)
+			}
+			lines := strings.Split(out, "\n")
+			if len(lines) != 18 {
+				t.Fatalf("%s lines = %d, want 18", tc.name, len(lines))
+			}
+
+			bannerLine := lines[0]
+			if w := lipgloss.Width(bannerLine); w != 100 {
+				t.Errorf("%s banner line width = %d, want 100", tc.name, w)
+			}
+			if !tc.th.IsNoColor() {
+				if !strings.Contains(bannerLine, sgrBG(tc.th.Palette.BgLeastVisible)) || !strings.Contains(bannerLine, sgrFG(tc.th.Palette.Warning)) {
+					t.Errorf("%s warning banner missing explicit BgLeastVisible/Warning styling: %q", tc.name, bannerLine)
+				}
+			}
+
+			plain := ingest.StripControl(out)
+			if !strings.Contains(plain, "[SLOW] 620ms exceeds rolling p95 120ms (21 traces)") {
+				t.Errorf("%s view missing slow banner:\n%s", tc.name, plain)
+			}
+			if tc.th.IsASCII() {
+				for i := 0; i < len(plain); i++ {
+					if plain[i] > 0x7e {
+						t.Fatalf("%s emitted non-ASCII byte 0x%02x:\n%s", tc.name, plain[i], plain)
+					}
+				}
+			}
+
+			// PlainText fallback includes [SLOW] header + banner line.
+			pt := m.PlainText()
+			if !strings.Contains(pt, "[SLOW] >p95:120ms") || !strings.Contains(pt, "[SLOW] 620ms exceeds rolling p95 120ms (21 traces)") {
+				t.Errorf("%s PlainText missing slow info:\n%s", tc.name, pt)
+			}
+
+			// Tiny height drops banner cleanly without losing body row or panicking.
+			m.SetSize(40, 2)
+			tiny := strings.Split(m.View(), "\n")
+			if len(tiny) != 2 {
+				t.Fatalf("%s tiny height lines = %d, want 2", tc.name, len(tiny))
+			}
+			if m.Layout().BodyHeight < 1 {
+				t.Errorf("%s tiny height BodyHeight = %d, want >= 1", tc.name, m.Layout().BodyHeight)
+			}
+		})
+	}
+}

@@ -248,6 +248,21 @@ func buildDiagnosticBanners(tr *trace.Trace, mode FallbackMode, ic theme.Icons) 
 	}
 
 	var out []bannerLine
+	if tr.Slow {
+		durText := FormatDuration(tr.Duration)
+		if effDur, ok := tr.EffectiveDuration(); ok {
+			durText = FormatDuration(effDur)
+		}
+		p95Text := FormatDuration(tr.SlowP95)
+		slowText := fmt.Sprintf("[SLOW] %s exceeds rolling p95 %s", durText, p95Text)
+		if tr.SlowSampleCount > 0 {
+			slowText = fmt.Sprintf("[SLOW] %s exceeds rolling p95 %s (%d traces)", durText, p95Text, tr.SlowSampleCount)
+		}
+		out = append(out, bannerLine{
+			text: slowText,
+			warn: true,
+		})
+	}
 	switch mode {
 	case ModeArrivalList:
 		missing := []string{"timestamps (time, ts, timestamp, @timestamp, datetime, start_time, start)"}

@@ -64,6 +64,7 @@ type Store struct {
 	services       *ServiceIndex
 	errors         *ErrorIndex
 	sparkline      *SparklineSampler
+	slow           *SlowTracker
 	nowFn          func() time.Time
 	totalIngested  uint64
 	evictedByCount uint64
@@ -84,6 +85,7 @@ func New(cfg Config) *Store {
 		services:  NewServiceIndex(),
 		errors:    NewErrorIndex(),
 		sparkline: NewSparklineSampler(),
+		slow:      NewSlowTracker(DefaultSlowWindow, DefaultSlowPendingCap),
 		nowFn:     nowFn,
 		notifyCh:  make(chan struct{}, 1),
 	}
@@ -149,6 +151,7 @@ func (s *Store) appendLocked(entry parser.Entry, now time.Time) StoredEntry {
 		s.errors.Add(stored.Seq)
 	}
 	s.sparkline.Record(now, isErr)
+	s.slow.Record(stored.Entry)
 	return stored
 }
 
@@ -643,12 +646,23 @@ func (s *Store) Sparkline() SparklineSnapshot {
 	return snap
 }
 
-// Reset clears all live entries, resets the correlation, service, error, and
-// sparkline state, and zeroes all Stats counters (TotalIngested, LiveEntries,
-// LiveBytes, EvictedByCount, EvictedByBytes, Dropped, OldestSeq, NewestSeq,
-// ActiveTraces) while keeping future Seq numbers strictly monotonic so
-// previously observed sequence IDs never alias newly appended entries.
-// Signals Notify().
+// SlowStats returns a read-only point-in-time snapshot of the rolling p95
+// trace latency window. Ready is true only after at least MinSlowTraces
+// completed traces have been recorded. It never mutates tracker state under
+// the read lock.
+func (s *Store) SlowStats() SlowStats {
+	s.mu.RLock()
+	snap := s.slow.Snapshot()
+	s.mu.RUnlock()
+	return snap
+}
+
+// Reset clears all live entries, resets the correlation, service, error,
+// sparkline, and slow-trace latency state, and zeroes all Stats counters
+// (TotalIngested, LiveEntries, LiveBytes, EvictedByCount, EvictedByBytes,
+// Dropped, OldestSeq, NewestSeq, ActiveTraces) while keeping future Seq numbers
+// strictly monotonic so previously observed sequence IDs never alias newly
+// appended entries. Signals Notify().
 func (s *Store) Reset() {
 	s.mu.Lock()
 	s.ring.Clear()
@@ -656,6 +670,7 @@ func (s *Store) Reset() {
 	s.services.Clear()
 	s.errors.Clear()
 	s.sparkline.Clear()
+	s.slow.Clear()
 	s.totalIngested = 0
 	s.evictedByCount = 0
 	s.evictedByBytes = 0

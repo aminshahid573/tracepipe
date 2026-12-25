@@ -47,6 +47,10 @@ type traceState struct {
 	errorCnt            int
 	hasSpan             bool
 	spanDur             time.Duration
+	slow                bool
+	slowDur             time.Duration
+	slowP95             time.Duration
+	slowSamples         int
 	waterfall           bool
 	enteredViaWaterfall bool
 	tree                *trace.Trace
@@ -82,6 +86,21 @@ func (m Model) TraceID() string {
 		return ""
 	}
 	return m.trace.id
+}
+
+// TraceSlow reports whether the active trace or waterfall is currently flagged
+// SLOW (duration strictly above rolling p95 after >= 20 completed traces).
+func (m Model) TraceSlow() bool {
+	return m.trace != nil && m.context == nil && m.trace.slow
+}
+
+// TraceSlowP95 returns the cached rolling p95 threshold for the active trace
+// view (0 when inactive or not yet ready).
+func (m Model) TraceSlowP95() time.Duration {
+	if m.trace == nil || m.context != nil {
+		return 0
+	}
+	return m.trace.slowP95
 }
 
 // TraceEntries returns a defensive copy of the chronologically sorted live
@@ -145,7 +164,15 @@ func (m *Model) openWaterfall() {
 
 		m.trace.waterfall = true
 		m.resizeTable()
-		m.trace.tree = trace.Build(m.trace.id, m.trace.entries)
+		tr := trace.Build(m.trace.id, m.trace.entries)
+		if m.store != nil {
+			tr.ApplySlow(m.store.SlowStats())
+		}
+		m.trace.tree = tr
+		m.trace.slow = tr.Slow
+		m.trace.slowP95 = tr.SlowP95
+		m.trace.slowSamples = tr.SlowSampleCount
+		m.trace.slowDur, _ = tr.EffectiveDuration()
 		m.waterfall.SetTraceWithAnchor(m.trace.tree, anchorSeq)
 		m.updateWaterfallEmptyText()
 		return
@@ -333,6 +360,7 @@ func (m *Model) syncTraceStore() bool {
 	sorted := sortTraceEntriesChronologically(rawEntries)
 	m.trace.entries = sorted
 	m.trace.serviceCnt, m.trace.errorCnt, m.trace.hasSpan, m.trace.spanDur = computeTraceSummary(sorted)
+	slowStats := m.store.SlowStats()
 
 	if m.filterActive() {
 		matcher := m.activeFilterMatcher()
@@ -348,11 +376,23 @@ func (m *Model) syncTraceStore() bool {
 	}
 
 	if m.trace.waterfall {
-		m.trace.tree = trace.Build(m.trace.id, sorted)
+		tr := trace.Build(m.trace.id, sorted)
+		tr.ApplySlow(slowStats)
+		m.trace.tree = tr
+		m.trace.slow = tr.Slow
+		m.trace.slowP95 = tr.SlowP95
+		m.trace.slowSamples = tr.SlowSampleCount
+		m.trace.slowDur, _ = tr.EffectiveDuration()
 		m.waterfall.SetTrace(m.trace.tree)
 		m.updateWaterfallEmptyText()
 		return st != prev
 	}
+
+	dur, hasDur := store.TraceDuration(sorted)
+	m.trace.slow = hasDur && slowStats.IsSlow(dur)
+	m.trace.slowDur = dur
+	m.trace.slowP95 = slowStats.P95
+	m.trace.slowSamples = slowStats.CompletedTraces
 
 	totalRows := len(m.trace.filtered)
 	anchorIdx := resolveTraceAnchor(m.table, m.trace.filtered)
@@ -580,12 +620,31 @@ func (m Model) renderTraceBar(width int) string {
 		badgeW = lipgloss.Width(badge)
 	}
 
+	slowBadge := ""
+	slowBadgeW := 0
+	if m.trace.slow {
+		slowLabel := " SLOW "
+		if m.theme.IsNoColor() || m.theme.IsASCII() {
+			slowLabel = "[SLOW]"
+		}
+		if width < 24 {
+			slowLabel = "SLOW"
+		}
+		if rem := innerW - badgeW - 1; rem >= lipgloss.Width(slowLabel) {
+			slowBadge = ts.SlowBadge.Render(slowLabel)
+			slowBadgeW = lipgloss.Width(slowBadge)
+		} else if rem >= len("SLOW") {
+			slowBadge = ts.SlowBadge.Render("SLOW")
+			slowBadgeW = lipgloss.Width(slowBadge)
+		}
+	}
+
 	// Build right-side summary tokens in priority order.
 	type metricToken struct {
 		text  string
 		style lipgloss.Style
 	}
-	tokens := make([]metricToken, 0, 5)
+	tokens := make([]metricToken, 0, 6)
 	if m.trace.waterfall {
 		tr := m.trace.tree
 		spanCnt := tr.SpanCount()
@@ -611,6 +670,12 @@ func (m Model) renderTraceBar(width int) string {
 			tokens = append(tokens, metricToken{
 				text:  waterfall.FormatDuration(tr.Duration),
 				style: ts.Metric,
+			})
+		}
+		if m.trace.slow {
+			tokens = append(tokens, metricToken{
+				text:  ">p95:" + waterfall.FormatDuration(m.trace.slowP95),
+				style: ts.Slow,
 			})
 		}
 		if tr != nil && len(tr.CriticalPath) > 0 {
@@ -650,18 +715,29 @@ func (m Model) renderTraceBar(width int) string {
 				style: ts.Metric,
 			})
 		}
+		if m.trace.slow {
+			tokens = append(tokens, metricToken{
+				text:  ">p95:" + formatTraceSpan(m.trace.slowP95),
+				style: ts.Slow,
+			})
+		}
 	}
 
 	cleanID := sanitizeInline(m.trace.id)
 	idFull := "#" + cleanID
 	idFullW := lipgloss.Width(idFull)
 
-	// Reserve space for badge + at least a readable ID prefix before packing right metrics.
+	leftPrefixW := badgeW
+	if slowBadgeW > 0 {
+		leftPrefixW += 1 + slowBadgeW
+	}
+
+	// Reserve space for badge(s) + at least a readable ID prefix before packing right metrics.
 	minIDBudget := 10
 	if idFullW < minIDBudget {
 		minIDBudget = idFullW
 	}
-	availForRight := innerW - badgeW - 1 - minIDBudget - 2
+	availForRight := innerW - leftPrefixW - 1 - minIDBudget - 2
 	if availForRight < 0 {
 		availForRight = 0
 	}
@@ -695,11 +771,11 @@ func (m Model) renderTraceBar(width int) string {
 	rightStr := rightBuf.String()
 
 	// Allocate remaining left width to the correlation ID badge (plus plain full ID when room permits).
-	idBudget := innerW - badgeW - rightW
+	idBudget := innerW - leftPrefixW - rightW
 	if rightW > 0 {
-		idBudget -= 2 // gap before right metrics + space after badge
+		idBudget -= 2 // gap before right metrics + space after badge(s)
 	} else {
-		idBudget -= 1 // space after badge
+		idBudget -= 1 // space after badge(s)
 	}
 	if idBudget < 0 {
 		idBudget = 0
@@ -708,6 +784,11 @@ func (m Model) renderTraceBar(width int) string {
 	var leftBuf strings.Builder
 	leftBuf.WriteString(badge)
 	leftW := badgeW
+	if slowBadgeW > 0 {
+		leftBuf.WriteString(space)
+		leftBuf.WriteString(slowBadge)
+		leftW += 1 + slowBadgeW
+	}
 	if idBudget > 0 && cleanID != "" {
 		idShown, idW := renderInlineTraceBadge(m.theme, cleanID, idBudget)
 		if idW > 0 && leftW+1+idW <= innerW-rightW {

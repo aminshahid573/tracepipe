@@ -293,7 +293,11 @@ func (m Model) PlainText() string {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "Waterfall #%s (%d spans, mode:%s)\n", sanitizeSingleLine(m.tr.ID), len(m.rows), m.mode.String())
+	if m.tr.Slow {
+		fmt.Fprintf(&b, "Waterfall #%s (%d spans, mode:%s, [SLOW] >p95:%s)\n", sanitizeSingleLine(m.tr.ID), len(m.rows), m.mode.String(), FormatDuration(m.tr.SlowP95))
+	} else {
+		fmt.Fprintf(&b, "Waterfall #%s (%d spans, mode:%s)\n", sanitizeSingleLine(m.tr.ID), len(m.rows), m.mode.String())
+	}
 	for _, bn := range m.banners {
 		b.WriteString(bn.text)
 		b.WriteByte('\n')
