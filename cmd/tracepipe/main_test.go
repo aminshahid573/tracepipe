@@ -14,6 +14,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/aminshahid573/tracepipe/internal/demo"
+	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/theme"
 	"github.com/aminshahid573/tracepipe/internal/ui"
@@ -108,6 +110,8 @@ func TestParseFlagsErrors(t *testing.T) {
 		{"removed crush id kitt", []string{"--theme", "kitt"}},
 		{"empty theme", []string{"--theme", ""}},
 		{"whitespace theme", []string{"--theme", "   "}},
+		{"demo with positional file", []string{"--demo", "app.log"}},
+		{"demo with --file flag", []string{"--demo", "--file", "app.log"}},
 	}
 
 	for _, tc := range cases {
@@ -170,12 +174,12 @@ func TestRunHelpAndVersionWithoutTTY(t *testing.T) {
 		{
 			name:         "--help",
 			args:         []string{"--help"},
-			wantContains: []string{"Usage:", "--file", "--buffer", "--max-bytes", "--theme", "tracepipe-conduit", "deckard", "nostromo", "gruvbox-dark", "no-color", "--help", "--version"},
+			wantContains: []string{"Usage:", "--demo", "--file", "--buffer", "--max-bytes", "--theme", "tracepipe-conduit", "deckard", "nostromo", "gruvbox-dark", "no-color", "--help", "--version"},
 		},
 		{
 			name:         "-h",
 			args:         []string{"-h"},
-			wantContains: []string{"Usage:", "--file", "--buffer", "--max-bytes", "--theme", "--help", "--version"},
+			wantContains: []string{"Usage:", "--demo", "--file", "--buffer", "--max-bytes", "--theme", "--help", "--version"},
 		},
 		{
 			name:         "--version",
@@ -274,6 +278,7 @@ func TestRunNoTTYError(t *testing.T) {
 	}{
 		{"stdin mode", nil},
 		{"file mode", []string{slogFixture}},
+		{"demo mode", []string{"--demo"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var out, errOut bytes.Buffer
@@ -858,6 +863,112 @@ func TestRunASCIIFlagPrecedenceAndOrthogonalToNoColor(t *testing.T) {
 				t.Errorf("DisplayName() = %q, want %q", got.DisplayName(), tc.wantDisplay)
 			}
 		})
+	}
+}
+
+func TestRunDemoModeAllowsTerminalStdinAndPopulatesStoreFast(t *testing.T) {
+	start := time.Now()
+	var (
+		gotMode    ui.SourceMode
+		gotEOF     bool
+		gotTheme   theme.Theme
+		gotASCII   bool
+		gotEntries []store.StoredEntry
+		populateAt time.Duration
+	)
+
+	// Pass stdinIsTerminal=true and failOnReadReader to prove --demo works when
+	// stdin is a terminal and ignores stdin completely.
+	deps := newTestDeps(t, failOnReadReader{t: t}, true, func(m tea.Model, _, _ io.Writer) error {
+		um := m.(ui.Model)
+		gotMode = um.Mode()
+		gotEOF = um.EOF()
+		gotTheme = um.Theme()
+		gotASCII = um.Theme().IsASCII()
+
+		st := um.Store()
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) {
+			if st.Len() >= 80 {
+				populateAt = time.Since(start)
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		gotEntries = st.Slice(0, st.Len())
+		return nil
+	})
+
+	if code := run([]string{"--demo", "--theme", "nostromo", "--ascii"}, deps); code != 0 {
+		t.Fatalf("run(--demo) exit code = %d, want 0", code)
+	}
+	if gotMode != ui.ModeDemo {
+		t.Errorf("model mode = %v, want %v", gotMode, ui.ModeDemo)
+	}
+	if gotEOF {
+		t.Error("expected --demo to stream live (EOF == false)")
+	}
+	if gotTheme.Name() != "nostromo" || !gotASCII {
+		t.Errorf("theme = (%q, ascii=%v), want (nostromo, true)", gotTheme.Name(), gotASCII)
+	}
+	if populateAt == 0 || populateAt >= 100*time.Millisecond {
+		t.Errorf("demo store population took %v (entries=%d), want < 100ms", populateAt, len(gotEntries))
+	}
+
+	seenSvc := make(map[string]bool)
+	var sawErr, sawSlow, sawStack bool
+	for _, se := range gotEntries {
+		e := se.Entry
+		seenSvc[e.Service] = true
+		if e.Level == parser.LevelError {
+			sawErr = true
+		}
+		if e.HasDuration && e.Duration > 500*time.Millisecond {
+			sawSlow = true
+		}
+		if e.Stack != "" {
+			sawStack = true
+		}
+	}
+	for _, svc := range demo.Services {
+		if !seenSvc[svc] {
+			t.Errorf("demo store missing service %q", svc)
+		}
+	}
+	if !sawErr {
+		t.Error("demo store missing ERROR entries")
+	}
+	if !sawSlow {
+		t.Error("demo store missing slow (>500ms) spans")
+	}
+	if !sawStack {
+		t.Error("demo store missing grouped Go panic stack (Entry.Stack)")
+	}
+}
+
+func TestRunDemoWithFilesExits2(t *testing.T) {
+	cases := [][]string{
+		{"--demo", "app.log"},
+		{"--demo", "--file", "app.log"},
+	}
+	for _, args := range cases {
+		var out, errOut bytes.Buffer
+		deps := runtimeDeps{
+			stdin:           strings.NewReader(""),
+			stdinIsTerminal: func() bool { return true },
+			stdout:          &out,
+			stderr:          &errOut,
+			openTTY: func() (*os.File, *os.File, error) {
+				t.Fatal("openTTY must not be called when --demo is combined with files")
+				return nil, nil, nil
+			},
+		}
+		if code := run(args, deps); code != 2 {
+			t.Fatalf("run(%v) exit code = %d, want 2", args, code)
+		}
+		if !strings.Contains(errOut.String(), "--demo") || !strings.Contains(errOut.String(), "Usage:") {
+			t.Errorf("stderr for %v missing error/usage:\n%s", args, errOut.String())
+		}
 	}
 }
 

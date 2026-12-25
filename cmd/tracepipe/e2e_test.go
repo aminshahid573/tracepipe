@@ -45,7 +45,7 @@ func TestE2EHelpVersionAndUnknownFlagsNoTTY(t *testing.T) {
 		if stderr.Len() != 0 {
 			t.Errorf("unexpected stderr: %q", stderr.String())
 		}
-		for _, flagName := range []string{"--file", "--buffer", "--max-bytes", "--theme", "--help", "--version"} {
+		for _, flagName := range []string{"--demo", "--file", "--buffer", "--max-bytes", "--theme", "--help", "--version"} {
 			if !strings.Contains(stdout.String(), flagName) {
 				t.Errorf("--help output missing %s:\n%s", flagName, stdout.String())
 			}
@@ -120,6 +120,24 @@ func TestE2EHelpVersionAndUnknownFlagsNoTTY(t *testing.T) {
 			t.Errorf("stderr missing theme error or Usage:\n%s", stderr.String())
 		}
 	})
+	t.Run("--demo with file exits 2 with usage", func(t *testing.T) {
+		cmd := exec.Command(bin, "--demo", "app.log")
+		detachTTY(cmd)
+		var stdout, stderr bytes.Buffer
+		cmd.Stdout = &stdout
+		cmd.Stderr = &stderr
+		err := cmd.Run()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {
+			t.Fatalf("err = %v, want exit code 2", err)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("unexpected stdout: %q", stdout.String())
+		}
+		if !strings.Contains(stderr.String(), "--demo") || !strings.Contains(stderr.String(), "Usage:") {
+			t.Errorf("stderr missing --demo error or Usage:\n%s", stderr.String())
+		}
+	})
 }
 
 func TestE2ENoTTYError(t *testing.T) {
@@ -148,6 +166,22 @@ func TestE2ENoTTYError(t *testing.T) {
 
 	t.Run("file mode without controlling TTY", func(t *testing.T) {
 		cmd := exec.Command(bin, slogFixture)
+		detachTTY(cmd)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+
+		err := cmd.Run()
+		var exitErr *exec.ExitError
+		if !errors.As(err, &exitErr) || exitErr.ExitCode() == 0 {
+			t.Fatalf("expected non-zero exit, got err=%v", err)
+		}
+		if !strings.Contains(stderr.String(), "TTY") {
+			t.Errorf("stderr should mention TTY, got:\n%s", stderr.String())
+		}
+	})
+
+	t.Run("demo mode without controlling TTY", func(t *testing.T) {
+		cmd := exec.Command(bin, "--demo")
 		detachTTY(cmd)
 		var stderr bytes.Buffer
 		cmd.Stderr = &stderr

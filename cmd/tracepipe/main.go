@@ -14,6 +14,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/aminshahid573/tracepipe/internal/demo"
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
@@ -26,6 +27,7 @@ var version = "dev"
 
 type cliConfig struct {
 	Files       []string
+	Demo        bool
 	Buffer      int
 	MaxBytes    int64
 	Theme       *theme.Theme
@@ -108,7 +110,7 @@ func run(args []string, deps runtimeDeps) int {
 	}
 
 	fileMode := len(cfg.Files) > 0
-	if !fileMode && deps.stdinIsTerminal() {
+	if !cfg.Demo && !fileMode && deps.stdinIsTerminal() {
 		fmt.Fprintln(deps.stderr, "tracepipe: no input files and stdin is a terminal")
 		fmt.Fprintln(deps.stderr)
 		writeUsage(deps.stderr)
@@ -159,20 +161,25 @@ func run(args []string, deps runtimeDeps) int {
 	ingestExited := make(chan struct{})
 
 	mode := ui.ModeStdin
-	if fileMode {
+	switch {
+	case cfg.Demo:
+		mode = ui.ModeDemo
+		gen := demo.New(demo.Config{})
+		go ingestDemo(ctx, gen, q, doneCh, ingestExited)
+	case fileMode:
 		mode = ui.ModeFiles
 		mergerOwned = false // ingestFiles owns merger.Close() from here on.
 		go ingestFiles(ctx, merger, q, doneCh, ingestExited)
-	} else {
+	default:
 		go ingestStdin(ctx, deps.stdin, q, doneCh, ingestExited)
 	}
 
 	// Clean up ingestion and queue after the UI exits.
 	//
 	// Cancellation contract:
-	//   - File mode: cancel() + q.Close() stops submission and we always wait
-	//     for ingestExited so FileMerger.Close() finishes before run() returns
-	//     with zero leaked goroutines.
+	//   - Demo / File mode: cancel() + q.Close() stops submission and we always
+	//     wait for ingestExited so cleanup finishes before run() returns with
+	//     zero leaked goroutines.
 	//   - Stdin mode: cancel() + q.Close() immediately unblocks Submit(). If
 	//     stdin supports SetReadDeadline (e.g. Go os.Pipe / pollable fds),
 	//     setting an expired deadline wakes a blocked Read so the goroutine
@@ -183,7 +190,7 @@ func run(args []string, deps runtimeDeps) int {
 	defer func() {
 		cancel()
 		_ = q.Close()
-		if fileMode {
+		if cfg.Demo || fileMode {
 			<-ingestExited
 			return
 		}
@@ -230,6 +237,58 @@ func tryUnblockRead(r io.Reader) bool {
 		return d.SetReadDeadline(time.Now()) == nil
 	}
 	return false
+}
+
+// ingestDemo feeds synthetic demo log lines through the exact same
+// StripLineControl -> Grouper -> ParseRecord -> IngestQueue pipeline as piped
+// stdin, flushing the grouper after each trace batch so entries appear without
+// idle delay while still attaching multiline Go panic stacks to their parent.
+func ingestDemo(
+	ctx context.Context,
+	gen *demo.Generator,
+	q *store.IngestQueue,
+	doneCh chan<- error,
+	exited chan<- struct{},
+) {
+	defer close(exited)
+
+	grouper := ingest.NewGrouper()
+	var lineNum int64
+	submitRecords := func(recs []ingest.Record) error {
+		for _, rec := range recs {
+			if _, err := q.Submit(ctx, parser.ParseRecord(rec)); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	err := gen.Run(ctx, func(lines []string) error {
+		for _, raw := range lines {
+			lineNum++
+			line := ingest.Line{
+				Text:    ingest.StripLineControl(raw),
+				Raw:     raw,
+				LineNum: lineNum,
+			}
+			if err := submitRecords(grouper.Push(line)); err != nil {
+				return err
+			}
+		}
+		return submitRecords(grouper.Flush())
+	})
+	if ctx.Err() == nil && err == nil {
+		_ = submitRecords(grouper.Flush())
+	}
+
+	_ = q.Close()
+	if ctx.Err() == nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrClosed) {
+			err = nil
+		}
+		doneCh <- err
+	}
+	close(doneCh)
 }
 
 // ingestFiles drains merger chronologically to EOF (no follow) and closes both
@@ -420,6 +479,7 @@ func parseFlags(args []string) (cliConfig, error) {
 	var asciiFlag bool
 
 	fs.Var(&flagFiles, "file", "input log file (repeatable)")
+	fs.BoolVar(&cfg.Demo, "demo", false, "stream realistic built-in demo logs")
 	fs.IntVar(&cfg.Buffer, "buffer", store.DefaultMaxEntries, "maximum buffered log entries")
 	fs.Var(&maxBytes, "max-bytes", "maximum ring buffer memory (e.g. 128MiB, 67108864)")
 	fs.Var(&tf, "theme", "color theme name")
@@ -466,6 +526,10 @@ func parseFlags(args []string) (cliConfig, error) {
 		cfg.Files = append(cfg.Files, posFiles...)
 	}
 
+	if cfg.Demo && len(cfg.Files) > 0 {
+		return cliConfig{}, errors.New("--demo cannot be combined with input files")
+	}
+
 	return cfg, nil
 }
 
@@ -475,8 +539,11 @@ func writeUsage(w io.Writer) {
   <command> | tracepipe [flags]
   tracepipe [flags] <file> [file...]
   tracepipe --file <path> [--file <path>...]
+  tracepipe --demo [flags]
 
 Flags:
+  --demo              Stream realistic mixed-service demo logs (ignores stdin;
+                      cannot be combined with input files).
   --file <path>       Read log file to EOF (repeatable; ignores stdin).
                       Combined with positional files, --file paths precede
                       positional paths when breaking chronological ties.
