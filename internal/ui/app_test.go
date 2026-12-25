@@ -3532,8 +3532,8 @@ func TestModelCrushHeaderWordmarkDiagonalsRuleAndNarrowDrop(t *testing.T) {
 	if !strings.Contains(lockedBarPlain, "/ msg-10") || !strings.Contains(lockedBarPlain, "[TEXT]") {
 		t.Errorf("locked search bar missing query or mode badge: %q", lockedBarPlain)
 	}
-	// Typing while locked does not edit the filter query.
-	next, _ = m.Update(tea.KeyPressMsg{Code: 'x', Text: "x"})
+	// Typing an unbound key while locked does not edit the filter query.
+	next, _ = m.Update(tea.KeyPressMsg{Code: 'z', Text: "z"})
 	m = next.(Model)
 	if m.ActiveSearch().Query() != "msg-10" || m.SearchOpen() {
 		t.Fatalf("keystroke mutated locked search bar: query=%q open=%v", m.ActiveSearch().Query(), m.SearchOpen())

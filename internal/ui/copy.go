@@ -258,7 +258,10 @@ func sanitizeCopyRaw(s string) string {
 }
 
 func marshalSanitizedJSON(fields map[string]any) (string, error) {
-	clean := sanitizeJSONMap(fields)
+	return encodeSanitizedJSONMap(sanitizeJSONMap(fields))
+}
+
+func encodeSanitizedJSONMap(clean map[string]any) (string, error) {
 	if clean == nil {
 		clean = map[string]any{}
 	}
@@ -343,6 +346,10 @@ func isValidJSONNumber(s string) bool {
 }
 
 func formatCopySize(n int) string {
+	return formatByteSize(int64(n))
+}
+
+func formatByteSize(n int64) string {
 	switch {
 	case n < 1024:
 		return fmt.Sprintf("%d B", n)

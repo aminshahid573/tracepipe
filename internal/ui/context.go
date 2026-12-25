@@ -387,6 +387,9 @@ func (m Model) updateContextKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.CopyTrace):
 		return m, m.copySelectedTrace()
 
+	case key.Matches(msg, m.keys.Export):
+		return m, m.openExportDialog()
+
 	case key.Matches(msg, m.keys.NextError):
 		m.jumpError(true)
 		return m, nil
