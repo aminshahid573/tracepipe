@@ -1,6 +1,7 @@
 # Binaries
 /tracepipe
 /cmd/tracepipe/tracepipe
+/dist/
 *.exe
 *.test
 *.out
