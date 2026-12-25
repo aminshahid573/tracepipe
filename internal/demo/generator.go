@@ -189,6 +189,16 @@ func (g *Generator) Run(ctx context.Context, emit func(lines []string) error) er
 		}
 	}
 
+	return g.RunLive(ctx, emit)
+}
+
+// RunLive streams live traces (without initial backfill) until ctx is
+// cancelled, MaxLiveTraces is reached, or emit returns an error.
+func (g *Generator) RunLive(ctx context.Context, emit func(lines []string) error) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
 	emittedLive := 0
 	timer := time.NewTimer(g.jitteredInterval())
 	defer timer.Stop()

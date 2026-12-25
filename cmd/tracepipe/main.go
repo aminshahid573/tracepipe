@@ -349,16 +349,8 @@ func ingestDemo(
 
 	grouper := ingest.NewGrouper()
 	var lineNum int64
-	submitRecords := func(recs []ingest.Record) error {
-		for _, rec := range recs {
-			if _, err := q.Submit(ctx, parser.ParseRecord(rec)); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-
-	err := gen.Run(ctx, func(lines []string) error {
+	batch := make([]parser.Entry, 0, 160)
+	appendTraceLines := func(lines []string) {
 		for _, raw := range lines {
 			lineNum++
 			line := ingest.Line{
@@ -366,14 +358,47 @@ func ingestDemo(
 				Raw:     raw,
 				LineNum: lineNum,
 			}
-			if err := submitRecords(grouper.Push(line)); err != nil {
-				return err
+			for _, rec := range grouper.Push(line) {
+				batch = append(batch, parser.ParseRecord(rec))
 			}
 		}
-		return submitRecords(grouper.Flush())
-	})
+		for _, rec := range grouper.Flush() {
+			batch = append(batch, parser.ParseRecord(rec))
+		}
+	}
+	flushBatch := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
+		_, err := q.SubmitBatch(ctx, batch)
+		batch = batch[:0]
+		return err
+	}
+
+	// Submit the full initial backfill in a single batch so the UI opens with
+	// all initial traces (errors, slow spans, and panic stacks) atomically.
+	var err error
+	for _, lines := range gen.InitialBatches() {
+		if err = ctx.Err(); err != nil {
+			break
+		}
+		appendTraceLines(lines)
+	}
+	if err == nil {
+		err = flushBatch()
+	}
+	if err == nil {
+		err = gen.RunLive(ctx, func(lines []string) error {
+			batch = batch[:0]
+			appendTraceLines(lines)
+			return flushBatch()
+		})
+	}
 	if ctx.Err() == nil && err == nil {
-		_ = submitRecords(grouper.Flush())
+		for _, rec := range grouper.Flush() {
+			batch = append(batch, parser.ParseRecord(rec))
+		}
+		_ = flushBatch()
 	}
 
 	_ = q.Close()

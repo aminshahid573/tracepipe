@@ -1185,3 +1185,85 @@ func TestStoreContextSnapshotsServiceAndStreamWithPauseCap(t *testing.T) {
 		t.Fatal("evicted anchor in stream context should return found=false")
 	}
 }
+
+func TestIngestQueueSubmitBatchOrderingOverflowAndClose(t *testing.T) {
+	// 1. OverflowBlock: preserves FIFO order across batches and flushes on Close.
+	st := New(Config{MaxEntries: 100})
+	q, err := NewIngestQueue(st, QueueConfig{Capacity: 16, BatchSize: 8, Overflow: OverflowBlock})
+	if err != nil {
+		t.Fatalf("NewIngestQueue err = %v", err)
+	}
+
+	var batch []parser.Entry
+	for i := 1; i <= 25; i++ {
+		batch = append(batch, parser.Entry{Message: fmt.Sprintf("msg-%d", i)})
+	}
+	n, err := q.SubmitBatch(context.Background(), batch)
+	if err != nil || n != 25 {
+		t.Fatalf("SubmitBatch(block) = (%d, %v), want (25, nil)", n, err)
+	}
+	if n0, err := q.SubmitBatch(context.Background(), nil); err != nil || n0 != 0 {
+		t.Fatalf("SubmitBatch(empty) = (%d, %v), want (0, nil)", n0, err)
+	}
+	if err := q.Close(); err != nil {
+		t.Fatalf("Close err = %v", err)
+	}
+
+	got := st.Slice(0, st.Len())
+	if len(got) != 25 {
+		t.Fatalf("store.Len() = %d, want 25", len(got))
+	}
+	for i, se := range got {
+		want := fmt.Sprintf("msg-%d", i+1)
+		if se.Entry.Message != want {
+			t.Fatalf("entry[%d].Message = %q, want %q", i, se.Entry.Message, want)
+		}
+	}
+
+	// SubmitBatch after Close returns ErrClosed.
+	if n, err := q.SubmitBatch(context.Background(), batch[:1]); !errors.Is(err, ErrClosed) || n != 0 {
+		t.Fatalf("SubmitBatch after Close = (%d, %v), want (0, ErrClosed)", n, err)
+	}
+
+	// Nil queue returns ErrClosed.
+	var nilQ *IngestQueue
+	if n, err := nilQ.SubmitBatch(context.Background(), batch[:1]); !errors.Is(err, ErrClosed) || n != 0 {
+		t.Fatalf("nil SubmitBatch = (%d, %v), want (0, ErrClosed)", n, err)
+	}
+
+	// 2. Cancelled context under OverflowBlock fails immediately.
+	st2 := New(Config{MaxEntries: 100})
+	q2, err := NewIngestQueue(st2, QueueConfig{Capacity: 8, Overflow: OverflowBlock})
+	if err != nil {
+		t.Fatalf("NewIngestQueue err = %v", err)
+	}
+	cancelCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if n, err := q2.SubmitBatch(cancelCtx, batch[:3]); !errors.Is(err, context.Canceled) || n != 0 {
+		t.Fatalf("SubmitBatch(canceled) = (%d, %v), want (0, context.Canceled)", n, err)
+	}
+	_ = q2.Close()
+
+	// 3. OverflowDropNewest: records dropped count when saturated and never blocks.
+	st3 := New(Config{MaxEntries: 1000})
+	q3, err := NewIngestQueue(st3, QueueConfig{Capacity: 1, BatchSize: 1, Overflow: OverflowDropNewest})
+	if err != nil {
+		t.Fatalf("NewIngestQueue err = %v", err)
+	}
+	large := make([]parser.Entry, 200)
+	for i := range large {
+		large[i] = parser.Entry{Message: fmt.Sprintf("drop-%d", i)}
+	}
+	accepted, err := q3.SubmitBatch(context.Background(), large)
+	if err != nil {
+		t.Fatalf("SubmitBatch(drop) err = %v", err)
+	}
+	_ = q3.Close()
+	stats := st3.Stats()
+	if uint64(accepted)+stats.Dropped != uint64(len(large)) {
+		t.Fatalf("accepted(%d) + dropped(%d) != %d", accepted, stats.Dropped, len(large))
+	}
+	if int(stats.TotalIngested) != accepted {
+		t.Fatalf("TotalIngested(%d) != accepted(%d)", stats.TotalIngested, accepted)
+	}
+}

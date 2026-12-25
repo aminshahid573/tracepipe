@@ -70,7 +70,7 @@ type Model struct {
 	selectedB uint64
 	side      Side
 	theme     theme.Theme
-	styles    Styles
+	styles    *Styles
 	emptyText string
 }
 
@@ -81,9 +81,10 @@ func New(isDark bool) Model {
 
 // NewWithTheme creates a diff Model styled with t.
 func NewWithTheme(t theme.Theme) Model {
+	st := StylesFromTheme(t)
 	return Model{
 		theme:     t,
-		styles:    StylesFromTheme(t),
+		styles:    &st,
 		side:      SideB,
 		emptyText: "No spans to compare.",
 	}
@@ -107,7 +108,8 @@ func (m *Model) SetSize(width, height int) {
 func (m *Model) SetTheme(t theme.Theme) {
 	asciiChanged := m.theme.IsASCII() != t.IsASCII()
 	m.theme = t
-	m.styles = StylesFromTheme(t)
+	st := StylesFromTheme(t)
+	m.styles = &st
 	if asciiChanged && m.diff != nil {
 		m.banners = buildDiagnosticBanners(m.diff, m.theme.Icons)
 		m.rows = buildDiffRows(m.diff, m.theme.Icons)

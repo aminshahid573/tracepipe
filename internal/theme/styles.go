@@ -260,12 +260,12 @@ func buildTheme(pal Palette, ascii, transparent bool) Theme {
 		ASCII:       ascii,
 		Transparent: transparent,
 		Icons:       icons,
-		Chrome: ChromeStyles{
+		Chrome: &ChromeStyles{
 			BaseBG: styleBg(pal.BgBase),
 			Muted:  styleOn(pal.FgMoreSubtle, pal.BgBase),
 			Error:  styleOn(pal.Destructive, pal.BgBase).Bold(true),
 		},
-		Status: StatusStyles{
+		Status: &StatusStyles{
 			Bar:        styleOn(pal.FgBase, pal.BgBase).Bold(true),
 			BarFill:    styleBg(pal.BgBase),
 			BarMetric:  styleOn(pal.FgSubtle, pal.BgBase),
@@ -288,7 +288,7 @@ func buildTheme(pal Palette, ascii, transparent bool) Theme {
 			ServiceChipPad: styleOn(pal.FgMoreSubtle, pal.BgBase),
 			ServiceChip:    styleOn(pal.Accent, pal.BgBase).Bold(true),
 		},
-		Trace: TraceStyles{
+		Trace: &TraceStyles{
 			Bar:       styleOn(pal.FgBase, pal.BgLeastVisible),
 			Badge:     traceBadge,
 			SlowBadge: slowBadge,
@@ -299,7 +299,7 @@ func buildTheme(pal Palette, ascii, transparent bool) Theme {
 			Slow:      styleOn(pal.Warning, pal.BgLeastVisible).Bold(true),
 			Sep:       styleOn(pal.Separator, pal.BgLeastVisible),
 		},
-		Search: SearchStyles{
+		Search: &SearchStyles{
 			Bar:          styleOn(pal.FgBase, pal.BgLeastVisible),
 			Muted:        styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
 			Error:        styleOn(pal.Destructive, pal.BgLeastVisible).Bold(true),
@@ -316,7 +316,7 @@ func buildTheme(pal Palette, ascii, transparent bool) Theme {
 			InputExpr:   makeSearchInput(pal.Secondary),
 			InputError:  makeSearchInput(pal.Destructive),
 		},
-		Footer: FooterStyles{
+		Footer: &FooterStyles{
 			Base:     styleBg(pal.BgBase),
 			Key:      styleOn(pal.FgMoreSubtle, pal.BgBase),
 			Desc:     styleOn(pal.FgMostSubtle, pal.BgBase),
@@ -324,7 +324,7 @@ func buildTheme(pal Palette, ascii, transparent bool) Theme {
 			Ellipsis: styleOn(pal.Separator, pal.BgBase),
 			Notice:   styleOn(pal.Warning, pal.BgBase),
 		},
-		Dialog: DialogStyles{
+		Dialog: &DialogStyles{
 			Frame:         frame,
 			Surface:       styleBg(pal.BgBase),
 			Border:        styleOn(pal.Primary, pal.BgBase),
@@ -397,12 +397,12 @@ func buildNoColor(pal Palette, transparent bool) Theme {
 		Palette:     pal,
 		Transparent: transparent,
 		Icons:       icons,
-		Chrome: ChromeStyles{
+		Chrome: &ChromeStyles{
 			BaseBG: plain,
 			Muted:  plain,
 			Error:  plain,
 		},
-		Status: StatusStyles{
+		Status: &StatusStyles{
 			Bar:            plain,
 			BarFill:        plain,
 			BarMetric:      plain,
@@ -423,7 +423,7 @@ func buildNoColor(pal Palette, transparent bool) Theme {
 			ServiceChipPad: plain,
 			ServiceChip:    plain,
 		},
-		Trace: TraceStyles{
+		Trace: &TraceStyles{
 			Bar:       plain,
 			Badge:     plain,
 			SlowBadge: plain,
@@ -436,7 +436,7 @@ func buildNoColor(pal Palette, transparent bool) Theme {
 			Badges:    []lipgloss.Style{plain},
 			IDs:       []lipgloss.Style{plain},
 		},
-		Search: SearchStyles{
+		Search: &SearchStyles{
 			Bar:          plain,
 			Muted:        plain,
 			Error:        plain,
@@ -452,7 +452,7 @@ func buildNoColor(pal Palette, transparent bool) Theme {
 			InputExpr:    plainInput,
 			InputError:   plainInput,
 		},
-		Footer: FooterStyles{
+		Footer: &FooterStyles{
 			Base:     plain,
 			Key:      plain,
 			Desc:     plain,
@@ -460,7 +460,7 @@ func buildNoColor(pal Palette, transparent bool) Theme {
 			Ellipsis: plain,
 			Notice:   plain,
 		},
-		Dialog: DialogStyles{
+		Dialog: &DialogStyles{
 			Frame:            lipgloss.NewStyle().Border(icons.Border),
 			Surface:          plain,
 			Border:           plain,

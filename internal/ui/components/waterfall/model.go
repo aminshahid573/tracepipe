@@ -84,7 +84,7 @@ type Model struct {
 	offset      int
 	selectedSeq uint64
 	theme       theme.Theme
-	styles      Styles
+	styles      *Styles
 	emptyText   string
 }
 
@@ -95,9 +95,10 @@ func New(isDark bool) Model {
 
 // NewWithTheme creates a waterfall Model styled with t.
 func NewWithTheme(t theme.Theme) Model {
+	st := StylesFromTheme(t)
 	return Model{
 		theme:     t,
-		styles:    StylesFromTheme(t),
+		styles:    &st,
 		emptyText: "No spans to display.",
 	}
 }
@@ -125,7 +126,8 @@ func (m *Model) SetDark(isDark bool) {
 func (m *Model) SetTheme(t theme.Theme) {
 	asciiChanged := m.theme.IsASCII() != t.IsASCII()
 	m.theme = t
-	m.styles = StylesFromTheme(t)
+	st := StylesFromTheme(t)
+	m.styles = &st
 	if asciiChanged && m.tr != nil && len(m.tr.Spans) > 0 {
 		m.banners = buildDiagnosticBanners(m.tr, m.mode, m.theme.Icons)
 		m.rows = buildSpanRows(m.tr, m.theme.Icons)

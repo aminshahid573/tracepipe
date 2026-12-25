@@ -33,7 +33,7 @@ type Model struct {
 	isDark       bool
 	ascii        bool
 	icons        theme.Icons
-	styles       Styles
+	styles       *Styles
 	emptyText    string
 	loc          *time.Location
 	pinnedFields []string
@@ -46,13 +46,14 @@ func New(isDark bool) Model {
 
 // NewWithTheme creates a virtualized table model using the provided theme.
 func NewWithTheme(t theme.Theme) Model {
+	st := StylesFromTheme(t)
 	return Model{
 		follow:     true,
 		contiguous: true,
 		isDark:     t.IsDark(),
 		ascii:      t.IsASCII(),
 		icons:      t.Icons,
-		styles:     StylesFromTheme(t),
+		styles:     &st,
 		emptyText:  "Waiting for log entries...",
 		loc:        time.Local,
 	}
@@ -84,7 +85,8 @@ func (m *Model) SetTheme(t theme.Theme) {
 	m.isDark = t.IsDark()
 	m.ascii = t.IsASCII()
 	m.icons = t.Icons
-	m.styles = StylesFromTheme(t)
+	st := StylesFromTheme(t)
+	m.styles = &st
 }
 
 // SetEmptyText sets the message displayed when TotalRows() == 0.
