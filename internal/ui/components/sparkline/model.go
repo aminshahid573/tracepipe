@@ -20,7 +20,7 @@ type Model struct {
 	barWidth      int
 	showLabel     bool
 	theme         theme.Theme
-	styles        Styles
+	styles        *Styles
 	rendered      string
 	renderedWidth int
 	plain         string
@@ -34,16 +34,18 @@ func New(isDark bool) Model {
 
 // NewWithTheme creates a sparkline Model styled with t.
 func NewWithTheme(t theme.Theme) Model {
+	st := StylesFromTheme(t)
 	return Model{
 		theme:  t,
-		styles: StylesFromTheme(t),
+		styles: &st,
 	}
 }
 
 // SetTheme replaces the active theme and rebuilds cached rendered output.
 func (m *Model) SetTheme(t theme.Theme) {
 	m.theme = t
-	m.styles = StylesFromTheme(t)
+	st := StylesFromTheme(t)
+	m.styles = &st
 	m.rebuild()
 }
 

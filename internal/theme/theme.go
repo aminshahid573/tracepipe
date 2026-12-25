@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"sync"
 
 	"charm.land/lipgloss/v2"
 )
@@ -229,26 +230,52 @@ type Theme struct {
 	Transparent bool
 	Icons       Icons
 
-	Chrome ChromeStyles
-	Status StatusStyles
-	Trace  TraceStyles
-	Search SearchStyles
-	Footer FooterStyles
-	Dialog DialogStyles
+	Chrome *ChromeStyles
+	Status *StatusStyles
+	Trace  *TraceStyles
+	Search *SearchStyles
+	Footer *FooterStyles
+	Dialog *DialogStyles
+}
+
+var builtinThemeCache sync.Map // map[string]Theme
+
+func cachedBuiltinTheme(name string) (Theme, bool) {
+	if name == "no-color" || name == "nocolor" {
+		if v, ok := builtinThemeCache.Load("no-color"); ok {
+			return v.(Theme), true
+		}
+		th := Build(noColorPalette())
+		actual, _ := builtinThemeCache.LoadOrStore("no-color", th)
+		return actual.(Theme), true
+	}
+	fn, ok := builtinPalettes[name]
+	if !ok {
+		return Theme{}, false
+	}
+	if v, ok := builtinThemeCache.Load(name); ok {
+		return v.(Theme), true
+	}
+	th := Build(fn())
+	actual, _ := builtinThemeCache.LoadOrStore(name, th)
+	return actual.(Theme), true
 }
 
 // Default returns TracePipe's default theme for dark (tracepipe-conduit) or
 // light (rose-pine-dawn) terminal backgrounds.
 func Default(isDark bool) Theme {
 	if isDark {
-		return Build(tracepipeConduitPalette())
+		th, _ := cachedBuiltinTheme("tracepipe-conduit")
+		return th
 	}
-	return Build(rosePineDawnPalette())
+	th, _ := cachedBuiltinTheme("rose-pine-dawn")
+	return th
 }
 
 // NoColor returns a Theme that emits no ANSI color or attribute sequences.
 func NoColor() Theme {
-	return Build(noColorPalette())
+	th, _ := cachedBuiltinTheme("no-color")
+	return th
 }
 
 // EnvNoColor reports whether the standard NO_COLOR environment variable is set
@@ -309,13 +336,10 @@ func ResolveASCIIEnv(getenv func(string) string) bool {
 func ByName(name string) (Theme, error) {
 	key := normalizeName(name)
 	if key == "" {
-		return Build(tracepipeConduitPalette()), nil
+		return Default(true), nil
 	}
-	if key == "no-color" || key == "nocolor" {
-		return NoColor(), nil
-	}
-	if fn, ok := builtinPalettes[key]; ok {
-		return Build(fn()), nil
+	if th, ok := cachedBuiltinTheme(key); ok {
+		return th, nil
 	}
 	if pal, ok := lookupRegisteredCustom(key); ok {
 		return Build(pal), nil
@@ -406,13 +430,20 @@ func (t Theme) On(fg, bg color.Color) lipgloss.Style {
 // pure-ASCII (ascii == true) icons and dialog borders. ASCII mode is
 // orthogonal to color/NoColor and Transparent mode.
 func (t Theme) WithASCII(ascii bool) Theme {
+	if t.ASCII == ascii && t.Dialog != nil {
+		return t
+	}
 	t.ASCII = ascii
 	if ascii {
 		t.Icons = ASCIIIcons()
 	} else {
 		t.Icons = UnicodeIcons()
 	}
-	t.Dialog.Frame = t.Dialog.Frame.Border(t.Icons.Border)
+	if t.Dialog != nil {
+		d := *t.Dialog
+		d.Frame = d.Frame.Border(t.Icons.Border)
+		t.Dialog = &d
+	}
 	return t
 }
 

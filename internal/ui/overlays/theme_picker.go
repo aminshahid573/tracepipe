@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"charm.land/bubbles/v2/textinput"
@@ -120,26 +121,37 @@ func NewThemePickerWithTheme(t theme.Theme) ThemePicker {
 	ti.SetVirtualCursor(false)
 
 	tp := ThemePicker{
-		input:         ti,
-		systemEntries: loadBuiltinThemeEntries(),
-		currentName:   t.Name(),
+		input:       ti,
+		currentName: t.Name(),
 	}
 	tp.SetTheme(t)
-	tp.rebuildVisible()
-	tp.selectByName(t.Name())
 	return tp
 }
 
+var (
+	builtinThemeEntriesOnce sync.Once
+	builtinThemeEntriesData []themeEntry
+)
+
 func loadBuiltinThemeEntries() []themeEntry {
-	entries := make([]themeEntry, 0, len(builtinThemeOrder))
-	for _, name := range builtinThemeOrder {
-		resolved, err := theme.ByName(name)
-		if err != nil {
-			continue
+	builtinThemeEntriesOnce.Do(func() {
+		entries := make([]themeEntry, 0, len(builtinThemeOrder))
+		for _, name := range builtinThemeOrder {
+			resolved, err := theme.ByName(name)
+			if err != nil {
+				continue
+			}
+			entries = append(entries, makeThemeEntry(themeEntrySystem, resolved))
 		}
-		entries = append(entries, makeThemeEntry(themeEntrySystem, resolved))
+		builtinThemeEntriesData = entries
+	})
+	return builtinThemeEntriesData
+}
+
+func (tp *ThemePicker) ensureSystemEntries() {
+	if tp.systemEntries == nil {
+		tp.systemEntries = loadBuiltinThemeEntries()
 	}
-	return entries
 }
 
 func makeThemeEntry(kind themeEntryKind, resolved theme.Theme) themeEntry {
@@ -1120,6 +1132,7 @@ func (tp *ThemePicker) selectFirstTheme() {
 }
 
 func (tp *ThemePicker) rebuildVisible() {
+	tp.ensureSystemEntries()
 	query := strings.TrimSpace(sanitizeLine(tp.input.Value()))
 	all := make([]themeEntry, 0, 1+len(tp.systemEntries)+len(tp.userEntries))
 	all = append(all, newThemeActionEntry())

@@ -824,6 +824,84 @@ func (q *IngestQueue) Submit(ctx context.Context, entry parser.Entry) (bool, err
 	}
 }
 
+// SubmitBatch enqueues entries in order according to the queue's
+// OverflowPolicy while acquiring the queue read lock once for the batch.
+//
+// Return values:
+//   - (n, nil): n entries were accepted into the queue (under
+//     OverflowDropNewest, any remaining entries were dropped and recorded via
+//     Store.RecordDropped).
+//   - (n, ErrClosed): the queue is nil or closed before all entries could be
+//     enqueued; the first n accepted entries will be flushed before Close
+//     returns.
+//   - (n, ctx.Err()): OverflowBlock was configured and ctx was cancelled after
+//     n entries were enqueued.
+func (q *IngestQueue) SubmitBatch(ctx context.Context, entries []parser.Entry) (int, error) {
+	if q == nil {
+		return 0, ErrClosed
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	q.mu.RLock()
+	if q.closed {
+		q.mu.RUnlock()
+		return 0, ErrClosed
+	}
+	select {
+	case <-q.closing:
+		q.mu.RUnlock()
+		return 0, ErrClosed
+	default:
+	}
+
+	if len(entries) == 0 {
+		q.mu.RUnlock()
+		return 0, nil
+	}
+
+	if q.overflow == OverflowDropNewest {
+		accepted := 0
+		var dropped uint64
+		for i := range entries {
+			select {
+			case q.ch <- entries[i]:
+				accepted++
+			default:
+				dropped++
+			}
+		}
+		q.mu.RUnlock()
+		if dropped > 0 {
+			q.store.RecordDropped(dropped)
+		}
+		return accepted, nil
+	}
+
+	// OverflowBlock: honor already-cancelled ctx before attempting sends.
+	if err := ctx.Err(); err != nil {
+		q.mu.RUnlock()
+		return 0, err
+	}
+
+	accepted := 0
+	for i := range entries {
+		select {
+		case q.ch <- entries[i]:
+			accepted++
+		case <-q.closing:
+			q.mu.RUnlock()
+			return accepted, ErrClosed
+		case <-ctx.Done():
+			q.mu.RUnlock()
+			return accepted, ctx.Err()
+		}
+	}
+	q.mu.RUnlock()
+	return accepted, nil
+}
+
 // Close stops accepting new submissions, unblocks any blocked Submit callers
 // with ErrClosed, waits for all already-enqueued entries to be flushed into
 // Store, and returns nil. Safe to call multiple times or on a nil receiver.

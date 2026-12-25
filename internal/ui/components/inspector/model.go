@@ -60,7 +60,7 @@ type Model struct {
 	termW    int
 	termH    int
 	theme    theme.Theme
-	styles   Styles
+	styles   *Styles
 	offset   int
 	hOffset  int
 
@@ -82,9 +82,10 @@ func New(isDark bool) Model {
 
 // NewWithTheme creates a new inspector Model styled with t.
 func NewWithTheme(t theme.Theme) Model {
+	st := StylesFromTheme(t)
 	return Model{
 		theme:  t,
-		styles: StylesFromTheme(t),
+		styles: &st,
 	}
 }
 
@@ -127,7 +128,8 @@ func (m *Model) SetDark(isDark bool) {
 // pre-styled formatted lines if an entry is loaded.
 func (m *Model) SetTheme(t theme.Theme) {
 	m.theme = t
-	m.styles = StylesFromTheme(t)
+	st := StylesFromTheme(t)
+	m.styles = &st
 	if m.hasEntry {
 		m.rebuildFormattedCache()
 	}

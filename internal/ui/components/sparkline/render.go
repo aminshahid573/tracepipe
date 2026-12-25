@@ -9,6 +9,8 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/theme"
 )
 
+var zeroStyles Styles
+
 func (m *Model) rebuild() {
 	m.cacheValid = true
 	if m.barWidth <= 0 {
@@ -17,6 +19,11 @@ func (m *Model) rebuild() {
 		m.renderedWidth = 0
 		m.plain = ""
 		return
+	}
+
+	st := m.styles
+	if st == nil {
+		st = &zeroStyles
 	}
 
 	ic := m.theme.Icons
@@ -31,7 +38,7 @@ func (m *Model) rebuild() {
 
 	if m.showLabel {
 		const lbl = "60s "
-		styled.WriteString(m.styles.Label.Render(lbl))
+		styled.WriteString(st.Label.Render(lbl))
 		plain.WriteString(lbl)
 	}
 
@@ -54,11 +61,11 @@ func (m *Model) rebuild() {
 		text := runBuf.String()
 		switch curKind {
 		case runEmpty:
-			styled.WriteString(m.styles.Empty.Render(text))
+			styled.WriteString(st.Empty.Render(text))
 		case runVolume:
-			styled.WriteString(m.styles.Volume.Render(text))
+			styled.WriteString(st.Volume.Render(text))
 		case runError:
-			styled.WriteString(m.styles.Error.Render(text))
+			styled.WriteString(st.Error.Render(text))
 		}
 		runBuf.Reset()
 	}
@@ -95,8 +102,8 @@ func (m *Model) rebuild() {
 
 	if m.snapshot.WindowError > 0 {
 		badge := formatErrorBadge(m.snapshot.WindowError)
-		styled.WriteString(m.styles.Space.Render(" "))
-		styled.WriteString(m.styles.ErrorBadge.Render(badge))
+		styled.WriteString(st.Space.Render(" "))
+		styled.WriteString(st.ErrorBadge.Render(badge))
 		plain.WriteByte(' ')
 		plain.WriteString(badge)
 	}

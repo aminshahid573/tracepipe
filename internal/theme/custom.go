@@ -288,13 +288,10 @@ func LoadAndRegisterCustom(dir string) []Theme {
 func ByNameWithCustom(name string, custom []Theme) (Theme, error) {
 	key := normalizeName(name)
 	if key == "" {
-		return Build(tracepipeConduitPalette()), nil
+		return Default(true), nil
 	}
-	if key == "no-color" || key == "nocolor" {
-		return NoColor(), nil
-	}
-	if fn, ok := builtinPalettes[key]; ok {
-		return Build(fn()), nil
+	if th, ok := cachedBuiltinTheme(key); ok {
+		return th, nil
 	}
 	for _, th := range custom {
 		if th.IsCustom() && !th.IsNoColor() && normalizeName(th.Name()) == key {
