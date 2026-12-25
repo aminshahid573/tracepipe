@@ -23,6 +23,7 @@ A zero-config, single-binary TUI that turns mixed-format logs from stdin or file
 ## Parsing
 - Strip ANSI and other control sequences, including ones hidden in JSON escapes.
 - Strip Docker Compose prefixes (api-1 | ) and Kubernetes timestamps; keep them as service and time fallbacks.
+- Strip klog severity headers (`I`/`W`/`E`/`F`) as level fallbacks, and group indented non-blank continuation lines (without a recognized prefix, JSON object, or stack start) onto the preceding klog entry when it has non-empty text.
 - Never drop or crash on non-JSON lines. Group Go panics and Python tracebacks with their parent entry.
 - Keep the raw line.
 - Support slog, zap, zerolog, pino, logrus and Bunyan.

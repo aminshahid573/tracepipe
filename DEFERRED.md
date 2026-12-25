@@ -10,13 +10,6 @@
 - Solve in: task or milestone
 - Risk if ignored: Low / Medium / High, one line -->
 
-## [DEF-003] Group generic indented klog continuation lines
-- Found during: DEF-001
-- Area: internal/ingest/multiline.go
-- What and why: Go panics and Python tracebacks following a klog line already group onto the klog parent entry, but generic indented continuation lines from multiline `klog.Infof("...\n  ...")` messages are not grouped to avoid mis-attaching plain indented lines in mixed Kubernetes streams.
-- Solve in: post-M1 (if generic klog multiline grouping is desired)
-- Risk if ignored: Low, continuation lines stay visible as individual entries in stream order without loss.
-
 ## [DEF-007] User-editable custom theme files and in-TUI theme editor
 - Found during: M4.2
 - Area: internal/theme/, internal/ui/overlays/theme_picker.go
@@ -65,6 +58,12 @@
 - Area: internal/ui/components/table/render.go
 - What and why: rows keep a stable stripe per entry, but the pattern shifts on every scroll update, which reads as flicker at high ingest rates, especially with transparent/blurred terminal backgrounds.
 - Resolved: switched table zebra striping to on-screen row index (`i%2`) so the stripe stays fixed while entries scroll through it, with selected rows overriding.
+
+## [DEF-003] Group generic indented klog continuation lines
+- Found during: DEF-001
+- Area: internal/ingest/multiline.go, internal/parser/normalize.go
+- What and why: Go panics and Python tracebacks following a klog line already grouped onto the klog parent entry, while generic indented continuation lines from multiline `klog.Infof("...\n  ...")` messages stayed separate to avoid mis-attaching plain indented lines in mixed Kubernetes streams.
+- Resolved: Added `groupKlogContinuation` state and `canAttachKlogContinuation` in `Grouper.Push` to attach indented, non-blank continuation lines (without recognized Compose/k8s/klog prefixes, JSON objects, or stack starts) only onto a preceding recognized klog entry with non-empty text, sanitizing with `StripLineControl` while preserving untrusted `Raw` and enforcing existing group line/byte caps, and documented the rule in `docs/spec.md`.
 
 ## [DEF-002] Expose ring buffer byte cap (128 MiB default) as a CLI flag
 - Found during: M1.6

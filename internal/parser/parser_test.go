@@ -1311,6 +1311,74 @@ func TestKlogSeverityNormalization(t *testing.T) {
 	}
 }
 
+func TestKlogMultilineStackSanitization(t *testing.T) {
+	t.Run("ingest to parser keeps klog continuation Stack sanitized and Raw untrusted", func(t *testing.T) {
+		rawLines := []string{
+			"2026-12-23T10:00:07.290Z W1223 10:00:07.290000 1 controller.go:42] \x1b[33msync warning\x1b[0m",
+			"  \x1b[31mpod=api-1\x1b[0m\x07",
+			"  detail=\\\\u001b[32mkeep\\\\u001b[0m \\u001b[34mstrip\\u001b[0m",
+		}
+		input := strings.Join(rawLines, "\n") + "\n"
+
+		rr := ingest.NewRecordReader(strings.NewReader(input))
+		rec, err := rr.Next()
+		if err != nil {
+			t.Fatalf("Next() err = %v", err)
+		}
+		if _, err := rr.Next(); !errors.Is(err, io.EOF) {
+			t.Fatalf("second Next() err = %v, want io.EOF", err)
+		}
+
+		e := parser.ParseRecord(rec)
+		assertEntrySanitized(t, e)
+
+		if e.IsJSON {
+			t.Errorf("IsJSON = true, want false")
+		}
+		if e.Level != parser.LevelWarn {
+			t.Errorf("Level = %v, want WARN", e.Level)
+		}
+		if !e.HasTime || !e.Time.Equal(mustRFC3339(t, "2026-12-23T10:00:07.290Z")) {
+			t.Errorf("Time = (%v, %v), want 2026-12-23T10:00:07.290Z", e.Time, e.HasTime)
+		}
+		if e.Message != "sync warning" {
+			t.Errorf("Message = %q, want %q", e.Message, "sync warning")
+		}
+		wantStack := "  pod=api-1\n  detail=\\\\u001b[32mkeep\\\\u001b[0m strip"
+		if e.Stack != wantStack {
+			t.Errorf("Stack:\n got: %q\nwant: %q", e.Stack, wantStack)
+		}
+		if strings.Contains(e.Stack, `\u001b[34m`) {
+			t.Errorf("Stack retained JSON-escaped control sequence: %q", e.Stack)
+		}
+		if e.LineCount != 3 {
+			t.Errorf("LineCount = %d, want 3", e.LineCount)
+		}
+		if e.Raw != strings.Join(rawLines, "\n") {
+			t.Errorf("Raw did not preserve untrusted lines:\n got: %q\nwant: %q", e.Raw, strings.Join(rawLines, "\n"))
+		}
+	})
+
+	t.Run("direct ParseRecord strips raw and JSON-escaped controls from Record.Stack", func(t *testing.T) {
+		e := parser.ParseRecord(ingest.Record{
+			Text:          "reconcile failed",
+			Stack:         "  \x1b[31mraw\x1b[0m\n  \\\\u001b[32mescaped-backslash\n  \\u001b[33mjson-esc\\u001b[0m\\u0007",
+			Raw:           "E1223 10:00:07.000000 1 c.go:1] reconcile failed\n  \x1b[31mraw\x1b[0m",
+			LevelFallback: "ERROR",
+			LineNum:       1,
+			LineCount:     4,
+		})
+		assertEntrySanitized(t, e)
+		wantStack := "  raw\n  \\\\u001b[32mescaped-backslash\n  json-esc"
+		if e.Stack != wantStack {
+			t.Errorf("Stack:\n got: %q\nwant: %q", e.Stack, wantStack)
+		}
+		if strings.Contains(e.Stack, `\u001b[33m`) || strings.Contains(e.Stack, `\u0007`) {
+			t.Errorf("Stack retained JSON-escaped control sequence: %q", e.Stack)
+		}
+	})
+}
+
 func FuzzParseRecord(f *testing.F) {
 	seeds := []string{
 		`{"time":"2026-12-23T10:00:00Z","level":"info","service":"api","msg":"ok","trace_id":"t1","duration_ms":12}`,
