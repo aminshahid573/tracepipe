@@ -432,26 +432,123 @@ func flattenSections(sections []HelpSection) []helpRow {
 }
 
 func splitTwoColumns(sections []HelpSection) (left, right []helpRow) {
-	if len(sections) == 0 {
+	n := len(sections)
+	if n == 0 {
 		return nil, nil
 	}
-	if len(sections) == 1 {
+	if n == 1 {
 		return flattenSections(sections), nil
 	}
 
-	// Partition sections into two columns minimizing the taller column height.
-	bestSplit := 1
-	bestMax := int(^uint(0) >> 1)
-	for split := 1; split < len(sections); split++ {
-		l := len(flattenSections(sections[:split]))
-		r := len(flattenSections(sections[split:]))
-		m := max(l, r)
-		if m < bestMax {
-			bestMax = m
-			bestSplit = split
+	heights := make([]int, n)
+	for i, sec := range sections {
+		heights[i] = 1 + len(sec.Items)
+	}
+
+	// Partition sections into two columns minimizing the taller column height
+	// while keeping section 0 on the left and preserving section order within
+	// each column. For small section counts, search all non-empty splits;
+	// fall back to greedy balancing for large lists.
+	rightFlags := make([]bool, n)
+	if n <= 16 {
+		bestMask := 1
+		bestMax := int(^uint(0) >> 1)
+		bestDiff := int(^uint(0) >> 1)
+		bestContiguous := false
+
+		totalMasks := 1 << (n - 1)
+		for mask := 1; mask < totalMasks; mask++ {
+			leftH, leftCnt := heights[0], 1
+			rightH, rightCnt := 0, 0
+			for i := 1; i < n; i++ {
+				if mask&(1<<(i-1)) != 0 {
+					if rightCnt > 0 {
+						rightH++
+					}
+					rightH += heights[i]
+					rightCnt++
+				} else {
+					if leftCnt > 0 {
+						leftH++
+					}
+					leftH += heights[i]
+					leftCnt++
+				}
+			}
+
+			m := max(leftH, rightH)
+			diff := leftH - rightH
+			if diff < 0 {
+				diff = -diff
+			}
+			// Contiguous prefix/suffix split: all right bits form a suffix.
+			contiguous := isContiguousSuffixMask(mask, n-1)
+
+			better := false
+			switch {
+			case m != bestMax:
+				better = m < bestMax
+			case diff != bestDiff:
+				better = diff < bestDiff
+			case contiguous != bestContiguous:
+				better = contiguous
+			}
+			if better {
+				bestMax = m
+				bestDiff = diff
+				bestContiguous = contiguous
+				bestMask = mask
+			}
+		}
+
+		for i := 1; i < n; i++ {
+			rightFlags[i] = bestMask&(1<<(i-1)) != 0
+		}
+	} else {
+		leftH, leftCnt := heights[0], 1
+		rightH, rightCnt := 0, 0
+		for i := 1; i < n; i++ {
+			addLeft := heights[i]
+			if leftCnt > 0 {
+				addLeft++
+			}
+			addRight := heights[i]
+			if rightCnt > 0 {
+				addRight++
+			}
+			if rightCnt == 0 || rightH+addRight <= leftH+addLeft {
+				rightFlags[i] = true
+				rightH += addRight
+				rightCnt++
+			} else {
+				leftH += addLeft
+				leftCnt++
+			}
 		}
 	}
-	return flattenSections(sections[:bestSplit]), flattenSections(sections[bestSplit:])
+
+	leftSecs := make([]HelpSection, 0, n)
+	rightSecs := make([]HelpSection, 0, n)
+	for i, sec := range sections {
+		if rightFlags[i] {
+			rightSecs = append(rightSecs, sec)
+		} else {
+			leftSecs = append(leftSecs, sec)
+		}
+	}
+	return flattenSections(leftSecs), flattenSections(rightSecs)
+}
+
+func isContiguousSuffixMask(mask, bits int) bool {
+	seenRight := false
+	for i := 0; i < bits; i++ {
+		if mask&(1<<i) != 0 {
+			seenRight = true
+		} else if seenRight {
+			return false
+		}
+	}
+	return seenRight
 }
 
 func computeKeyColWidth(rows []helpRow, colW int) int {

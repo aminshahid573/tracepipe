@@ -284,3 +284,82 @@ func TestHelpNoColorEmitsZeroANSI(t *testing.T) {
 		}
 	}
 }
+
+func TestHelpTwoColumnBalancesInspectorAndGeneralOnLeft(t *testing.T) {
+	makeItems := func(prefix string, count int) []HelpItem {
+		items := make([]HelpItem, count)
+		for i := range items {
+			items[i] = HelpItem{
+				Key:  fmt.Sprintf("%s%d", prefix, i),
+				Desc: fmt.Sprintf("%s desc %d", prefix, i),
+			}
+		}
+		return items
+	}
+
+	// Matches DefaultKeyMap().HelpSections() sizes:
+	// Navigation (12), Stream & Filters (21), Inspector (5), General (4).
+	sections := []HelpSection{
+		{Title: "Navigation", Items: makeItems("nav", 12)},
+		{Title: "Stream & Filters", Items: makeItems("flt", 21)},
+		{Title: "Inspector", Items: makeItems("ins", 5)},
+		{Title: "General", Items: makeItems("gen", 4)},
+	}
+
+	left, right := splitTwoColumns(sections)
+
+	collectTitles := func(rows []helpRow) []string {
+		var titles []string
+		for _, r := range rows {
+			if r.section {
+				titles = append(titles, r.key)
+			}
+		}
+		return titles
+	}
+
+	gotLeft := strings.Join(collectTitles(left), ",")
+	gotRight := strings.Join(collectTitles(right), ",")
+	if gotLeft != "Navigation,Inspector,General" {
+		t.Fatalf("left sections = %q, want %q", gotLeft, "Navigation,Inspector,General")
+	}
+	if gotRight != "Stream & Filters" {
+		t.Fatalf("right sections = %q, want %q", gotRight, "Stream & Filters")
+	}
+	if len(left) != 26 || len(right) != 22 {
+		t.Fatalf("column heights = (%d, %d), want (26, 22)", len(left), len(right))
+	}
+
+	// Verify rendered two-column modal places Inspector and General in the left
+	// half of the dialog and Stream & Filters in the right half.
+	m := NewHelp(true, sections)
+	m.SetSize(120, 40)
+	content, _, _ := m.Render()
+	plain := ingest.StripControl(content)
+
+	var navX, streamX, inspX, genX = -1, -1, -1, -1
+	for _, line := range strings.Split(plain, "\n") {
+		if idx := strings.Index(line, "Navigation "); idx >= 0 {
+			navX = idx
+		}
+		if idx := strings.Index(line, "Stream & Filters "); idx >= 0 {
+			streamX = idx
+		}
+		if idx := strings.Index(line, "Inspector "); idx >= 0 {
+			inspX = idx
+		}
+		if idx := strings.Index(line, "General "); idx >= 0 {
+			genX = idx
+		}
+	}
+	if navX < 0 || streamX < 0 || inspX < 0 || genX < 0 {
+		t.Fatalf("missing section header in rendered help (nav=%d stream=%d insp=%d gen=%d):\n%s",
+			navX, streamX, inspX, genX, plain)
+	}
+	if inspX != navX || genX != navX {
+		t.Errorf("Inspector (x=%d) and General (x=%d) should align with Navigation (x=%d)", inspX, genX, navX)
+	}
+	if streamX <= navX {
+		t.Errorf("Stream & Filters (x=%d) should appear to the right of Navigation (x=%d)", streamX, navX)
+	}
+}
