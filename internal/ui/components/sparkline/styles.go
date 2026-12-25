@@ -42,19 +42,12 @@ func StylesFromTheme(t theme.Theme) Styles {
 
 	p := t.Palette
 	onBase := func(fg color.Color) lipgloss.Style {
-		st := lipgloss.NewStyle()
-		if fg != nil {
-			st = st.Foreground(fg)
-		}
-		if p.BgBase != nil {
-			st = st.Background(p.BgBase)
-		}
-		return st
+		return t.On(fg, p.BgBase)
 	}
 
 	return Styles{
 		Label:      onBase(p.FgMoreSubtle),
-		Space:      lipgloss.NewStyle().Background(p.BgBase),
+		Space:      t.Bg(p.BgBase),
 		Empty:      onBase(p.FgMostSubtle),
 		Volume:     onBase(p.Info),
 		Error:      onBase(p.Destructive),

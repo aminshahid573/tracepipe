@@ -60,9 +60,7 @@ func (q *Quit) SetTheme(t theme.Theme) {
 		Foreground(p.OnPrimary).
 		Background(p.Primary).
 		Bold(true)
-	q.unselectedBtn = lipgloss.NewStyle().
-		Foreground(p.FgBase).
-		Background(p.BgLessVisible)
+	q.unselectedBtn = t.On(p.FgBase, p.BgLessVisible)
 }
 
 // SetSize updates the host terminal dimensions.

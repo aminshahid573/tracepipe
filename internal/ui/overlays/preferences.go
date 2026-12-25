@@ -12,7 +12,7 @@ import (
 
 const (
 	preferencesMaxWidth  = 56
-	preferencesMaxHeight = 15
+	preferencesMaxHeight = 16
 	preferencesTitle     = "Preferences"
 	preferencesSection   = "Session"
 
@@ -20,15 +20,18 @@ const (
 	PrefRowContextRadius = 0
 	// PrefRowTimeZone selects the Local / UTC table time display toggle.
 	PrefRowTimeZone = 1
+	// PrefRowBackground selects the Solid / Transparent background toggle.
+	PrefRowBackground = 2
 	// PrefRowReset selects the reset-to-defaults action row.
-	PrefRowReset = 2
+	PrefRowReset = 3
 
-	prefRowCount = 3
+	prefRowCount = 4
 )
 
 // Preferences is a standalone Crush-style modal dialog for editing session
-// preferences (context radius ±N, Local/UTC time display, and reset to
-// defaults). Themes remain in the separate Themes picker command.
+// preferences (context radius ±N, Local/UTC time display, Solid/Transparent
+// background, and reset to defaults). Themes remain in the separate Themes
+// picker command.
 type Preferences struct {
 	termW         int
 	termH         int
@@ -37,6 +40,7 @@ type Preferences struct {
 	offset        int
 	contextRadius int
 	timeZone      config.TimeZone
+	transparent   bool
 }
 
 // NewPreferences creates a Preferences dialog styled for light or dark mode.
@@ -56,7 +60,7 @@ func NewPreferencesWithTheme(t theme.Theme) Preferences {
 
 // SetDark updates the dialog's default light/dark theme.
 func (p *Preferences) SetDark(isDark bool) {
-	p.SetTheme(theme.Default(isDark).WithASCII(p.theme.IsASCII()))
+	p.SetTheme(theme.Default(isDark).WithASCII(p.theme.IsASCII()).WithTransparent(p.theme.IsTransparent()))
 }
 
 // SetTheme updates the dialog's cached theme.
@@ -79,13 +83,14 @@ func (p *Preferences) SetSize(termW, termH int) {
 
 // Open initializes the dialog with the current session values and resets
 // selection to the first row.
-func (p *Preferences) Open(radius int, tz config.TimeZone) {
+func (p *Preferences) Open(radius int, tz config.TimeZone, transparent bool) {
 	p.contextRadius = config.ClampContextRadius(radius)
 	if parsed, ok := config.ParseTimeZone(string(tz)); ok {
 		p.timeZone = parsed
 	} else {
 		p.timeZone = config.TimeZoneLocal
 	}
+	p.transparent = transparent
 	p.cursor = PrefRowContextRadius
 	p.offset = 0
 	p.ensureVisible()
@@ -103,9 +108,14 @@ func (p Preferences) ContextRadius() int { return p.contextRadius }
 // TimeZone returns the currently edited table time display setting.
 func (p Preferences) TimeZone() config.TimeZone { return p.timeZone }
 
+// Transparent returns the currently edited background transparency setting.
+func (p Preferences) Transparent() bool { return p.transparent }
+
 // IsAtDefaults reports whether all settings in Preferences equal their defaults.
 func (p Preferences) IsAtDefaults() bool {
-	return p.contextRadius == config.DefaultContextRadius && p.timeZone == config.TimeZoneLocal
+	return p.contextRadius == config.DefaultContextRadius &&
+		p.timeZone == config.TimeZoneLocal &&
+		!p.transparent
 }
 
 // MoveUp moves selection up by one row, wrapping from the first row to the last.
@@ -129,7 +139,8 @@ func (p *Preferences) MoveDown() {
 }
 
 // AdjustLeft decrements the context radius (clamped at 1) or toggles time zone
-// depending on the selected row, reporting whether any value changed.
+// or background transparency depending on the selected row, reporting whether
+// any value changed.
 func (p *Preferences) AdjustLeft() bool {
 	switch p.cursor {
 	case PrefRowContextRadius:
@@ -142,13 +153,17 @@ func (p *Preferences) AdjustLeft() bool {
 	case PrefRowTimeZone:
 		p.toggleTimeZone()
 		return true
+	case PrefRowBackground:
+		p.transparent = !p.transparent
+		return true
 	default:
 		return false
 	}
 }
 
 // AdjustRight increments the context radius (clamped at 25) or toggles time
-// zone depending on the selected row, reporting whether any value changed.
+// zone or background transparency depending on the selected row, reporting
+// whether any value changed.
 func (p *Preferences) AdjustRight() bool {
 	switch p.cursor {
 	case PrefRowContextRadius:
@@ -161,17 +176,24 @@ func (p *Preferences) AdjustRight() bool {
 	case PrefRowTimeZone:
 		p.toggleTimeZone()
 		return true
+	case PrefRowBackground:
+		p.transparent = !p.transparent
+		return true
 	default:
 		return false
 	}
 }
 
-// Activate handles space on the selected row: toggles Time display or triggers
-// Reset to defaults in-place. Returns whether any value changed.
+// Activate handles space on the selected row: toggles Time display or
+// Background, or triggers Reset to defaults in-place. Returns whether any
+// value changed.
 func (p *Preferences) Activate() bool {
 	switch p.cursor {
 	case PrefRowTimeZone:
 		p.toggleTimeZone()
+		return true
+	case PrefRowBackground:
+		p.transparent = !p.transparent
 		return true
 	case PrefRowReset:
 		return p.ResetToDefaults()
@@ -180,14 +202,15 @@ func (p *Preferences) Activate() bool {
 	}
 }
 
-// ResetToDefaults restores context radius (5) and time display (Local) in-place,
-// reporting whether any value changed.
+// ResetToDefaults restores context radius (5), time display (Local), and
+// background (Solid) in-place, reporting whether any value changed.
 func (p *Preferences) ResetToDefaults() bool {
 	if p.IsAtDefaults() {
 		return false
 	}
 	p.contextRadius = config.DefaultContextRadius
 	p.timeZone = config.TimeZoneLocal
+	p.transparent = false
 	return true
 }
 
@@ -217,7 +240,7 @@ func (p Preferences) PlainText() string {
 			fmt.Fprintf(&b, "%s%s\n", prefix, it.Label)
 		}
 	}
-	b.WriteString("\n" + ic.ArrowLeft + "/" + ic.ArrowRight + " change" + ic.Sep + "enter save" + ic.Sep + "esc cancel")
+	b.WriteString("\n" + ic.ArrowLeft + "/" + ic.ArrowRight + " change" + ic.Sep + "enter apply" + ic.Sep + "esc cancel")
 	return b.String()
 }
 
@@ -261,7 +284,7 @@ func (p Preferences) Render() (content string, x, y int) {
 	hints := []Hint{
 		{Key: ic.ArrowUp + "/" + ic.ArrowDown, Desc: "move"},
 		{Key: ic.ArrowLeft + "/" + ic.ArrowRight, Desc: "change"},
-		{Key: "enter", Desc: "save"},
+		{Key: "enter", Desc: "apply"},
 		{Key: "esc", Desc: "cancel"},
 	}
 
@@ -278,12 +301,12 @@ func (p Preferences) Render() (content string, x, y int) {
 }
 
 func (p Preferences) useExpandedBody() bool {
-	return p.termH >= 14 && p.termW >= 24
+	return p.termH >= 15 && p.termW >= 24
 }
 
 func (p Preferences) naturalBodyLines() int {
 	if p.useExpandedBody() {
-		return 5 // section header + radius + time display + blank gap + reset action
+		return 6 // section header + radius + time display + background + blank gap + reset action
 	}
 	return prefRowCount
 }
@@ -297,8 +320,10 @@ func (p Preferences) bodyIndexForCursor() int {
 		return 1
 	case PrefRowTimeZone:
 		return 2
+	case PrefRowBackground:
+		return 3
 	default:
-		return 4
+		return 5
 	}
 }
 
@@ -383,19 +408,20 @@ func (p Preferences) rowItems(wide bool) [prefRowCount]ListItem {
 		tzVal = fmt.Sprintf("%s %s %s", leftArrow, tzLabel, rightArrow)
 	}
 
-	resetInfo := ""
+	bgLabel := "Solid"
+	if p.transparent {
+		bgLabel = "Transparent"
+	}
+	bgVal := bgLabel
 	if wide {
-		if p.IsAtDefaults() {
-			resetInfo = "at defaults"
-		} else {
-			resetInfo = fmt.Sprintf("%s%d, Local", pm, config.DefaultContextRadius)
-		}
+		bgVal = fmt.Sprintf("%s %s %s", leftArrow, bgLabel, rightArrow)
 	}
 
 	return [prefRowCount]ListItem{
 		{Label: "Context radius", Info: radiusVal},
 		{Label: "Time display", Info: tzVal},
-		{Label: "Reset to defaults", Info: resetInfo},
+		{Label: "Background", Info: bgVal},
+		{Label: "Reset to defaults"},
 	}
 }
 
@@ -407,10 +433,11 @@ func (p Preferences) buildBodyLines(width int) []string {
 	items := p.rowItems(wide)
 	r0 := renderPreferenceRow(p.theme, items[PrefRowContextRadius], p.cursor == PrefRowContextRadius, width)
 	r1 := renderPreferenceRow(p.theme, items[PrefRowTimeZone], p.cursor == PrefRowTimeZone, width)
-	r2 := renderPreferenceRow(p.theme, items[PrefRowReset], p.cursor == PrefRowReset, width)
+	r2 := renderPreferenceRow(p.theme, items[PrefRowBackground], p.cursor == PrefRowBackground, width)
+	r3 := renderPreferenceRow(p.theme, items[PrefRowReset], p.cursor == PrefRowReset, width)
 
 	if !p.useExpandedBody() {
-		return []string{r0, r1, r2}
+		return []string{r0, r1, r2, r3}
 	}
 
 	blank := p.theme.Dialog.Surface.Render(strings.Repeat(" ", width))
@@ -418,8 +445,9 @@ func (p Preferences) buildBodyLines(width int) []string {
 		RenderSectionRule(p.theme, preferencesSection, width),
 		r0,
 		r1,
-		blank,
 		r2,
+		blank,
+		r3,
 	}
 }
 

@@ -145,22 +145,24 @@ type DialogStyles struct {
 	SurfaceBG     color.Color
 }
 
-// Build constructs a fully cached Theme from pal.
+// Build constructs a fully cached Theme from pal with solid backgrounds and
+// Unicode icons.
 func Build(pal Palette) Theme {
+	return buildTheme(pal, false, false)
+}
+
+func buildTheme(pal Palette, ascii, transparent bool) Theme {
 	if pal.NoColor {
-		return buildNoColor(pal)
+		th := buildNoColor(pal, transparent)
+		if ascii {
+			th = th.WithASCII(true)
+		}
+		return th
 	}
 
-	styleOn := func(fg, bg color.Color) lipgloss.Style {
-		st := lipgloss.NewStyle()
-		if fg != nil {
-			st = st.Foreground(fg)
-		}
-		if bg != nil {
-			st = st.Background(bg)
-		}
-		return st
-	}
+	helper := Theme{Palette: pal, ASCII: ascii, Transparent: transparent}
+	styleOn := helper.On
+	styleBg := helper.Bg
 
 	makeSearchInput := func(promptFG color.Color) textinput.Styles {
 		textSt := styleOn(pal.FgBase, pal.BgLeastVisible)
@@ -206,6 +208,17 @@ func Build(pal Palette) Theme {
 	paletteInput := dialogInput
 	paletteInput.Focused.Prompt = styleOn(pal.Success, pal.BgBase)
 
+	solidOn := func(fg, bg color.Color) lipgloss.Style {
+		st := lipgloss.NewStyle()
+		if fg != nil {
+			st = st.Foreground(fg)
+		}
+		if bg != nil {
+			st = st.Background(bg)
+		}
+		return st
+	}
+
 	liveInk := ContrastInk(pal.Success, pal.BgBase, pal.FgBase)
 	pausedInk := ContrastInk(pal.Warning, pal.BgBase, pal.FgBase)
 	eofInk := ContrastInk(pal.BgLessVisible, pal.FgSubtle, pal.BgBase)
@@ -213,28 +226,58 @@ func Build(pal Palette) Theme {
 	slowInk := ContrastInk(pal.Warning, pal.BgBase, pal.FgBase)
 	exprInk := ContrastInk(pal.Secondary, pal.BgBase, pal.FgBase)
 
+	livePill := solidOn(liveInk, pal.Success).Bold(true)
+	pausedPill := solidOn(pausedInk, pal.Warning).Bold(true)
+	eofPill := solidOn(eofInk, pal.BgLessVisible).Bold(true)
+	pausedBadge := solidOn(pal.OnPrimary, pal.Primary).Bold(true)
+	traceBadge := solidOn(traceInk, pal.Accent).Bold(true)
+	slowBadge := solidOn(slowInk, pal.Warning).Bold(true)
+	modeRegex := solidOn(pal.OnPrimary, pal.Primary).Bold(true)
+	modeExpr := solidOn(exprInk, pal.Secondary).Bold(true)
+	selectedRow := solidOn(pal.OnPrimary, pal.Primary)
+	selectedInfo := solidOn(pal.OnPrimary, pal.Primary)
+	selectedMatch := solidOn(pal.OnPrimary, pal.Primary).Bold(true).Underline(true)
+
+	surfaceBG := pal.BgBase
+	if transparent {
+		surfaceBG = nil
+	}
+
 	icons := UnicodeIcons()
+	if ascii {
+		icons = ASCIIIcons()
+	}
+
+	frame := lipgloss.NewStyle().
+		Border(icons.Border).
+		BorderForeground(pal.Primary)
+	if !transparent {
+		frame = frame.BorderBackground(pal.BgBase).Background(pal.BgBase)
+	}
+
 	th := Theme{
-		Palette: pal,
-		Icons:   icons,
+		Palette:     pal,
+		ASCII:       ascii,
+		Transparent: transparent,
+		Icons:       icons,
 		Chrome: ChromeStyles{
-			BaseBG: lipgloss.NewStyle().Background(pal.BgBase),
+			BaseBG: styleBg(pal.BgBase),
 			Muted:  styleOn(pal.FgMoreSubtle, pal.BgBase),
 			Error:  styleOn(pal.Destructive, pal.BgBase).Bold(true),
 		},
 		Status: StatusStyles{
 			Bar:        styleOn(pal.FgBase, pal.BgBase).Bold(true),
-			BarFill:    lipgloss.NewStyle().Background(pal.BgBase),
+			BarFill:    styleBg(pal.BgBase),
 			BarMetric:  styleOn(pal.FgSubtle, pal.BgBase),
 			BarMuted:   styleOn(pal.FgMoreSubtle, pal.BgBase),
 			HeaderRule: styleOn(pal.Separator, pal.BgBase),
 			Evicted:    styleOn(pal.Warning, pal.BgBase).Bold(true),
 			Dropped:    styleOn(pal.Destructive, pal.BgBase).Bold(true),
 
-			LivePill:    styleOn(liveInk, pal.Success).Bold(true),
-			PausedPill:  styleOn(pausedInk, pal.Warning).Bold(true),
-			EOFPill:     styleOn(eofInk, pal.BgLessVisible).Bold(true),
-			PausedBadge: styleOn(pal.OnPrimary, pal.Primary).Bold(true),
+			LivePill:    livePill,
+			PausedPill:  pausedPill,
+			EOFPill:     eofPill,
+			PausedBadge: pausedBadge,
 
 			LevelChipPad:   styleOn(pal.FgMoreSubtle, pal.BgBase),
 			LevelChipDebug: styleOn(pal.FgMoreSubtle, pal.BgBase),
@@ -247,8 +290,8 @@ func Build(pal Palette) Theme {
 		},
 		Trace: TraceStyles{
 			Bar:       styleOn(pal.FgBase, pal.BgLeastVisible),
-			Badge:     styleOn(traceInk, pal.Accent).Bold(true),
-			SlowBadge: styleOn(slowInk, pal.Warning).Bold(true),
+			Badge:     traceBadge,
+			SlowBadge: slowBadge,
 			ID:        styleOn(pal.FgBase, pal.BgLeastVisible).Bold(true),
 			Metric:    styleOn(pal.FgSubtle, pal.BgLeastVisible),
 			Muted:     styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
@@ -261,8 +304,8 @@ func Build(pal Palette) Theme {
 			Muted:        styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
 			Error:        styleOn(pal.Destructive, pal.BgLeastVisible).Bold(true),
 			ModeText:     styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
-			ModeRegex:    styleOn(pal.OnPrimary, pal.Primary).Bold(true),
-			ModeExpr:     styleOn(exprInk, pal.Secondary).Bold(true),
+			ModeRegex:    modeRegex,
+			ModeExpr:     modeExpr,
 			LockedBar:    styleOn(pal.FgSubtle, pal.BgBase),
 			LockedPrompt: styleOn(pal.FgMoreSubtle, pal.BgBase),
 			LockedMuted:  styleOn(pal.FgMoreSubtle, pal.BgBase),
@@ -274,7 +317,7 @@ func Build(pal Palette) Theme {
 			InputError:  makeSearchInput(pal.Destructive),
 		},
 		Footer: FooterStyles{
-			Base:     lipgloss.NewStyle().Background(pal.BgBase),
+			Base:     styleBg(pal.BgBase),
 			Key:      styleOn(pal.FgMoreSubtle, pal.BgBase),
 			Desc:     styleOn(pal.FgMostSubtle, pal.BgBase),
 			Sep:      styleOn(pal.Separator, pal.BgBase),
@@ -282,12 +325,8 @@ func Build(pal Palette) Theme {
 			Notice:   styleOn(pal.Warning, pal.BgBase),
 		},
 		Dialog: DialogStyles{
-			Frame: lipgloss.NewStyle().
-				Border(icons.Border).
-				BorderForeground(pal.Primary).
-				BorderBackground(pal.BgBase).
-				Background(pal.BgBase),
-			Surface:       lipgloss.NewStyle().Background(pal.BgBase),
+			Frame:         frame,
+			Surface:       styleBg(pal.BgBase),
 			Border:        styleOn(pal.Primary, pal.BgBase),
 			Title:         styleOn(pal.Primary, pal.BgBase),
 			TitleInfo:     styleOn(pal.FgMoreSubtle, pal.BgBase),
@@ -300,9 +339,9 @@ func Build(pal Palette) Theme {
 			NormalRow:        styleOn(pal.FgBase, pal.BgBase),
 			NormalRowInfo:    styleOn(pal.FgMostSubtle, pal.BgBase),
 			NormalRowMatch:   styleOn(pal.Primary, pal.BgBase).Bold(true).Underline(true),
-			SelectedRow:      styleOn(pal.OnPrimary, pal.Primary),
-			SelectedRowInfo:  styleOn(pal.OnPrimary, pal.Primary),
-			SelectedRowMatch: styleOn(pal.OnPrimary, pal.Primary).Bold(true).Underline(true),
+			SelectedRow:      selectedRow,
+			SelectedRowInfo:  selectedInfo,
+			SelectedRowMatch: selectedMatch,
 
 			ScrollThumb: styleOn(pal.Secondary, pal.BgBase),
 			ScrollTrack: styleOn(pal.Separator, pal.BgBase),
@@ -316,10 +355,10 @@ func Build(pal Palette) Theme {
 			PaletteInput:  paletteInput,
 			TitleGradFrom: pal.Primary,
 			TitleGradTo:   pal.Secondary,
-			SurfaceBG:     pal.BgBase,
+			SurfaceBG:     surfaceBG,
 		},
 	}
-	th.Status.Wordmark = th.RenderBoldGradientText("tracepipe", pal.Primary, pal.Secondary, pal.BgBase)
+	th.Status.Wordmark = th.RenderBoldGradientText("tracepipe", pal.Primary, pal.Secondary, surfaceBG)
 	tracePal := th.TracePalette()
 	traceBadges := make([]lipgloss.Style, len(tracePal))
 	traceIDs := make([]lipgloss.Style, len(tracePal))
@@ -332,7 +371,7 @@ func Build(pal Palette) Theme {
 	return th
 }
 
-func buildNoColor(pal Palette) Theme {
+func buildNoColor(pal Palette, transparent bool) Theme {
 	plain := lipgloss.NewStyle()
 	plainInput := textinput.Styles{
 		Focused: textinput.StyleState{
@@ -355,8 +394,9 @@ func buildNoColor(pal Palette) Theme {
 
 	icons := UnicodeIcons()
 	return Theme{
-		Palette: pal,
-		Icons:   icons,
+		Palette:     pal,
+		Transparent: transparent,
+		Icons:       icons,
 		Chrome: ChromeStyles{
 			BaseBG: plain,
 			Muted:  plain,

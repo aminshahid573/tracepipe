@@ -80,11 +80,7 @@ func StylesFromTheme(t theme.Theme) Styles {
 
 	p := t.Palette
 	onSurface := func(fg color.Color) lipgloss.Style {
-		st := lipgloss.NewStyle().Background(p.BgBase)
-		if fg != nil {
-			st = st.Foreground(fg)
-		}
-		return st
+		return t.On(fg, p.BgBase)
 	}
 
 	svcPalette := t.ServicePalette()
@@ -95,11 +91,11 @@ func StylesFromTheme(t theme.Theme) Styles {
 	tracePalette := t.TracePalette()
 	traces := make([]lipgloss.Style, len(tracePalette))
 	for i, c := range tracePalette {
-		traces[i] = lipgloss.NewStyle().Foreground(c).Background(p.BgLessVisible)
+		traces[i] = t.On(c, p.BgLessVisible)
 	}
 
 	return Styles{
-		Surface: lipgloss.NewStyle().Background(p.BgBase),
+		Surface: t.Bg(p.BgBase),
 
 		MetaLabel:    onSurface(p.FgMoreSubtle),
 		MetaValue:    onSurface(p.FgBase),

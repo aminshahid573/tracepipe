@@ -14,13 +14,14 @@ import (
 func TestPreferencesControlsAndBounds(t *testing.T) {
 	p := NewPreferences(true)
 	p.SetSize(80, 24)
-	p.Open(config.DefaultContextRadius, config.TimeZoneLocal)
+	p.Open(config.DefaultContextRadius, config.TimeZoneLocal, false)
 
 	if p.Cursor() != PrefRowContextRadius {
 		t.Fatalf("initial cursor = %d, want %d", p.Cursor(), PrefRowContextRadius)
 	}
-	if p.ContextRadius() != 5 || p.TimeZone() != config.TimeZoneLocal || !p.IsAtDefaults() {
-		t.Fatalf("unexpected defaults: radius=%d tz=%q atDefaults=%v", p.ContextRadius(), p.TimeZone(), p.IsAtDefaults())
+	if p.ContextRadius() != 5 || p.TimeZone() != config.TimeZoneLocal || p.Transparent() || !p.IsAtDefaults() {
+		t.Fatalf("unexpected defaults: radius=%d tz=%q transparent=%v atDefaults=%v",
+			p.ContextRadius(), p.TimeZone(), p.Transparent(), p.IsAtDefaults())
 	}
 
 	// Lower bound clamped at 1.
@@ -60,7 +61,22 @@ func TestPreferencesControlsAndBounds(t *testing.T) {
 		t.Fatalf("after toggle left: tz = %q, want utc", p.TimeZone())
 	}
 
-	// Navigate to Reset to defaults and wrap around.
+	// Navigate to Background (3rd row) and toggle Solid <-> Transparent.
+	p.MoveDown()
+	if p.Cursor() != PrefRowBackground {
+		t.Fatalf("cursor = %d, want %d", p.Cursor(), PrefRowBackground)
+	}
+	if !p.AdjustRight() || !p.Transparent() {
+		t.Fatalf("after Background toggle right: transparent = %v, want true", p.Transparent())
+	}
+	if !p.Activate() || p.Transparent() {
+		t.Fatalf("after Background Activate toggle: transparent = %v, want false", p.Transparent())
+	}
+	if !p.AdjustLeft() || !p.Transparent() {
+		t.Fatalf("after Background toggle left: transparent = %v, want true", p.Transparent())
+	}
+
+	// Navigate to Reset to defaults (4th row) and wrap around.
 	p.MoveDown()
 	if p.Cursor() != PrefRowReset {
 		t.Fatalf("cursor = %d, want %d", p.Cursor(), PrefRowReset)
@@ -68,8 +84,8 @@ func TestPreferencesControlsAndBounds(t *testing.T) {
 	if !p.Activate() {
 		t.Fatal("Activate on Reset row should report changed")
 	}
-	if !p.IsAtDefaults() || p.ContextRadius() != 5 || p.TimeZone() != config.TimeZoneLocal {
-		t.Fatalf("after reset: radius=%d tz=%q", p.ContextRadius(), p.TimeZone())
+	if !p.IsAtDefaults() || p.ContextRadius() != 5 || p.TimeZone() != config.TimeZoneLocal || p.Transparent() {
+		t.Fatalf("after reset: radius=%d tz=%q transparent=%v", p.ContextRadius(), p.TimeZone(), p.Transparent())
 	}
 	if p.Activate() {
 		t.Fatal("second Activate when already at defaults should report unchanged")
@@ -102,7 +118,7 @@ func TestPreferencesLayoutNoThemeRowAndSizes(t *testing.T) {
 		t.Run(sz.name, func(t *testing.T) {
 			p := NewPreferencesWithTheme(theme.Default(true))
 			p.SetSize(sz.w, sz.h)
-			p.Open(7, config.TimeZoneUTC)
+			p.Open(7, config.TimeZoneUTC, true)
 
 			content, x, y := p.Render()
 			if content == "" {
@@ -126,8 +142,8 @@ func TestPreferencesLayoutNoThemeRowAndSizes(t *testing.T) {
 			if strings.Contains(strings.ToLower(plain), "theme") {
 				t.Errorf("Preferences must not contain a Theme row:\n%s", plain)
 			}
-			if sz.w >= 40 && sz.h >= 14 {
-				for _, want := range []string{"Preferences", "Context radius", "±7 lines", "Time display", "UTC", "Reset to defaults"} {
+			if sz.w >= 40 && sz.h >= 15 {
+				for _, want := range []string{"Preferences", "Context radius", "±7 lines", "Time display", "UTC", "Background", "Transparent", "Reset to defaults", "enter apply"} {
 					if !strings.Contains(plain, want) {
 						t.Errorf("render missing %q:\n%s", want, plain)
 					}
@@ -138,12 +154,12 @@ func TestPreferencesLayoutNoThemeRowAndSizes(t *testing.T) {
 
 	// Zero-size fallback returns empty Render and non-empty PlainText.
 	pZero := NewPreferences(true)
-	pZero.Open(9, config.TimeZoneUTC)
+	pZero.Open(9, config.TimeZoneUTC, true)
 	if content, _, _ := pZero.Render(); content != "" {
 		t.Fatalf("zero-size Render = %q, want empty", content)
 	}
 	plain := pZero.PlainText()
-	for _, want := range []string{"Preferences", "Context radius", "±9 lines", "Time display", "UTC", "Reset to defaults"} {
+	for _, want := range []string{"Preferences", "Context radius", "±9 lines", "Time display", "UTC", "Background", "Transparent", "Reset to defaults", "enter apply"} {
 		if !strings.Contains(plain, want) {
 			t.Errorf("PlainText missing %q:\n%s", want, plain)
 		}
@@ -158,7 +174,7 @@ func TestPreferencesASCIIAndNoColor(t *testing.T) {
 		th := theme.Default(true).WithASCII(true)
 		p := NewPreferencesWithTheme(th)
 		p.SetSize(80, 24)
-		p.Open(5, config.TimeZoneLocal)
+		p.Open(5, config.TimeZoneLocal, false)
 
 		content, _, _ := p.Render()
 		plain := ingest.StripControl(content)
@@ -176,7 +192,7 @@ func TestPreferencesASCIIAndNoColor(t *testing.T) {
 		th := theme.NoColor()
 		p := NewPreferencesWithTheme(th)
 		p.SetSize(80, 24)
-		p.Open(5, config.TimeZoneLocal)
+		p.Open(5, config.TimeZoneLocal, false)
 
 		content, _, _ := p.Render()
 		if strings.Contains(content, "\x1b") {
@@ -184,6 +200,32 @@ func TestPreferencesASCIIAndNoColor(t *testing.T) {
 		}
 		if !strings.Contains(content, "> Context radius") {
 			t.Errorf("NO_COLOR preferences missing '> ' marker on selected row:\n%s", content)
+		}
+	})
+
+	t.Run("Transparent mode omits surface background while keeping exact selector highlight", func(t *testing.T) {
+		th := theme.Default(true).WithTransparent(true)
+		p := NewPreferencesWithTheme(th)
+		p.SetSize(80, 24)
+		p.Open(7, config.TimeZoneUTC, true)
+
+		content, _, _ := p.Render()
+		if !strings.Contains(content, "\x1b[") {
+			t.Fatal("transparent preferences should keep foreground/border/selector ANSI styling")
+		}
+		// Surface BgBase (#18181b = 24;24;27) must not appear as a background SGR.
+		if strings.Contains(content, "48;2;24;24;27") {
+			t.Fatalf("transparent preferences leaked BgBase background SGR:\n%q", content)
+		}
+		plain := ingest.StripControl(content)
+		if strings.Contains(plain, "> Context radius") {
+			t.Errorf("transparent preferences must not replace selector bar with '>' prefix:\n%s", plain)
+		}
+		if strings.Contains(plain, "±5, Local") || strings.Contains(plain, "at defaults") {
+			t.Errorf("Reset to defaults row must not show default values summary:\n%s", plain)
+		}
+		if !strings.Contains(plain, "Reset to defaults") || !strings.Contains(plain, "Transparent") {
+			t.Errorf("transparent preferences missing expected rows:\n%s", plain)
 		}
 	})
 }

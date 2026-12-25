@@ -112,20 +112,26 @@ func StylesFromTheme(t theme.Theme) Styles {
 	}
 
 	p := t.Palette
+	transparent := t.IsTransparent()
 	svcPalette := t.ServicePalette()
 
-	buildRow := func(bg, fgOverride color.Color) rowCellStyles {
+	buildRow := func(bg, fgOverride color.Color, keepBG bool) rowCellStyles {
 		mk := func(fg color.Color) lipgloss.Style {
-			st := lipgloss.NewStyle()
-			if bg != nil {
-				st = st.Background(bg)
-			}
+			resolvedFG := fg
 			if fgOverride != nil {
-				st = st.Foreground(fgOverride)
-			} else if fg != nil {
-				st = st.Foreground(fg)
+				resolvedFG = fgOverride
 			}
-			return st
+			if keepBG {
+				st := lipgloss.NewStyle()
+				if resolvedFG != nil {
+					st = st.Foreground(resolvedFG)
+				}
+				if bg != nil {
+					st = st.Background(bg)
+				}
+				return st
+			}
+			return t.On(resolvedFG, bg)
 		}
 
 		svcs := make([]lipgloss.Style, len(svcPalette))
@@ -158,19 +164,25 @@ func StylesFromTheme(t theme.Theme) Styles {
 	}
 
 	onBase := func(fg color.Color) lipgloss.Style {
-		st := lipgloss.NewStyle().Background(p.BgBase)
-		if fg != nil {
-			st = st.Foreground(fg)
-		}
-		return st
+		return t.On(fg, p.BgBase)
 	}
 
+	var normalRow, zebraRow rowCellStyles
+	if transparent {
+		normalRow = buildRow(nil, nil, false)
+		zebraRow = normalRow
+	} else {
+		normalRow = buildRow(p.BgBase, nil, false)
+		zebraRow = buildRow(p.BgLeastVisible, nil, false)
+	}
+	selectedRow := buildRow(p.Primary, p.OnPrimary, true)
+
 	return Styles{
-		Surface:    lipgloss.NewStyle().Background(p.BgBase),
-		Header:     lipgloss.NewStyle().Bold(true).Foreground(p.FgSubtle).Background(p.BgLeastVisible),
-		Blank:      lipgloss.NewStyle().Background(p.BgBase),
-		BannerInfo: lipgloss.NewStyle().Foreground(p.FgSubtle).Background(p.BgLeastVisible),
-		BannerWarn: lipgloss.NewStyle().Foreground(p.Warning).Background(p.BgLeastVisible),
+		Surface:    t.Bg(p.BgBase),
+		Header:     t.On(p.FgSubtle, p.BgLeastVisible).Bold(true),
+		Blank:      t.Bg(p.BgBase),
+		BannerInfo: t.On(p.FgSubtle, p.BgLeastVisible),
+		BannerWarn: t.On(p.Warning, p.BgLeastVisible),
 		Empty:      onBase(p.FgMoreSubtle),
 		DetailVal:  onBase(p.FgBase),
 		DetailErr:  onBase(p.Destructive).Bold(true),
@@ -178,8 +190,8 @@ func StylesFromTheme(t theme.Theme) Styles {
 		DetailWarn: onBase(p.Warning),
 		Legend:     onBase(p.FgMostSubtle),
 
-		normalRow:   buildRow(p.BgBase, nil),
-		zebraRow:    buildRow(p.BgLeastVisible, nil),
-		selectedRow: buildRow(p.Primary, p.OnPrimary),
+		normalRow:   normalRow,
+		zebraRow:    zebraRow,
+		selectedRow: selectedRow,
 	}
 }

@@ -82,6 +82,7 @@ type Config struct {
 	Theme         string
 	ContextRadius int
 	TimeZone      TimeZone
+	Transparent   bool
 }
 
 // Default returns TracePipe's zero-config defaults.
@@ -90,6 +91,7 @@ func Default() Config {
 		Theme:         "",
 		ContextRadius: DefaultContextRadius,
 		TimeZone:      TimeZoneLocal,
+		Transparent:   false,
 	}
 }
 
@@ -117,6 +119,7 @@ func (c Config) Normalize() Config {
 	if tz, ok := ParseTimeZone(string(c.TimeZone)); ok {
 		out.TimeZone = tz
 	}
+	out.Transparent = c.Transparent
 	return out
 }
 
@@ -226,6 +229,12 @@ func Parse(data []byte) Config {
 					cfg.TimeZone = TimeZoneLocal
 				}
 			}
+		case "transparent":
+			if b, ok := parseTOMLBool(val); ok {
+				cfg.Transparent = b
+			} else {
+				cfg.Transparent = false
+			}
 		}
 	}
 	return cfg
@@ -240,6 +249,7 @@ func Format(cfg Config) []byte {
 	}
 	fmt.Fprintf(&b, "context_radius = %d\n", n.ContextRadius)
 	fmt.Fprintf(&b, "time_zone = %s\n", strconv.Quote(string(n.TimeZone)))
+	fmt.Fprintf(&b, "transparent = %t\n", n.Transparent)
 	return []byte(b.String())
 }
 
@@ -374,6 +384,17 @@ func parseTOMLInt(val string) (int, bool) {
 		return 0, false
 	}
 	return n, true
+}
+
+func parseTOMLBool(val string) (bool, bool) {
+	switch val {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	default:
+		return false, false
+	}
 }
 
 func sanitizeValue(s string) string {

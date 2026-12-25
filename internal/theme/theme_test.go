@@ -696,3 +696,134 @@ func TestFormatTraceBadgeUnicodeASCIINarrowAndWide(t *testing.T) {
 		t.Errorf("FormatTraceBadge(long, 0) = (%q, %v), want ('', false)", got, ok)
 	}
 }
+
+func hasBackgroundSGR(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] != '\x1b' || i+1 >= len(s) || s[i+1] != '[' {
+			continue
+		}
+		j := i + 2
+		for j < len(s) && s[j] != 'm' && !(s[j] >= 0x40 && s[j] <= 0x7e) {
+			j++
+		}
+		if j >= len(s) || s[j] != 'm' {
+			i = j
+			continue
+		}
+		params := strings.Split(s[i+2:j], ";")
+		for k := 0; k < len(params); k++ {
+			p := params[k]
+			switch p {
+			case "40", "41", "42", "43", "44", "45", "46", "47", "48", "49",
+				"100", "101", "102", "103", "104", "105", "106", "107":
+				return true
+			case "38":
+				// Skip extended foreground parameters (38;5;N or 38;2;R;G;B) so
+				// color channel values (e.g. 40, 48, 49) are not mistaken for SGR codes.
+				if k+1 < len(params) {
+					if params[k+1] == "5" {
+						k += 2
+					} else if params[k+1] == "2" {
+						k += 4
+					}
+				}
+			}
+		}
+		i = j
+	}
+	return false
+}
+
+func TestTransparentModeOmitsBackgroundSGRKeepsForegroundAndOrthogonalModes(t *testing.T) {
+	solid := Default(true)
+	if solid.IsTransparent() {
+		t.Fatal("Default theme should not be transparent")
+	}
+	if !hasBackgroundSGR(solid.Chrome.BaseBG.Render(" ")) {
+		t.Fatal("solid Chrome.BaseBG must emit a background SGR")
+	}
+
+	tr := solid.WithTransparent(true)
+	if !tr.IsTransparent() || tr.IsNoColor() {
+		t.Fatalf("flags = (transparent=%v, noColor=%v), want (true, false)", tr.IsTransparent(), tr.IsNoColor())
+	}
+
+	// Bg() returns empty style; On() preserves foreground without background.
+	if out := tr.Bg(tr.Palette.BgBase).Render("x"); strings.Contains(out, "\x1b") {
+		t.Errorf("transparent Bg() emitted ANSI: %q", out)
+	}
+	onOut := tr.On(tr.Palette.Primary, tr.Palette.BgBase).Bold(true).Render("hi")
+	if !strings.Contains(onOut, "\x1b[") {
+		t.Errorf("transparent On() must keep foreground/bold ANSI, got %q", onOut)
+	}
+	if hasBackgroundSGR(onOut) {
+		t.Errorf("transparent On() leaked background SGR: %q", onOut)
+	}
+
+	// Surface/canvas/chrome/modal/border styles omit background SGRs while retaining foreground/border styling.
+	surfaceChecks := []struct {
+		name      string
+		rendered  string
+		wantColor bool
+	}{
+		{"Chrome.BaseBG", tr.Chrome.BaseBG.Render(" "), false},
+		{"Chrome.Error", tr.Chrome.Error.Render("err"), true},
+		{"Status.BarFill", tr.Status.BarFill.Render(" "), false},
+		{"Status.Wordmark", tr.Status.Wordmark, true},
+		{"Status.LevelChipError", tr.Status.LevelChipError.Render("ERR ONLY"), true},
+		{"Trace.Bar", tr.Trace.Bar.Render("bar"), true},
+		{"Trace.BadgeStyle", tr.Trace.BadgeStyle("tr-1").Render("#tr-1"), true},
+		{"Trace.IDStyle", tr.Trace.IDStyle("tr-1").Render("#tr-1"), true},
+		{"Search.Bar", tr.Search.Bar.Render("q"), true},
+		{"Footer.Base", tr.Footer.Base.Render(" "), false},
+		{"Dialog.Frame", tr.Dialog.Frame.Render("body"), true},
+		{"Dialog.Surface", tr.Dialog.Surface.Render(" "), false},
+		{"Dialog.NormalRow", tr.Dialog.NormalRow.Render("item"), true},
+		{"RenderGradientRule", tr.RenderGradientRule(8, "╱", tr.Palette.Primary, tr.Palette.Secondary, tr.Palette.BgBase), true},
+	}
+	for _, tc := range surfaceChecks {
+		if hasBackgroundSGR(tc.rendered) {
+			t.Errorf("transparent %s leaked background SGR: %q", tc.name, tc.rendered)
+		}
+		if tc.wantColor && !strings.Contains(tc.rendered, "\x1b[") {
+			t.Errorf("transparent %s lost foreground/bold styling: %q", tc.name, tc.rendered)
+		}
+	}
+
+	// Selectors and status pills keep their exact solid highlight fill in transparent mode.
+	for _, tc := range []struct {
+		name     string
+		rendered string
+	}{
+		{"Dialog.SelectedRow", tr.Dialog.SelectedRow.Render(" item ")},
+		{"Dialog.SelectedRowMatch", tr.Dialog.SelectedRowMatch.Render("it")},
+		{"Status.LivePill", tr.Status.LivePill.Render(" LIVE ")},
+		{"Status.PausedPill", tr.Status.PausedPill.Render(" PAUSED ")},
+		{"Status.PausedBadge", tr.Status.PausedBadge.Render(" +3 new ")},
+		{"Trace.Badge", tr.Trace.Badge.Render(" TRACE ")},
+		{"Trace.SlowBadge", tr.Trace.SlowBadge.Render(" SLOW ")},
+		{"Search.ModeRegex", tr.Search.ModeRegex.Render("[REGEX]")},
+	} {
+		if !hasBackgroundSGR(tc.rendered) {
+			t.Errorf("transparent %s must keep its highlight/pill fill: %q", tc.name, tc.rendered)
+		}
+	}
+
+	// ASCII + Transparent preserves both flags.
+	ascTr := tr.WithASCII(true)
+	if !ascTr.IsASCII() || !ascTr.IsTransparent() {
+		t.Fatalf("WithASCII dropped Transparent: ascii=%v transparent=%v", ascTr.IsASCII(), ascTr.IsTransparent())
+	}
+	if box := ascTr.Dialog.Frame.Render("ok"); hasBackgroundSGR(box) || !strings.Contains(box, "+--") {
+		t.Errorf("ASCII+transparent frame invalid: %q", box)
+	}
+
+	// NO_COLOR + Transparent emits zero ANSI and preserves Transparent flag.
+	ncTr := NoColor().WithTransparent(true)
+	if !ncTr.IsNoColor() || !ncTr.IsTransparent() {
+		t.Fatalf("NoColor.WithTransparent flags = (%v, %v)", ncTr.IsNoColor(), ncTr.IsTransparent())
+	}
+	if out := ncTr.Dialog.Frame.Render(ncTr.Status.LivePill.Render("[LIVE]")); strings.Contains(out, "\x1b") {
+		t.Errorf("NoColor+transparent emitted ANSI: %q", out)
+	}
+}

@@ -63,6 +63,7 @@ func TestSaveLoadRoundTripAndAtomicWrite(t *testing.T) {
 		Theme:         "gruvbox-dark",
 		ContextRadius: 12,
 		TimeZone:      TimeZoneUTC,
+		Transparent:   true,
 	}
 	if err := Save(path, want); err != nil {
 		t.Fatalf("Save err = %v", err)
@@ -191,17 +192,19 @@ func TestLoadMissingUnreadableAndCorruptFallback(t *testing.T) {
 		t.Fatalf("corrupt file: got %+v, want default", got)
 	}
 
-	// Out-of-range context_radius and invalid time_zone fall back individually while valid theme loads.
+	// Out-of-range context_radius, invalid time_zone, and invalid transparent fall back individually while valid theme loads.
 	partialPath := filepath.Join(dir, "partial.toml")
 	partial := strings.Join([]string{
 		"# user config",
 		`theme = 'rose-pine-moon' # inline comment`,
 		`context_radius = 999`,
 		`time_zone = "mars"`,
+		`transparent = "yes"`,
 		`unknown_key = "ignored"`,
 		`[nested]`,
 		`theme = "should-not-override"`,
 		`context_radius = 3`,
+		`transparent = true`,
 	}, "\n")
 	if err := os.WriteFile(partialPath, []byte(partial), 0o600); err != nil {
 		t.Fatalf("WriteFile err = %v", err)
@@ -211,20 +214,21 @@ func TestLoadMissingUnreadableAndCorruptFallback(t *testing.T) {
 		Theme:         "rose-pine-moon",
 		ContextRadius: DefaultContextRadius,
 		TimeZone:      TimeZoneLocal,
+		Transparent:   false,
 	}
 	if got != want {
 		t.Fatalf("partial file: got %+v, want %+v", got, want)
 	}
 
-	// Boundary values 1 and 25 + UTF-8 BOM + uppercase UTC.
+	// Boundary values 1 and 25 + UTF-8 BOM + uppercase UTC + transparent = true.
 	boundsPath := filepath.Join(dir, "bounds.toml")
 	bom := "\xef\xbb\xbf"
-	if err := os.WriteFile(boundsPath, []byte(bom+"context_radius = 25\ntime_zone = \"UTC\"\n"), 0o600); err != nil {
+	if err := os.WriteFile(boundsPath, []byte(bom+"context_radius = 25\ntime_zone = \"UTC\"\ntransparent = true # comment\n"), 0o600); err != nil {
 		t.Fatalf("WriteFile err = %v", err)
 	}
 	gotBounds := Load(boundsPath)
-	if gotBounds.ContextRadius != 25 || gotBounds.TimeZone != TimeZoneUTC {
-		t.Fatalf("bounds file: got %+v, want radius=25 tz=utc", gotBounds)
+	if gotBounds.ContextRadius != 25 || gotBounds.TimeZone != TimeZoneUTC || !gotBounds.Transparent {
+		t.Fatalf("bounds file: got %+v, want radius=25 tz=utc transparent=true", gotBounds)
 	}
 
 	// Negative / zero context radius falls back to default 5.

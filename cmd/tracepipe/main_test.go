@@ -1056,12 +1056,13 @@ func writeTempFile(t *testing.T, path, content string) {
 func TestRunLoadsSavedConfigAndRespectsThemeFlagOverride(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 
-	t.Run("applies saved theme, context_radius, and time_zone on startup", func(t *testing.T) {
+	t.Run("applies saved theme, context_radius, time_zone, and transparent on startup", func(t *testing.T) {
 		cfgPath := filepath.Join(t.TempDir(), "tracepipe", "config.toml")
 		if err := config.Save(cfgPath, config.Config{
 			Theme:         "gruvbox-dark",
 			ContextRadius: 12,
 			TimeZone:      config.TimeZoneUTC,
+			Transparent:   true,
 		}); err != nil {
 			t.Fatalf("config.Save err = %v", err)
 		}
@@ -1088,6 +1089,41 @@ func TestRunLoadsSavedConfigAndRespectsThemeFlagOverride(t *testing.T) {
 		if gotModel.TimeZone() != config.TimeZoneUTC {
 			t.Errorf("TimeZone = %q, want utc", gotModel.TimeZone())
 		}
+		if !gotModel.Transparent() || !gotModel.Theme().IsTransparent() {
+			t.Errorf("Transparent = (%v, %v), want (true, true)", gotModel.Transparent(), gotModel.Theme().IsTransparent())
+		}
+
+		// Preserves transparent with --theme and --ascii flags.
+		var overrideModel ui.Model
+		deps2 := newTestDeps(t, strings.NewReader(`{"msg":"hi"}`+"\n"), false, func(m tea.Model, _, _ io.Writer) error {
+			overrideModel = m.(ui.Model)
+			return nil
+		})
+		deps2.configPath = func() (string, error) { return cfgPath, nil }
+		if code := run([]string{"--theme", "deckard", "--ascii"}, deps2); code != 0 {
+			t.Fatalf("run --theme --ascii exit code = %d, want 0", code)
+		}
+		if overrideModel.Theme().Name() != "deckard" || !overrideModel.Theme().IsASCII() || !overrideModel.Theme().IsTransparent() {
+			t.Errorf("override flags: name=%q ascii=%v transparent=%v",
+				overrideModel.Theme().Name(), overrideModel.Theme().IsASCII(), overrideModel.Theme().IsTransparent())
+		}
+
+		// Preserves NO_COLOR alongside transparent.
+		t.Setenv("NO_COLOR", "1")
+		var ncModel ui.Model
+		deps3 := newTestDeps(t, strings.NewReader(`{"msg":"hi"}`+"\n"), false, func(m tea.Model, _, _ io.Writer) error {
+			ncModel = m.(ui.Model)
+			return nil
+		})
+		deps3.configPath = func() (string, error) { return cfgPath, nil }
+		if code := run(nil, deps3); code != 0 {
+			t.Fatalf("run NO_COLOR exit code = %d, want 0", code)
+		}
+		if !ncModel.Theme().IsNoColor() || !ncModel.Theme().IsTransparent() {
+			t.Errorf("NO_COLOR + transparent: noColor=%v transparent=%v",
+				ncModel.Theme().IsNoColor(), ncModel.Theme().IsTransparent())
+		}
+		t.Setenv("NO_COLOR", "")
 	})
 
 	t.Run("--theme overrides saved theme for that run without rewriting config.toml", func(t *testing.T) {

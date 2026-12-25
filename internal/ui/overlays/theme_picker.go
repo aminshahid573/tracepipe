@@ -285,12 +285,12 @@ func (tp ThemePicker) Confirm() (theme.Theme, bool) {
 }
 
 // SelectedTheme returns the currently highlighted built-in theme, preserving
-// the picker's active ASCII icon fallback mode.
+// the picker's active ASCII icon fallback and transparent background modes.
 func (tp ThemePicker) SelectedTheme() (theme.Theme, bool) {
 	if len(tp.visible) == 0 || tp.cursor < 0 || tp.cursor >= len(tp.visible) {
 		return theme.Theme{}, false
 	}
-	return tp.visible[tp.cursor].resolved.WithASCII(tp.theme.IsASCII()), true
+	return tp.visible[tp.cursor].resolved.WithASCII(tp.theme.IsASCII()).WithTransparent(tp.theme.IsTransparent()), true
 }
 
 // SelectedName returns the canonical ID of the highlighted theme.

@@ -153,47 +153,59 @@ func StylesFromTheme(t theme.Theme) Styles {
 	}
 
 	p := t.Palette
+	transparent := t.IsTransparent()
 	svcPalette := t.ServicePalette()
 	services := make([]lipgloss.Style, len(svcPalette))
 	for i, c := range svcPalette {
-		services[i] = lipgloss.NewStyle().Foreground(c)
+		services[i] = t.On(c, nil)
 	}
 	tracePalette := t.TracePalette()
 	traces := make([]lipgloss.Style, len(tracePalette))
 	for i, c := range tracePalette {
-		traces[i] = lipgloss.NewStyle().Foreground(c).Background(p.BgLessVisible)
+		traces[i] = t.On(c, p.BgLessVisible)
+	}
+
+	var normalBG, zebraBG color.Color
+	if !transparent {
+		normalBG = p.BgBase
+		zebraBG = p.BgLeastVisible
 	}
 
 	s := Styles{
-		Header:      lipgloss.NewStyle().Bold(true).Foreground(p.FgSubtle).Background(p.BgLeastVisible),
-		Row:         lipgloss.NewStyle().Foreground(p.FgBase).Background(p.BgBase),
-		Blank:       lipgloss.NewStyle().Background(p.BgBase),
-		NormalBG:    p.BgBase,
-		ZebraBG:     p.BgLeastVisible,
+		Header:      t.On(p.FgSubtle, p.BgLeastVisible).Bold(true),
+		Row:         t.On(p.FgBase, p.BgBase),
+		Blank:       t.Bg(p.BgBase),
+		NormalBG:    normalBG,
+		ZebraBG:     zebraBG,
 		SelectedBG:  p.Primary,
 		SelectedFG:  p.OnPrimary,
-		Marker:      lipgloss.NewStyle().Bold(true).Foreground(p.Primary),
-		Time:        lipgloss.NewStyle().Foreground(p.FgMoreSubtle),
-		Trace:       lipgloss.NewStyle().Foreground(p.Accent),
-		Pinned:      lipgloss.NewStyle().Foreground(p.FgSubtle),
-		Message:     lipgloss.NewStyle().Foreground(p.FgBase),
-		Truncated:   lipgloss.NewStyle().Foreground(p.Warning),
-		Empty:       lipgloss.NewStyle().Foreground(p.FgMoreSubtle).Background(p.BgBase),
-		LevelDebug:  lipgloss.NewStyle().Foreground(p.FgMoreSubtle),
-		LevelInfo:   lipgloss.NewStyle().Foreground(p.Info),
-		LevelWarn:   lipgloss.NewStyle().Bold(true).Foreground(p.Warning),
-		LevelError:  lipgloss.NewStyle().Bold(true).Foreground(p.Destructive),
-		LevelOther:  lipgloss.NewStyle().Foreground(p.FgMostSubtle),
-		DeltaFast:   lipgloss.NewStyle().Foreground(p.Success),
-		DeltaMedium: lipgloss.NewStyle().Foreground(p.Warning),
-		DeltaSlow:   lipgloss.NewStyle().Foreground(p.Destructive),
-		DeltaNeg:    lipgloss.NewStyle().Foreground(p.FgMostSubtle),
+		Marker:      t.On(p.Primary, nil).Bold(true),
+		Time:        t.On(p.FgMoreSubtle, nil),
+		Trace:       t.On(p.Accent, nil),
+		Pinned:      t.On(p.FgSubtle, nil),
+		Message:     t.On(p.FgBase, nil),
+		Truncated:   t.On(p.Warning, nil),
+		Empty:       t.On(p.FgMoreSubtle, p.BgBase),
+		LevelDebug:  t.On(p.FgMoreSubtle, nil),
+		LevelInfo:   t.On(p.Info, nil),
+		LevelWarn:   t.On(p.Warning, nil).Bold(true),
+		LevelError:  t.On(p.Destructive, nil).Bold(true),
+		LevelOther:  t.On(p.FgMostSubtle, nil),
+		DeltaFast:   t.On(p.Success, nil),
+		DeltaMedium: t.On(p.Warning, nil),
+		DeltaSlow:   t.On(p.Destructive, nil),
+		DeltaNeg:    t.On(p.FgMostSubtle, nil),
 		Services:    services,
 		Traces:      traces,
 	}
 
-	s.normalRow = buildRowCellStyles(s, p.BgBase, nil)
-	s.zebraRow = buildRowCellStyles(s, p.BgLeastVisible, nil)
+	if transparent {
+		s.normalRow = buildRowCellStyles(s, nil, nil)
+		s.zebraRow = s.normalRow
+	} else {
+		s.normalRow = buildRowCellStyles(s, p.BgBase, nil)
+		s.zebraRow = buildRowCellStyles(s, p.BgLeastVisible, nil)
+	}
 	s.selectedRow = buildRowCellStyles(s, p.Primary, p.OnPrimary)
 	return s
 }
