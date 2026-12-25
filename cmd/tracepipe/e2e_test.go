@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 )
 
@@ -22,12 +21,6 @@ func buildTestBinary(t *testing.T) string {
 		t.Fatalf("go build failed: %v\n%s", err, out)
 	}
 	return bin
-}
-
-func detachTTY(cmd *exec.Cmd) {
-	if runtime.GOOS != "windows" {
-		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	}
 }
 
 func TestE2EHelpVersionAndUnknownFlagsNoTTY(t *testing.T) {
