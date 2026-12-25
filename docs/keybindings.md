@@ -1,0 +1,105 @@
+# Keybindings
+
+Press `?` anywhere in the UI to view active keybindings.
+
+## Navigation
+
+| Key | Action |
+|---|---|
+| `j`, `down` | Move down |
+| `k`, `up` | Move up |
+| `ctrl+d` | Half page down |
+| `ctrl+u` | Half page up |
+| `pgdown` | Page down |
+| `pgup` | Page up |
+| `g`, `home` | Go to top |
+| `G`, `end` | Go to bottom |
+| `n` | Next error |
+| `N` | Previous error |
+| Mouse wheel | Scroll |
+| Mouse click | Select row |
+
+## Stream, filters, and views
+
+| Key | Action |
+|---|---|
+| `enter` | Open JSON inspector (or apply in dialogs/inputs) |
+| `space` | Pause or resume stream |
+| `/` | Search logs |
+| `ctrl+r` | Toggle regex mode (inside `/` search) |
+| `f` | Filter expression |
+| `1` | Toggle `DEBUG` |
+| `2` | Toggle `INFO` |
+| `3` | Toggle `WARN` |
+| `4` | Toggle `ERROR` |
+| `e` | Errors only |
+| `s` | Service picker |
+| `t` | Isolate trace |
+| `w` | Span waterfall |
+| `c` | Surrounding context (`±N`, default 5) |
+| `y` | Copy selected line (sanitized, OSC 52) |
+| `Y` | Copy active or selected trace as JSONL (sanitized, OSC 52) |
+| `x` | Export current view as `.jsonl` |
+| `p` | Pin JSON field as column |
+| `m` | Mark trace for diff (A/B) |
+| `d` | Diff marked traces |
+| `esc` | Back / clear, restoring filters and scroll position |
+
+## Inspector and diff keys
+
+| Context | Key | Action |
+|---|---|---|
+| Inspector | `r`, `tab` | Toggle JSON / raw line view |
+| Inspector (raw) | `h` / `left`, `l` / `right` | Scroll horizontally |
+| Inspector (raw) | `0`, `$` | Jump to line start / line end |
+| Diff view | `tab` | Switch inspect/copy side between Trace A and Trace B |
+
+## General
+
+| Key | Action |
+|---|---|
+| `ctrl+p` | Open command palette |
+| `?` | Toggle help overlay |
+| `q` | Quit (with confirmation dialog) |
+| `ctrl+c` | Quit immediately |
+
+## Command palette (`ctrl+p`)
+
+Press `ctrl+p` from any view to fuzzy-search all commands.
+
+![Command palette](screenshots/06-command-palette.png)
+
+| Command | Shortcut |
+|---|---|
+| Search Logs | `/` |
+| Filter Expression | `f` |
+| Toggle DEBUG Level | `1` |
+| Toggle INFO Level | `2` |
+| Toggle WARN Level | `3` |
+| Toggle ERROR Level | `4` |
+| Errors Only | `e` |
+| Filter by Service | `s` |
+| Isolate Trace | `t` |
+| Span Waterfall | `w` |
+| Inspect Entry | `enter` |
+| Pause / Resume | `space` |
+| Copy Line | `y` |
+| Copy Trace | `Y` |
+| Export JSONL | `x` |
+| Pin Field Column | `p` |
+| Next Error | `n` |
+| Previous Error | `N` |
+| Surrounding Context | `c` |
+| Mark Trace for Diff | `m` |
+| Diff Marked Traces | `d` |
+| Themes | — |
+| Preferences | — |
+| Disable Background Color / Enable Background Color | — |
+| Help | `?` |
+| Quit | `q` |
+
+## Modal keys
+
+- **Preferences**: `up`/`down` move, `left`/`right` or `h`/`l` adjust value, `space` toggle/reset, `enter` commit and save, `esc` cancel.
+- **Themes**: type to filter, `up`/`down`/`ctrl+k`/`ctrl+j`/`ctrl+n` move and preview, `enter` apply and save, `ctrl+e` edit custom theme, `ctrl+x` delete custom theme, `esc` cancel.
+- **Theme Editor**: `up`/`down`/`tab`/`shift+tab` move between roles, type `#rgb`/`#rrggbb` to live-preview, `ctrl+s` or `enter` save, `ctrl+x` delete custom theme, `esc` cancel.
