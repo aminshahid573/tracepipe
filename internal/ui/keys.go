@@ -35,6 +35,8 @@ type KeyMap struct {
 	TracePivot      key.Binding
 	Waterfall       key.Binding
 	Context         key.Binding
+	CopyLine        key.Binding
+	CopyTrace       key.Binding
 	Confirm         key.Binding
 	ToggleRaw       key.Binding
 	ScrollLeft      key.Binding
@@ -145,6 +147,14 @@ func DefaultKeyMap() KeyMap {
 		Context: key.NewBinding(
 			key.WithKeys("c"),
 			key.WithHelp("c", "context (±5)"),
+		),
+		CopyLine: key.NewBinding(
+			key.WithKeys("y"),
+			key.WithHelp("y", "copy line"),
+		),
+		CopyTrace: key.NewBinding(
+			key.WithKeys("Y", "shift+y"),
+			key.WithHelp("Y", "copy trace"),
 		),
 		Confirm: key.NewBinding(
 			key.WithKeys("enter"),
@@ -259,6 +269,8 @@ func (k KeyMap) HelpSectionsForIcons(ic theme.Icons) []overlays.HelpSection {
 				k.Waterfall,
 				k.Context,
 				k.ServicePicker,
+				k.CopyLine,
+				k.CopyTrace,
 				k.Back,
 			),
 		},

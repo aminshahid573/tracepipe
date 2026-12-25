@@ -239,7 +239,7 @@ func (m *Model) exitTraceView() tea.Cmd {
 	saved := m.trace.saved
 	m.waterfall.Clear()
 	m.trace = nil
-	m.notice = ""
+	m.clearNotice()
 
 	m.searchOpen = false
 	m.searchInput.Blur()

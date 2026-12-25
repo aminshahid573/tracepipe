@@ -92,6 +92,11 @@ type Config struct {
 	// header sparkline. Values <= 0 default to DefaultSparklineInterval (1s).
 	SparklineInterval time.Duration
 
+	// NoticeDuration controls how long transient copy notices stay visible in
+	// the footer before auto-dismissing. Values <= 0 default to
+	// DefaultNoticeDuration (3s).
+	NoticeDuration time.Duration
+
 	// Theme optionally pins an explicit theme (for example theme.NoColor() or
 	// a named built-in palette). When nil, NewModel respects NO_COLOR and
 	// otherwise tracks light/dark terminal background changes automatically.
@@ -216,6 +221,8 @@ type Model struct {
 	trace              *traceState
 	context            *contextState
 	notice             string
+	noticeDuration     time.Duration
+	noticeGen          uint64
 	inspectorOpen      bool
 	inspector          inspector.Model
 	servicePickerOpen  bool
@@ -246,6 +253,11 @@ func NewModel(cfg Config) Model {
 	sparklineInterval := cfg.SparklineInterval
 	if sparklineInterval <= 0 {
 		sparklineInterval = DefaultSparklineInterval
+	}
+
+	noticeDuration := cfg.NoticeDuration
+	if noticeDuration <= 0 {
+		noticeDuration = DefaultNoticeDuration
 	}
 
 	var sources []string
@@ -297,6 +309,7 @@ func NewModel(cfg Config) Model {
 		sparkline:         sparkline.NewWithTheme(th),
 		batchInterval:     batchInterval,
 		sparklineInterval: sparklineInterval,
+		noticeDuration:    noticeDuration,
 		searchInput:       ti,
 		inspector:         inspector.NewWithTheme(th),
 		servicePicker:     overlays.NewServicePickerWithTheme(th),
@@ -335,7 +348,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.quitting {
 			return m, nil
 		}
-		m.notice = ""
+		m.clearNotice()
 		if m.quitOpen {
 			return m.updateQuitKey(msg)
 		}
@@ -391,6 +404,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if key.Matches(msg, m.keys.Context) {
 			m.openContext()
 			return m, nil
+		}
+		if key.Matches(msg, m.keys.CopyLine) {
+			return m, m.copySelectedLine()
+		}
+		if key.Matches(msg, m.keys.CopyTrace) {
+			return m, m.copySelectedTrace()
 		}
 		if key.Matches(msg, m.keys.NextError) {
 			m.jumpError(true)
@@ -625,6 +644,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.sparklineGen++
 		return m, waitStoreOrSparklineCmd(m.ctx, m.store.Notify(), m.sparklineInterval, m.sparklineGen, decayActive)
 
+	case NoticeClearMsg:
+		if !m.quitting && msg.Gen == m.noticeGen {
+			m.notice = ""
+		}
+
 	case IngestDoneMsg:
 		if m.quitting {
 			return m, nil
@@ -679,7 +703,11 @@ func (m Model) View() tea.View {
 			return v
 		}
 		if m.inspectorOpen {
-			v.SetContent(m.inspector.PlainText())
+			txt := m.inspector.PlainText()
+			if m.notice != "" {
+				txt += "\nnotice: " + sanitizeInline(m.notice)
+			}
+			v.SetContent(txt)
 			return v
 		}
 		if m.servicePickerOpen {
@@ -692,7 +720,10 @@ func (m Model) View() tea.View {
 			b.WriteString(m.plainStatusLine())
 			b.WriteString("\n\n")
 			b.WriteString(m.waterfall.PlainText())
-			b.WriteString("\n\nesc back" + ic.Sep + "enter inspect" + ic.Sep + "t trace" + ic.Sep + "? help" + ic.Sep + "q/ctrl+c quit")
+			if m.notice != "" {
+				fmt.Fprintf(&b, "\nnotice: %s", sanitizeInline(m.notice))
+			}
+			b.WriteString("\n\nesc back" + ic.Sep + "enter inspect" + ic.Sep + "y copy" + ic.Sep + "t trace" + ic.Sep + "? help" + ic.Sep + "q/ctrl+c quit")
 			v.SetContent(b.String())
 			return v
 		}
@@ -964,18 +995,22 @@ func (m Model) footerHints() []footerHint {
 				{key: "0/$", desc: "start/end"},
 				{key: "j/k", desc: "scroll"},
 				{key: "r", desc: "json"},
+				{key: "y", desc: "copy"},
 				{key: "esc", desc: "close"},
 				{key: "?", desc: "help"},
 				{key: "ctrl+c", desc: "quit"},
+				{key: "Y", desc: "copy trace"},
 			}
 		}
 		return []footerHint{
 			{key: "j/k", desc: "scroll"},
 			{key: "g/G", desc: "top/bottom"},
 			{key: "r", desc: "raw"},
+			{key: "y", desc: "copy"},
 			{key: "esc", desc: "close"},
 			{key: "?", desc: "help"},
 			{key: "ctrl+c", desc: "quit"},
+			{key: "Y", desc: "copy trace"},
 		}
 	}
 	if m.servicePickerOpen {
@@ -1008,11 +1043,13 @@ func (m Model) footerHints() []footerHint {
 			{key: "j/k", desc: "move"},
 			{key: "n/N", desc: "error"},
 			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
+			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 			{key: m.keys.TracePivot.Help().Key, desc: "trace"},
 			{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
 			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
+			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 		}
 	}
 
@@ -1023,10 +1060,12 @@ func (m Model) footerHints() []footerHint {
 			{key: "n/N", desc: "error"},
 			{key: m.keys.Context.Help().Key, desc: "context"},
 			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
+			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 			{key: m.keys.TracePivot.Help().Key, desc: "trace"},
 			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
+			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 		}
 	}
 
@@ -1042,6 +1081,8 @@ func (m Model) footerHints() []footerHint {
 				{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 				{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 				{key: "q", desc: "quit"},
+				{key: m.keys.CopyLine.Help().Key, desc: "copy"},
+				{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 				{key: m.keys.Context.Help().Key, desc: "context"},
 				{key: "n/N", desc: "error"},
 				{key: m.keys.Confirm.Help().Key, desc: "inspect"},
@@ -1058,6 +1099,8 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
+			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
+			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 			{key: m.keys.Context.Help().Key, desc: "context"},
 			{key: "n/N", desc: "error"},
 		}
@@ -1072,6 +1115,8 @@ func (m Model) footerHints() []footerHint {
 			{key: "j/k", desc: "move"},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
+			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
+			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 			{key: "n/N", desc: "error"},
 			{key: m.keys.Context.Help().Key, desc: "context"},
 			{key: m.keys.ServicePicker.Help().Key, desc: "services"},
@@ -1089,6 +1134,8 @@ func (m Model) footerHints() []footerHint {
 			{key: "1-4/e", desc: "levels"},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
+			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
+			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 			{key: "n/N", desc: "error"},
 			{key: m.keys.Context.Help().Key, desc: "context"},
 			{key: m.keys.ServicePicker.Help().Key, desc: "services"},
@@ -1105,6 +1152,8 @@ func (m Model) footerHints() []footerHint {
 		{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 		{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 		{key: "q", desc: "quit"},
+		{key: m.keys.CopyLine.Help().Key, desc: "copy"},
+		{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 		{key: "n/N", desc: "error"},
 		{key: m.keys.Context.Help().Key, desc: "context"},
 		{key: m.keys.ServicePicker.Help().Key, desc: "services"},
@@ -1160,7 +1209,7 @@ func (m Model) renderFooter(width int) string {
 	sepW := lipgloss.Width(sepText)
 	space := baseStyle.Render(" ")
 
-	if !m.quitOpen && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.themePickerOpen && !m.searchOpen && m.notice != "" {
+	if !m.quitOpen && !m.helpOpen && !m.servicePickerOpen && !m.themePickerOpen && !m.searchOpen && m.notice != "" {
 		pad := ""
 		avail := width
 		if width >= 24 {
@@ -2963,6 +3012,7 @@ func (m Model) openQuitDialog() (tea.Model, tea.Cmd) {
 func (m Model) initiateQuit() (tea.Model, tea.Cmd) {
 	m.quitting = true
 	m.quitOpen = false
+	m.clearNotice()
 	m.batchPending = false
 	m.batchGen++
 	m.sparklineTickPending = false
@@ -3038,6 +3088,12 @@ func (m Model) updateWaterfallKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.openContextFromWaterfall()
 		return m, nil
 
+	case key.Matches(msg, m.keys.CopyLine):
+		return m, m.copySelectedLine()
+
+	case key.Matches(msg, m.keys.CopyTrace):
+		return m, m.copySelectedTrace()
+
 	case key.Matches(msg, m.keys.NextError):
 		m.jumpError(true)
 		return m, nil
@@ -3084,6 +3140,12 @@ func (m Model) updateInspectorKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.help.SetSize(m.width, m.height)
 		m.help.ResetScroll()
 		return m, nil
+
+	case key.Matches(msg, m.keys.CopyLine):
+		return m, m.copySelectedLine()
+
+	case key.Matches(msg, m.keys.CopyTrace):
+		return m, m.copySelectedTrace()
 
 	case key.Matches(msg, m.keys.ToggleRaw):
 		m.inspector.ToggleMode()
