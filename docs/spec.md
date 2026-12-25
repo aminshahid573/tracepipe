@@ -30,10 +30,10 @@ A zero-config, single-binary TUI that turns mixed-format logs from stdin or file
 ## Field aliases (first match wins, left to right)
 | Field | Keys |
 |---|---|
-| time | time, ts, timestamp, @timestamp, datetime (RFC 3339, ISO 8601, Unix s or ms) |
-| level | level, lvl, severity, log.level |
-| message | msg, message, event, log.msg |
-| service | service, service.name, app, logger, Compose prefix |
+| time | time, ts, timestamp, @timestamp, datetime, __REALTIME_TIMESTAMP (RFC 3339, ISO 8601, Unix s, ms or µs) |
+| level | level, lvl, severity, log.level, PRIORITY |
+| message | msg, message, event, log.msg, MESSAGE |
+| service | service, service.name, app, logger, _SYSTEMD_UNIT, SYSLOG_IDENTIFIER, _COMM, Compose prefix |
 | correlation | trace_id, traceId, request_id, req_id, reqId, correlation_id, x-request-id |
 | span | span_id, spanId |
 | parent span | parent_span_id, parentSpanId |
@@ -41,6 +41,7 @@ A zero-config, single-binary TUI that turns mixed-format logs from stdin or file
 | span start | start_time, start |
 
 - Numeric levels (pino, Bunyan): 10 and 20 = DEBUG, 30 = INFO, 40 = WARN, 50 and 60 = ERROR.
+- Journald (`journalctl -o json`): `PRIORITY` maps syslog priorities `"0"`–`"3"` = ERROR, `"4"` = WARN, `"5"`–`"6"` = INFO, `"7"` = DEBUG (kept separate from pino/Bunyan 10–60).
 - TRACE maps to DEBUG. FATAL and PANIC map to ERROR.
 - A number in duration, elapsed or latency has an unknown unit: detect it per logger where known, otherwise ignore it.
 

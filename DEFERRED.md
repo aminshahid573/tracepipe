@@ -17,13 +17,6 @@
 - Solve in: post-M1 (if generic klog multiline grouping is desired)
 - Risk if ignored: Low, continuation lines stay visible as individual entries in stream order without loss.
 
-## [DEF-005] Map journald JSON field aliases
-- Found during: M3.1 (real-log testing with journalctl)
-- Area: internal/parser/aliases.go
-- What and why: `journalctl -o json` emits uppercase fields such as `MESSAGE`, `PRIORITY`, `__REALTIME_TIMESTAMP` (microseconds), `_SYSTEMD_UNIT` and `SYSLOG_IDENTIFIER`. TracePipe's aliases do not map them, so journald JSON entries show empty messages, no level, no time and no service. `journalctl -o cat` works as raw text.
-- Solve in: post-M1, if journald JSON input matters
-- Risk if ignored: Low, use `-o cat` or `-o short` for readable journal output.
-
 ## [DEF-006] Add in-TUI session preferences (including configurable context radius ±N)
 - Found during: M3.6
 - Area: internal/ui/context.go, internal/ui/overlays/
@@ -62,6 +55,12 @@
 - Risk if ignored: None; the current table and custom pinned columns work as designed.
 
 ## Resolved
+
+## [DEF-005] Map journald JSON field aliases
+- Found during: M3.1 (real-log testing with journalctl)
+- Area: internal/parser/aliases.go, internal/parser/normalize.go
+- What and why: `journalctl -o json` emits uppercase fields (`MESSAGE`, `PRIORITY`, `__REALTIME_TIMESTAMP`, `_SYSTEMD_UNIT`, `SYSLOG_IDENTIFIER`, `_COMM`) that were not mapped.
+- Resolved: Appended journald aliases after existing logger keys in `internal/parser/aliases.go`, mapped syslog `PRIORITY` (`"0"`–`"7"`) explicitly without colliding with pino/Bunyan `10`–`60`, extended exact decimal Unix timestamp parsing in `internal/parser/normalize.go` to support microseconds (`1e14 <= v < 1e17`), documented the aliases in `docs/spec.md`, and added journald, precedence, `RawTimeField`, and boundary tests.
 
 ## [DEF-004] Zebra striping strobes on fast-scrolling transparent terminals
 - Found during: M2.2

@@ -495,8 +495,38 @@ func TestUnixTimestampMagnitudeAndFormats(t *testing.T) {
 			wantHas: true,
 		},
 		{
-			desc:    "boundary at 1e14 rejected as out of s/ms range",
+			desc:    "boundary at 1e14 treated as microseconds",
 			raw:     `{"ts":100000000000000}`,
+			want:    time.UnixMicro(100000000000000).UTC(),
+			wantHas: true,
+		},
+		{
+			desc:    "journald stringified Unix microseconds exact",
+			raw:     `{"__REALTIME_TIMESTAMP":"1798020003010123"}`,
+			want:    time.UnixMicro(1798020003010123).UTC(),
+			wantHas: true,
+		},
+		{
+			desc:    "fractional Unix microseconds",
+			raw:     `{"ts":1798020003010123.5}`,
+			want:    time.Unix(1798020003, 10_123_500).UTC(),
+			wantHas: true,
+		},
+		{
+			desc:    "scientific notation Unix microseconds",
+			raw:     `{"ts":1.798020003010123e+15}`,
+			want:    time.UnixMicro(1798020003010123).UTC(),
+			wantHas: true,
+		},
+		{
+			desc:    "boundary just below 1e17 treated as microseconds",
+			raw:     `{"ts":99999999999999999}`,
+			want:    time.UnixMicro(99999999999999999).UTC(),
+			wantHas: true,
+		},
+		{
+			desc:    "boundary at 1e17 rejected as out of s/ms/µs range",
+			raw:     `{"ts":100000000000000000}`,
 			wantHas: false,
 		},
 		{
@@ -1298,6 +1328,7 @@ func FuzzParseRecord(f *testing.F) {
 		"W0105 09:12:33.123456 12345 controller.go:42] retrying reconcile",
 		"E1223 10:00:08.000001 1 reflector.go:147]",
 		"F1223 10:00:09.500000 102 server.go:99] {\"msg\":\"fatal\"}",
+		`{"__REALTIME_TIMESTAMP":"1798020003010123","PRIORITY":"6","_SYSTEMD_UNIT":"sshd.service","SYSLOG_IDENTIFIER":"sshd","MESSAGE":"Accepted publickey for root"}`,
 	}
 	for _, s := range seeds {
 		f.Add(s)
@@ -1397,6 +1428,24 @@ func TestEntryRawTimeField(t *testing.T) {
 			wantOK:  false,
 		},
 		{
+			name:    "journald realtime microsecond timestamp",
+			line:    `{"__REALTIME_TIMESTAMP":"1798020003010123","PRIORITY":"6","_SYSTEMD_UNIT":"sshd.service","MESSAGE":"Accepted publickey"}`,
+			wantHas: true,
+			wantKey: "__REALTIME_TIMESTAMP",
+			wantRaw: "1798020003010123",
+			wantNum: true,
+			wantOK:  true,
+		},
+		{
+			name:    "existing time alias wins over journald realtime timestamp",
+			line:    `{"time":"2026-12-23T10:00:00Z","__REALTIME_TIMESTAMP":"1798020003010123","MESSAGE":"prefer time"}`,
+			wantHas: true,
+			wantKey: "time",
+			wantRaw: "2026-12-23T10:00:00Z",
+			wantNum: false,
+			wantOK:  true,
+		},
+		{
 			name:    "no timestamp at all",
 			line:    `{"level":"info","msg":"no time"}`,
 			wantHas: false,
@@ -1421,10 +1470,10 @@ func TestEntryRawTimeField(t *testing.T) {
 
 func TestIsBuiltinAliasKey(t *testing.T) {
 	builtins := []string{
-		"time", "ts", "timestamp", "@timestamp", "datetime",
-		"level", "lvl", "severity", "log.level",
-		"msg", "message", "event", "log.msg",
-		"service", "service.name", "app", "logger",
+		"time", "ts", "timestamp", "@timestamp", "datetime", "__REALTIME_TIMESTAMP",
+		"level", "lvl", "severity", "log.level", "PRIORITY",
+		"msg", "message", "event", "log.msg", "MESSAGE",
+		"service", "service.name", "app", "logger", "_SYSTEMD_UNIT", "SYSLOG_IDENTIFIER", "_COMM",
 		"trace_id", "traceId", "request_id", "req_id", "reqId", "correlation_id", "x-request-id",
 		"span_id", "spanId",
 		"parent_span_id", "parentSpanId",
@@ -1453,4 +1502,228 @@ func TestIsBuiltinAliasKey(t *testing.T) {
 			t.Errorf("IsBuiltinAliasKey(%q) = true, want false", k)
 		}
 	}
+}
+
+func TestJournaldNormalization(t *testing.T) {
+	t.Run("realistic journalctl -o json entries", func(t *testing.T) {
+		cases := []struct {
+			name        string
+			raw         string
+			wantTime    time.Time
+			wantLevel   parser.Level
+			wantService string
+			wantMsg     string
+		}{
+			{
+				name: "INFO with _SYSTEMD_UNIT beating SYSLOG_IDENTIFIER and _COMM",
+				raw: `{` +
+					`"__CURSOR":"s=abc;i=1",` +
+					`"__REALTIME_TIMESTAMP":"1798020003010123",` +
+					`"__MONOTONIC_TIMESTAMP":"41234567",` +
+					`"_HOSTNAME":"prod-web-01",` +
+					`"_PID":"1240",` +
+					`"_COMM":"sshd",` +
+					`"SYSLOG_IDENTIFIER":"sshd-session",` +
+					`"_SYSTEMD_UNIT":"sshd.service",` +
+					`"PRIORITY":"6",` +
+					`"MESSAGE":"Accepted publickey for deploy from 10.0.0.4 port 51234"` +
+					`}`,
+				wantTime:    time.UnixMicro(1798020003010123).UTC(),
+				wantLevel:   parser.LevelInfo,
+				wantService: "sshd.service",
+				wantMsg:     "Accepted publickey for deploy from 10.0.0.4 port 51234",
+			},
+			{
+				name: "WARN falling back to SYSLOG_IDENTIFIER over _COMM",
+				raw: `{` +
+					`"__REALTIME_TIMESTAMP":"1798020004500987",` +
+					`"_COMM":"kernel",` +
+					`"SYSLOG_IDENTIFIER":"systemd-oomd",` +
+					`"PRIORITY":"4",` +
+					`"MESSAGE":"Memory pressure above threshold on /user.slice"` +
+					`}`,
+				wantTime:    time.UnixMicro(1798020004500987).UTC(),
+				wantLevel:   parser.LevelWarn,
+				wantService: "systemd-oomd",
+				wantMsg:     "Memory pressure above threshold on /user.slice",
+			},
+			{
+				name: "ERROR falling back to _COMM when unit and syslog identifier absent",
+				raw: `{` +
+					`"__REALTIME_TIMESTAMP":"1798020005000001",` +
+					`"_COMM":"postgres",` +
+					`"PRIORITY":"3",` +
+					`"MESSAGE":"FATAL: remaining connection slots are reserved"` +
+					`}`,
+				wantTime:    time.UnixMicro(1798020005000001).UTC(),
+				wantLevel:   parser.LevelError,
+				wantService: "postgres",
+				wantMsg:     "FATAL: remaining connection slots are reserved",
+			},
+			{
+				name: "DEBUG with empty _SYSTEMD_UNIT skips to SYSLOG_IDENTIFIER",
+				raw: `{` +
+					`"__REALTIME_TIMESTAMP":"1798020006000456",` +
+					`"_SYSTEMD_UNIT":"   ",` +
+					`"SYSLOG_IDENTIFIER":"dbus-daemon",` +
+					`"_COMM":"dbus",` +
+					`"PRIORITY":"7",` +
+					`"MESSAGE":"Reloaded configuration"` +
+					`}`,
+				wantTime:    time.UnixMicro(1798020006000456).UTC(),
+				wantLevel:   parser.LevelDebug,
+				wantService: "dbus-daemon",
+				wantMsg:     "Reloaded configuration",
+			},
+		}
+
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				e := parser.ParseLine(ingest.Line{
+					Text:    ingest.StripLineControl(tc.raw),
+					Raw:     tc.raw,
+					LineNum: 1,
+				})
+				assertEntrySanitized(t, e)
+				if !e.IsJSON {
+					t.Fatal("expected IsJSON = true")
+				}
+				if !e.HasTime || !e.Time.Equal(tc.wantTime) {
+					t.Errorf("Time = %v (has=%v), want %v", e.Time, e.HasTime, tc.wantTime)
+				}
+				if e.Level != tc.wantLevel {
+					t.Errorf("Level = %v, want %v", e.Level, tc.wantLevel)
+				}
+				if e.Service != tc.wantService {
+					t.Errorf("Service = %q, want %q", e.Service, tc.wantService)
+				}
+				if e.Message != tc.wantMsg {
+					t.Errorf("Message = %q, want %q", e.Message, tc.wantMsg)
+				}
+			})
+		}
+	})
+
+	t.Run("syslog PRIORITY mapping isolated from pino and Bunyan levels", func(t *testing.T) {
+		cases := []struct {
+			raw  string
+			want parser.Level
+		}{
+			{`{"PRIORITY":"0"}`, parser.LevelError},
+			{`{"PRIORITY":"1"}`, parser.LevelError},
+			{`{"PRIORITY":"2"}`, parser.LevelError},
+			{`{"PRIORITY":"3"}`, parser.LevelError},
+			{`{"PRIORITY":"4"}`, parser.LevelWarn},
+			{`{"PRIORITY":"5"}`, parser.LevelInfo},
+			{`{"PRIORITY":"6"}`, parser.LevelInfo},
+			{`{"PRIORITY":"7"}`, parser.LevelDebug},
+			{`{"PRIORITY":" 4 "}`, parser.LevelWarn},
+			{`{"PRIORITY":0}`, parser.LevelError},
+			{`{"PRIORITY":3}`, parser.LevelError},
+			{`{"PRIORITY":4}`, parser.LevelWarn},
+			{`{"PRIORITY":6}`, parser.LevelInfo},
+			{`{"PRIORITY":7}`, parser.LevelDebug},
+			// Non-syslog values on PRIORITY must not match pino/Bunyan or string levels.
+			{`{"PRIORITY":"10"}`, parser.LevelUnknown},
+			{`{"PRIORITY":"20"}`, parser.LevelUnknown},
+			{`{"PRIORITY":"30"}`, parser.LevelUnknown},
+			{`{"PRIORITY":"40"}`, parser.LevelUnknown},
+			{`{"PRIORITY":"50"}`, parser.LevelUnknown},
+			{`{"PRIORITY":"60"}`, parser.LevelUnknown},
+			{`{"PRIORITY":30}`, parser.LevelUnknown},
+			{`{"PRIORITY":"8"}`, parser.LevelUnknown},
+			{`{"PRIORITY":"-1"}`, parser.LevelUnknown},
+			{`{"PRIORITY":"06"}`, parser.LevelUnknown},
+			{`{"PRIORITY":"info"}`, parser.LevelUnknown},
+			{`{"PRIORITY":""}`, parser.LevelUnknown},
+			{`{"PRIORITY":6.5}`, parser.LevelUnknown},
+			// Syslog priority numbers on standard "level" must not match syslog mapping.
+			{`{"level":"0"}`, parser.LevelUnknown},
+			{`{"level":"3"}`, parser.LevelUnknown},
+			{`{"level":"6"}`, parser.LevelUnknown},
+			{`{"level":"7"}`, parser.LevelUnknown},
+			{`{"level":3}`, parser.LevelUnknown},
+			{`{"level":6}`, parser.LevelUnknown},
+		}
+		for _, tc := range cases {
+			e := parser.ParseRecord(ingest.Record{Text: tc.raw, Raw: tc.raw})
+			if e.Level != tc.want {
+				t.Errorf("%s: Level = %v, want %v", tc.raw, e.Level, tc.want)
+			}
+		}
+	})
+
+	t.Run("ANSI and control escapes in MESSAGE and service fields are stripped", func(t *testing.T) {
+		raw := `{"__REALTIME_TIMESTAMP":"1798020003010123","PRIORITY":"3","_SYSTEMD_UNIT":"app\u001b[31m.service\u001b[0m","MESSAGE":"boom\b\f\r\u001b[31m red \u001b]52;c;abc\u0007end"}`
+		e := parser.ParseRecord(ingest.Record{Text: raw, Raw: raw, LineNum: 1, LineCount: 1})
+		assertEntrySanitized(t, e)
+		if !e.IsJSON {
+			t.Fatal("expected IsJSON = true")
+		}
+		if e.Service != "app.service" {
+			t.Errorf("Service = %q, want %q", e.Service, "app.service")
+		}
+		if e.Message != "boom red end" {
+			t.Errorf("Message = %q, want %q", e.Message, "boom red end")
+		}
+		if e.Level != parser.LevelError {
+			t.Errorf("Level = %v, want ERROR", e.Level)
+		}
+		if e.Raw != raw {
+			t.Errorf("Raw was modified: got %q", e.Raw)
+		}
+	})
+
+	t.Run("existing aliases retain precedence over journald aliases", func(t *testing.T) {
+		raw := `{
+			"datetime":"2026-12-23T10:00:01Z",
+			"__REALTIME_TIMESTAMP":"1798020003010123",
+			"log.level":"warn",
+			"PRIORITY":"3",
+			"log.msg":"canonical msg",
+			"MESSAGE":"journald msg",
+			"logger":"canonical-svc",
+			"_SYSTEMD_UNIT":"journald.service",
+			"SYSLOG_IDENTIFIER":"journald-ident",
+			"_COMM":"journald-comm"
+		}`
+		e := parser.ParseRecord(ingest.Record{Text: raw, Raw: raw, LineNum: 1, LineCount: 1})
+		if !e.HasTime || !e.Time.Equal(mustRFC3339(t, "2026-12-23T10:00:01Z")) {
+			t.Errorf("Time = %v (has=%v), want 2026-12-23T10:00:01Z", e.Time, e.HasTime)
+		}
+		if e.Level != parser.LevelWarn {
+			t.Errorf("Level = %v, want WARN", e.Level)
+		}
+		if e.Message != "canonical msg" {
+			t.Errorf("Message = %q, want %q", e.Message, "canonical msg")
+		}
+		if e.Service != "canonical-svc" {
+			t.Errorf("Service = %q, want %q", e.Service, "canonical-svc")
+		}
+
+		// Also verify pino numeric level beats PRIORITY.
+		pinoRaw := `{"time":1798020003010,"__REALTIME_TIMESTAMP":"1798020009999999","level":30,"PRIORITY":"3","msg":"pino msg","MESSAGE":"journald msg","service":"pino-svc","_SYSTEMD_UNIT":"unit.service"}`
+		pe := parser.ParseRecord(ingest.Record{Text: pinoRaw, Raw: pinoRaw})
+		if !pe.HasTime || !pe.Time.Equal(time.UnixMilli(1798020003010).UTC()) {
+			t.Errorf("pino Time = %v (has=%v), want 1798020003010ms", pe.Time, pe.HasTime)
+		}
+		if pe.Level != parser.LevelInfo {
+			t.Errorf("pino Level = %v, want INFO", pe.Level)
+		}
+		if pe.Message != "pino msg" {
+			t.Errorf("pino Message = %q, want %q", pe.Message, "pino msg")
+		}
+		if pe.Service != "pino-svc" {
+			t.Errorf("pino Service = %q, want %q", pe.Service, "pino-svc")
+		}
+	})
+
+	t.Run("journalctl -o cat plain text remains raw fallback", func(t *testing.T) {
+		raw := "Started OpenSSH Daemon."
+		e := parser.ParseLine(ingest.Line{Text: raw, Raw: raw, LineNum: 1})
+		assertEntrySanitized(t, e)
+		if e.IsJSON || e.Fields != nil || e.Message != raw || e.HasTime || e.Level != parser.LevelUnknown || e.Service != "" {
+			t.Errorf("unexpected raw -o cat entry: %+v", e)
+		}
+	})
 }
