@@ -97,6 +97,7 @@ func (m Model) Render() (content string, x, y int) {
 			{Key: "0/$", Desc: "start/end"},
 			{Key: "j/k", Desc: "scroll"},
 			{Key: "r", Desc: toggleDesc},
+			{Key: "y", Desc: "copy"},
 			{Key: "esc", Desc: "close"},
 		}
 	} else {
@@ -109,12 +110,14 @@ func (m Model) Render() (content string, x, y int) {
 				{Key: "j/k", Desc: "scroll"},
 				{Key: "g/G", Desc: "top/bottom"},
 				{Key: "r", Desc: "raw"},
+				{Key: "y", Desc: "copy"},
 				{Key: "esc", Desc: "close"},
 				{Key: "?", Desc: "help"},
 			}
 		} else {
 			hints = []overlays.Hint{
 				{Key: "r", Desc: "raw"},
+				{Key: "y", Desc: "copy"},
 				{Key: "esc", Desc: "close"},
 				{Key: "?", Desc: "help"},
 			}
@@ -155,7 +158,7 @@ func (m Model) PlainText() string {
 			}
 			b.WriteString(line)
 		}
-		b.WriteString("\n\nr json" + m.theme.Icons.Sep + "esc close")
+		b.WriteString("\n\nr json" + m.theme.Icons.Sep + "y copy" + m.theme.Icons.Sep + "esc close")
 		return b.String()
 	}
 
@@ -203,7 +206,7 @@ func (m Model) PlainText() string {
 		b.WriteString(sanitizeMultiline(e.Stack))
 		b.WriteByte('\n')
 	}
-	b.WriteString("\nr raw" + m.theme.Icons.Sep + "esc close")
+	b.WriteString("\nr raw" + m.theme.Icons.Sep + "y copy" + m.theme.Icons.Sep + "esc close")
 	return b.String()
 }
 

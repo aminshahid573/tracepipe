@@ -63,7 +63,8 @@ A zero-config, single-binary TUI that turns mixed-format logs from stdin or file
 | s | service picker |
 | n N | next or previous error |
 | c | context: 5 lines each side, same trace or service |
-| y | copy JSON (OSC 52) |
+| y | copy selected line (JSON or raw, sanitized, OSC 52) |
+| Y | copy active/selected trace as chronological JSONL (sanitized, OSC 52) |
 | x | export filtered view as .jsonl; never overwrite silently |
 | p | pin field as column |
 | m, d | mark two traces, diff them |

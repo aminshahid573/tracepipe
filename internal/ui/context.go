@@ -230,7 +230,7 @@ func (m *Model) exitContextView() tea.Cmd {
 	}
 	ctx := m.context
 	m.context = nil
-	m.notice = ""
+	m.clearNotice()
 	m.table.SetAnchorSeq(0)
 
 	if ctx.fromWaterfall && m.trace != nil {
@@ -380,6 +380,12 @@ func (m Model) updateContextKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.Waterfall):
 		m.pivotFromContext(true)
 		return m, nil
+
+	case key.Matches(msg, m.keys.CopyLine):
+		return m, m.copySelectedLine()
+
+	case key.Matches(msg, m.keys.CopyTrace):
+		return m, m.copySelectedTrace()
 
 	case key.Matches(msg, m.keys.NextError):
 		m.jumpError(true)
