@@ -31,6 +31,7 @@ const (
 	paletteCmdMarkTrace   = "mark_trace"
 	paletteCmdDiffTraces  = "diff_traces"
 	paletteCmdThemes      = "themes"
+	paletteCmdPreferences = "preferences"
 	paletteCmdHelp        = "help"
 	paletteCmdQuit        = "quit"
 )
@@ -69,6 +70,7 @@ func (m Model) paletteCommands() []overlays.PaletteCommand {
 		{ID: paletteCmdMarkTrace, Name: "Mark Trace for Diff", Shortcut: "m"},
 		{ID: paletteCmdDiffTraces, Name: "Diff Marked Traces", Shortcut: "d"},
 		{ID: paletteCmdThemes, Name: "Themes"},
+		{ID: paletteCmdPreferences, Name: "Preferences"},
 		{ID: paletteCmdHelp, Name: "Help", Shortcut: "?"},
 		{ID: paletteCmdQuit, Name: "Quit", Shortcut: "q"},
 	}
@@ -331,6 +333,10 @@ func (m Model) executePaletteCommand(id string) (tea.Model, tea.Cmd) {
 
 	case paletteCmdThemes:
 		return m, m.OpenThemePicker()
+
+	case paletteCmdPreferences:
+		m.OpenPreferences()
+		return m, nil
 
 	case paletteCmdHelp:
 		m.helpOpen = true

@@ -14,6 +14,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/aminshahid573/tracepipe/internal/config"
 	"github.com/aminshahid573/tracepipe/internal/demo"
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
@@ -47,6 +48,7 @@ type runtimeDeps struct {
 	stderrWidth      func() int
 	openTTY          func() (*os.File, *os.File, error)
 	runProgram       func(model tea.Model, in io.Reader, out io.Writer) error
+	configPath       func() (string, error)
 }
 
 func defaultDeps() runtimeDeps {
@@ -75,6 +77,7 @@ func defaultDeps() runtimeDeps {
 			_, err := p.Run()
 			return err
 		},
+		configPath: config.DefaultPath,
 	}
 }
 
@@ -248,14 +251,43 @@ func run(args []string, deps runtimeDeps) int {
 		}
 	}()
 
+	var cfgPath string
+	userCfg := config.Default()
+	if deps.configPath != nil {
+		if p, pathErr := deps.configPath(); pathErr == nil {
+			cfgPath = p
+			userCfg = config.Load(p)
+		}
+	}
+
+	var savedThemeName string
+	var activeTheme *theme.Theme
+	if userCfg.Theme != "" {
+		if th, themeErr := theme.ByName(userCfg.Theme); themeErr == nil {
+			savedThemeName = th.Name()
+			if !theme.EnvNoColor() {
+				resolved := th
+				activeTheme = &resolved
+			}
+		}
+	}
+	if cfg.Theme != nil {
+		// --theme overrides the saved theme for this run without rewriting config.
+		activeTheme = cfg.Theme
+	}
+
 	model := ui.NewModel(ui.Config{
-		Ctx:        ctx,
-		Store:      st,
-		Mode:       mode,
-		Sources:    cfg.Files,
-		IngestDone: doneCh,
-		Theme:      cfg.Theme,
-		ASCII:      cfg.ASCII,
+		Ctx:           ctx,
+		Store:         st,
+		Mode:          mode,
+		Sources:       cfg.Files,
+		IngestDone:    doneCh,
+		Theme:         activeTheme,
+		ASCII:         cfg.ASCII,
+		ConfigPath:    cfgPath,
+		SavedTheme:    savedThemeName,
+		ContextRadius: userCfg.ContextRadius,
+		TimeZone:      userCfg.TimeZone,
 	})
 
 	if err := deps.runProgram(model, ttyIn, ttyOut); err != nil {

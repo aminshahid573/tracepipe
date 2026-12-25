@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/aminshahid573/tracepipe/internal/config"
 	"github.com/aminshahid573/tracepipe/internal/filter"
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
@@ -114,6 +115,24 @@ type Config struct {
 	// ASCII enables pure-ASCII icon and border fallback across all chrome,
 	// components, and overlays. It is orthogonal to color / NO_COLOR mode.
 	ASCII bool
+
+	// ConfigPath overrides the destination config.toml path for persistence
+	// (primarily used by CLI wiring and tests). When empty, saves resolve
+	// config.DefaultPath() inside the async save tea.Cmd.
+	ConfigPath string
+
+	// SavedTheme records the canonical theme ID persisted in config.toml so
+	// committing other Preferences preserves it even when --theme overrides
+	// the active theme for a single run.
+	SavedTheme string
+
+	// ContextRadius sets the initial ±N line radius for context view. Values
+	// outside [1, 25] fall back to config.DefaultContextRadius (5).
+	ContextRadius int
+
+	// TimeZone sets the initial table time display zone ("local" or "utc").
+	// Empty or invalid values fall back to config.TimeZoneLocal.
+	TimeZone config.TimeZone
 }
 
 // StoreUpdatedMsg signals that new data or counters are available in Store.
@@ -252,6 +271,15 @@ type Model struct {
 	themePicker        overlays.ThemePicker
 	themePrev          theme.Theme
 	themePrevExplicit  bool
+	configPath         string
+	savedTheme         string
+	contextRadius      int
+	timeZone           config.TimeZone
+	preferencesOpen    bool
+	preferences        overlays.Preferences
+	prefPrevRadius     int
+	prefPrevTimeZone   config.TimeZone
+	configSaveGen      uint64
 	exportOpen         bool
 	export             overlays.Export
 	exportSource       exportSource
@@ -326,6 +354,19 @@ func NewModel(cfg Config) Model {
 	th = th.WithASCII(ascii)
 
 	keys := DefaultKeyMap()
+	contextRadius := config.DefaultContextRadius
+	if cfg.ContextRadius >= config.MinContextRadius && cfg.ContextRadius <= config.MaxContextRadius {
+		contextRadius = cfg.ContextRadius
+	}
+	tz, ok := config.ParseTimeZone(string(cfg.TimeZone))
+	if !ok {
+		tz = config.TimeZoneLocal
+	}
+	keys.Context.SetHelp("c", fmt.Sprintf("context (±%d)", contextRadius))
+
+	tbl := table.NewWithTheme(th)
+	tbl.SetLocation(tz.Location())
+
 	m := Model{
 		ctx:               ctx,
 		store:             cfg.Store,
@@ -337,7 +378,11 @@ func NewModel(cfg Config) Model {
 		ascii:             ascii,
 		theme:             th,
 		explicitTheme:     explicitTheme,
-		table:             table.NewWithTheme(th),
+		configPath:        strings.TrimSpace(cfg.ConfigPath),
+		savedTheme:        strings.TrimSpace(ingest.StripControl(cfg.SavedTheme)),
+		contextRadius:     contextRadius,
+		timeZone:          tz,
+		table:             tbl,
 		waterfall:         waterfall.NewWithTheme(th),
 		diffView:          diff.NewWithTheme(th),
 		sparkline:         sparkline.NewWithTheme(th),
@@ -351,6 +396,7 @@ func NewModel(cfg Config) Model {
 		servicePicker:     overlays.NewServicePickerWithTheme(th),
 		fieldPicker:       overlays.NewFieldPickerWithTheme(th),
 		themePicker:       overlays.NewThemePickerWithTheme(th),
+		preferences:       overlays.NewPreferencesWithTheme(th),
 		export:            overlays.NewExportWithTheme(th),
 		commandPalette:    overlays.NewCommandPaletteWithTheme(th),
 		help:              overlays.NewHelpWithTheme(th, keys.HelpSectionsForIcons(th.Icons)),
@@ -393,6 +439,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateQuitKey(msg)
 		}
 		if key.Matches(msg, m.keys.ForceQuit) {
+			if m.preferencesOpen && !m.helpOpen && !m.commandPaletteOpen {
+				return m.initiateQuit()
+			}
 			return m.openQuitDialog()
 		}
 		if m.helpOpen {
@@ -400,6 +449,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.commandPaletteOpen {
 			return m.updateCommandPaletteKey(msg)
+		}
+		if m.preferencesOpen {
+			return m.updatePreferencesKey(msg)
 		}
 		if m.themePickerOpen {
 			return m.updateThemePickerKey(msg)
@@ -554,6 +606,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.commandPalette, cmd = m.commandPalette.Update(msg)
 			return m, cmd
 		}
+		if m.preferencesOpen {
+			return m, nil
+		}
 		if m.themePickerOpen {
 			cmd := m.themePicker.UpdateInput(msg)
 			m.previewSelectedTheme()
@@ -601,6 +656,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.commandPalette.MoveUp(1)
 			case tea.MouseWheelDown:
 				m.commandPalette.MoveDown(1)
+			}
+			return m, nil
+		}
+		if m.preferencesOpen {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				m.preferences.MoveUp()
+			case tea.MouseWheelDown:
+				m.preferences.MoveDown()
 			}
 			return m, nil
 		}
@@ -681,7 +745,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseClickMsg:
-		if m.quitting || m.quitOpen || m.helpOpen || m.commandPaletteOpen || m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themePickerOpen || m.exportOpen || msg.Button != tea.MouseLeft {
+		if m.quitting || m.quitOpen || m.helpOpen || m.commandPaletteOpen || m.preferencesOpen || m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themePickerOpen || m.exportOpen || msg.Button != tea.MouseLeft {
 			return m, nil
 		}
 		lay := m.currentLayout()
@@ -712,6 +776,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.servicePicker.SetSize(m.width, m.height)
 		m.fieldPicker.SetSize(m.width, m.height)
 		m.themePicker.SetSize(m.width, m.height)
+		m.preferences.SetSize(m.width, m.height)
 		m.export.SetSize(m.width, m.height)
 		m.commandPalette, _ = m.commandPalette.Update(msg)
 		m.help.SetSize(m.width, m.height)
@@ -796,6 +861,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ExportResultMsg:
 		return m.handleExportResult(msg)
 
+	case ConfigSavedMsg:
+		return m.handleConfigSaved(msg)
+
 	case NoticeClearMsg:
 		if !m.quitting && msg.Gen == m.noticeGen {
 			m.notice = ""
@@ -854,6 +922,10 @@ func (m Model) View() tea.View {
 			v.SetContent(m.commandPalette.PlainText())
 			return v
 		}
+		if m.preferencesOpen {
+			v.SetContent(m.preferences.PlainText())
+			return v
+		}
 		if m.themePickerOpen {
 			v.SetContent(m.themePicker.PlainText())
 			return v
@@ -907,7 +979,7 @@ func (m Model) View() tea.View {
 		b.WriteString(m.plainStatusLine())
 		b.WriteByte('\n')
 		if m.contextActive() {
-			fmt.Fprintf(&b, "CONTEXT %s (%d lines, %s%d)\n", m.contextScopeLabel(), len(m.context.entries), ic.PlusMinus, ContextRadius)
+			fmt.Fprintf(&b, "CONTEXT %s (%d lines, %s%d)\n", m.contextScopeLabel(), len(m.context.entries), ic.PlusMinus, m.ContextRadius())
 		} else if m.traceActive() {
 			slowSuffix := ""
 			if m.trace.slow {
@@ -1041,7 +1113,7 @@ func (m Model) View() tea.View {
 		bar, cursor := m.renderSearchBar(lay.contentW, lay.marginX, lay.searchY)
 		sections = append(sections, frameRow(bar))
 		lineCount++
-		if m.searchOpen && cursor != nil && !m.helpOpen && !m.commandPaletteOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.quitOpen {
+		if m.searchOpen && cursor != nil && !m.helpOpen && !m.commandPaletteOpen && !m.preferencesOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.quitOpen {
 			v.Cursor = cursor
 		}
 	}
@@ -1049,7 +1121,7 @@ func (m Model) View() tea.View {
 		bar, cursor := m.renderExprBar(lay.contentW, lay.marginX, lay.exprY)
 		sections = append(sections, frameRow(bar))
 		lineCount++
-		if m.exprOpen && cursor != nil && !m.helpOpen && !m.commandPaletteOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.quitOpen {
+		if m.exprOpen && cursor != nil && !m.helpOpen && !m.commandPaletteOpen && !m.preferencesOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.quitOpen {
 			v.Cursor = cursor
 		}
 	}
@@ -1081,7 +1153,7 @@ func (m Model) View() tea.View {
 	}
 
 	baseContent := strings.Join(sections, "\n")
-	if m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themePickerOpen || m.exportOpen || m.commandPaletteOpen || m.helpOpen || m.quitOpen {
+	if m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themePickerOpen || m.preferencesOpen || m.exportOpen || m.commandPaletteOpen || m.helpOpen || m.quitOpen {
 		v.Cursor = nil
 		layers := []*lipgloss.Layer{
 			lipgloss.NewLayer(baseContent).X(0).Y(0).Z(0),
@@ -1094,7 +1166,7 @@ func (m Model) View() tea.View {
 		if m.servicePickerOpen {
 			if pickerBox, px, py, pCur := m.servicePicker.Render(); pickerBox != "" {
 				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(1))
-				if !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
+				if !m.fieldPickerOpen && !m.themePickerOpen && !m.preferencesOpen && !m.exportOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
 					v.Cursor = pCur
 				}
 			}
@@ -1102,7 +1174,7 @@ func (m Model) View() tea.View {
 		if m.fieldPickerOpen {
 			if pickerBox, px, py, pCur := m.fieldPicker.Render(); pickerBox != "" {
 				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(2))
-				if !m.themePickerOpen && !m.exportOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
+				if !m.themePickerOpen && !m.preferencesOpen && !m.exportOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
 					v.Cursor = pCur
 				}
 			}
@@ -1110,7 +1182,7 @@ func (m Model) View() tea.View {
 		if m.exportOpen {
 			if exportBox, ex, ey, eCur := m.export.Render(); exportBox != "" {
 				layers = append(layers, lipgloss.NewLayer(exportBox).X(ex).Y(ey).Z(2))
-				if !m.themePickerOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && eCur != nil {
+				if !m.themePickerOpen && !m.preferencesOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && eCur != nil {
 					v.Cursor = eCur
 				}
 			}
@@ -1118,9 +1190,14 @@ func (m Model) View() tea.View {
 		if m.themePickerOpen {
 			if pickerBox, px, py, pCur := m.themePicker.Render(); pickerBox != "" {
 				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(2))
-				if !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
+				if !m.preferencesOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
 					v.Cursor = pCur
 				}
+			}
+		}
+		if m.preferencesOpen {
+			if prefBox, px, py := m.preferences.Render(); prefBox != "" {
+				layers = append(layers, lipgloss.NewLayer(prefBox).X(px).Y(py).Z(2))
 			}
 		}
 		if m.commandPaletteOpen {
@@ -1214,6 +1291,16 @@ func (m Model) footerHints() []footerHint {
 			{key: "esc", desc: "exit"},
 			{key: ic.ArrowUp + "/" + ic.ArrowDown, desc: "choose"},
 			{key: "ctrl+c", desc: "quit"},
+		}
+	}
+	if m.preferencesOpen {
+		return []footerHint{
+			{key: ic.ArrowUp + "/" + ic.ArrowDown, desc: "move"},
+			{key: ic.ArrowLeft + "/" + ic.ArrowRight, desc: "change"},
+			{key: "enter", desc: "save"},
+			{key: "esc", desc: "cancel"},
+			{key: "?", desc: "help"},
+			{key: "q", desc: "quit"},
 		}
 	}
 	if m.themePickerOpen {
@@ -1529,7 +1616,7 @@ func (m Model) renderFooter(width int) string {
 	sepW := lipgloss.Width(sepText)
 	space := baseStyle.Render(" ")
 
-	if !m.quitOpen && !m.helpOpen && !m.commandPaletteOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.searchOpen && !m.exprOpen && m.notice != "" {
+	if !m.quitOpen && !m.helpOpen && !m.commandPaletteOpen && !m.preferencesOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.searchOpen && !m.exprOpen && m.notice != "" {
 		pad := ""
 		avail := width
 		if width >= 24 {
@@ -2057,6 +2144,7 @@ func (m *Model) setTheme(t theme.Theme) {
 	m.servicePicker.SetTheme(t)
 	m.fieldPicker.SetTheme(t)
 	m.themePicker.SetTheme(t)
+	m.preferences.SetTheme(t)
 	m.export.SetTheme(t)
 	m.commandPalette.SetTheme(t)
 	m.help.SetTheme(t)
@@ -2645,8 +2733,9 @@ func (m Model) updateThemePickerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.themePickerOpen = false
 		m.themePicker.Close()
 		m.explicitTheme = true
+		m.savedTheme = selected.Name()
 		m.setTheme(selected)
-		return m, nil
+		return m, m.saveConfig()
 	}
 
 	// Note: ctrl+p is intentionally NOT bound here; it is reserved for the

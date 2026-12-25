@@ -14,6 +14,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/aminshahid573/tracepipe/internal/config"
 	"github.com/aminshahid573/tracepipe/internal/demo"
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
@@ -1050,4 +1051,110 @@ func writeTempFile(t *testing.T, path, content string) {
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("write %s: %v", path, err)
 	}
+}
+
+func TestRunLoadsSavedConfigAndRespectsThemeFlagOverride(t *testing.T) {
+	t.Setenv("NO_COLOR", "")
+
+	t.Run("applies saved theme, context_radius, and time_zone on startup", func(t *testing.T) {
+		cfgPath := filepath.Join(t.TempDir(), "tracepipe", "config.toml")
+		if err := config.Save(cfgPath, config.Config{
+			Theme:         "gruvbox-dark",
+			ContextRadius: 12,
+			TimeZone:      config.TimeZoneUTC,
+		}); err != nil {
+			t.Fatalf("config.Save err = %v", err)
+		}
+
+		var gotModel ui.Model
+		deps := newTestDeps(t, strings.NewReader(`{"msg":"hi"}`+"\n"), false, func(m tea.Model, _, _ io.Writer) error {
+			gotModel = m.(ui.Model)
+			return nil
+		})
+		deps.configPath = func() (string, error) { return cfgPath, nil }
+
+		if code := run(nil, deps); code != 0 {
+			t.Fatalf("run exit code = %d, want 0", code)
+		}
+		if gotModel.Theme().Name() != "gruvbox-dark" {
+			t.Errorf("Theme = %q, want gruvbox-dark", gotModel.Theme().Name())
+		}
+		if gotModel.SavedTheme() != "gruvbox-dark" {
+			t.Errorf("SavedTheme = %q, want gruvbox-dark", gotModel.SavedTheme())
+		}
+		if gotModel.ContextRadius() != 12 {
+			t.Errorf("ContextRadius = %d, want 12", gotModel.ContextRadius())
+		}
+		if gotModel.TimeZone() != config.TimeZoneUTC {
+			t.Errorf("TimeZone = %q, want utc", gotModel.TimeZone())
+		}
+	})
+
+	t.Run("--theme overrides saved theme for that run without rewriting config.toml", func(t *testing.T) {
+		cfgPath := filepath.Join(t.TempDir(), "tracepipe", "config.toml")
+		saved := config.Config{
+			Theme:         "gruvbox-dark",
+			ContextRadius: 9,
+			TimeZone:      config.TimeZoneUTC,
+		}
+		if err := config.Save(cfgPath, saved); err != nil {
+			t.Fatalf("config.Save err = %v", err)
+		}
+		beforeBytes, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		var gotModel ui.Model
+		deps := newTestDeps(t, strings.NewReader(`{"msg":"hi"}`+"\n"), false, func(m tea.Model, _, _ io.Writer) error {
+			gotModel = m.(ui.Model)
+			return nil
+		})
+		deps.configPath = func() (string, error) { return cfgPath, nil }
+
+		if code := run([]string{"--theme", "deckard"}, deps); code != 0 {
+			t.Fatalf("run exit code = %d, want 0", code)
+		}
+		if gotModel.Theme().Name() != "deckard" {
+			t.Errorf("Theme = %q, want deckard", gotModel.Theme().Name())
+		}
+		if gotModel.SavedTheme() != "gruvbox-dark" {
+			t.Errorf("SavedTheme = %q, want gruvbox-dark", gotModel.SavedTheme())
+		}
+		afterBytes, err := os.ReadFile(cfgPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(afterBytes) != string(beforeBytes) {
+			t.Errorf("--theme modified config.toml:\nbefore:\n%s\nafter:\n%s", beforeBytes, afterBytes)
+		}
+	})
+
+	t.Run("missing or corrupt config falls back silently to defaults", func(t *testing.T) {
+		corruptPath := filepath.Join(t.TempDir(), "corrupt.toml")
+		writeTempFile(t, corruptPath, "theme = \"does-not-exist\"\ncontext_radius = -9\ntime_zone = \"venus\"\n")
+
+		var gotModel ui.Model
+		deps := newTestDeps(t, strings.NewReader(`{"msg":"hi"}`+"\n"), false, func(m tea.Model, _, _ io.Writer) error {
+			gotModel = m.(ui.Model)
+			return nil
+		})
+		deps.configPath = func() (string, error) { return corruptPath, nil }
+
+		if code := run(nil, deps); code != 0 {
+			t.Fatalf("run exit code = %d, want 0", code)
+		}
+		if gotModel.Theme().Name() != "tracepipe-conduit" {
+			t.Errorf("Theme = %q, want tracepipe-conduit", gotModel.Theme().Name())
+		}
+		if gotModel.SavedTheme() != "" {
+			t.Errorf("SavedTheme = %q, want empty", gotModel.SavedTheme())
+		}
+		if gotModel.ContextRadius() != config.DefaultContextRadius {
+			t.Errorf("ContextRadius = %d, want %d", gotModel.ContextRadius(), config.DefaultContextRadius)
+		}
+		if gotModel.TimeZone() != config.TimeZoneLocal {
+			t.Errorf("TimeZone = %q, want local", gotModel.TimeZone())
+		}
+	})
 }

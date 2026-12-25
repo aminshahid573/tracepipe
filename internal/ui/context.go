@@ -9,15 +9,17 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/aminshahid573/tracepipe/internal/config"
 	"github.com/aminshahid573/tracepipe/internal/filter"
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/trace"
 )
 
-// ContextRadius is the number of surrounding lines shown before and after the
-// anchor entry in context view (5 lines each side, up to 11 lines total).
-const ContextRadius = 5
+// ContextRadius is the default number of surrounding lines shown before and
+// after the anchor entry in context view (5 lines each side, up to 11 lines
+// total). Runtime context views use the model's configurable context radius.
+const ContextRadius = config.DefaultContextRadius
 
 // ContextScope describes how the active context window is scoped around its
 // anchor entry.
@@ -460,6 +462,7 @@ func (m *Model) syncContextStore() bool {
 	var window []store.StoredEntry
 	var found bool
 
+	radius := m.ContextRadius()
 	switch m.context.scope {
 	case ContextScopeTrace:
 		var rawEntries []store.StoredEntry
@@ -471,20 +474,20 @@ func (m *Model) syncContextStore() bool {
 			rawEntries = rawEntries[:end]
 		}
 		sorted := sortTraceEntriesChronologically(rawEntries)
-		window, found = sliceAroundSeq(sorted, m.context.anchorSeq, ContextRadius)
+		window, found = sliceAroundSeq(sorted, m.context.anchorSeq, radius)
 
 	case ContextScopeService:
 		st, window, found = m.store.SnapshotContextByService(
 			m.context.anchorSeq,
 			m.context.scopeValue,
-			ContextRadius,
+			radius,
 			maxSeq,
 		)
 
 	case ContextScopeStream:
 		st, window, found = m.store.SnapshotContextStream(
 			m.context.anchorSeq,
-			ContextRadius,
+			radius,
 			maxSeq,
 		)
 	}
@@ -596,7 +599,7 @@ func (m Model) renderContextBar(width int) string {
 		lineText = "1 line"
 	}
 	tokens = append(tokens, metricToken{text: lineText, style: ts.Metric})
-	tokens = append(tokens, metricToken{text: fmt.Sprintf("%s%d", m.theme.Icons.PlusMinus, ContextRadius), style: ts.Muted})
+	tokens = append(tokens, metricToken{text: fmt.Sprintf("%s%d", m.theme.Icons.PlusMinus, m.ContextRadius()), style: ts.Muted})
 	if m.context.errorCnt > 0 {
 		tokens = append(tokens, metricToken{
 			text:  fmt.Sprintf("%d err", m.context.errorCnt),
