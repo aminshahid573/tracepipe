@@ -419,3 +419,73 @@ func TestE2EPTYExplicitThemeOverridesNoColorEnv(t *testing.T) {
 		t.Fatalf("NO_COLOR=1 --theme nostromo did not emit nostromo TrueColor BgBase (48;2;8;6;9) on PTY; output len=%d", len(ptyOut.String()))
 	}
 }
+
+func TestE2EPTYDemoModeRendersLiveAndQuitsCleanly(t *testing.T) {
+	master, slave := openPTY(t)
+	orig := getTermios(t, slave)
+	ptyOut := drainPTYMaster(master)
+	bin := buildTestBinary(t)
+
+	// Stdin is the PTY slave (a terminal), proving --demo runs without piped input.
+	cmd := exec.Command(bin, "--demo")
+	cmd.Stdin = slave
+	cmd.Stdout = slave
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Setsid:  true,
+		Setctty: true,
+		Ctty:    0,
+	}
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+
+	waitForRawMode(t, slave, 5*time.Second)
+
+	// Wait for LIVE demo output showing errors/services from the backfill.
+	deadline := time.Now().Add(3 * time.Second)
+	sawLive := false
+	for time.Now().Before(deadline) {
+		out := ptyOut.String()
+		if strings.Contains(out, "LIVE") && strings.Contains(out, "ERR") {
+			sawLive = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !sawLive {
+		_ = cmd.Process.Kill()
+		t.Fatalf("timed out waiting for LIVE demo output with ERR rows (len=%d, stderr=%q)", len(ptyOut.String()), stderr.String())
+	}
+
+	// Quit cleanly via q + y and confirm terminal is restored.
+	if _, err := master.Write([]byte("q")); err != nil {
+		t.Fatalf("write q to PTY: %v", err)
+	}
+	confirmDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(confirmDeadline) {
+		if strings.Contains(ptyOut.String(), "Are you sure you want to quit?") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := master.Write([]byte("y")); err != nil {
+		t.Fatalf("write y to PTY: %v", err)
+	}
+
+	select {
+	case err := <-waitCh:
+		if err != nil {
+			t.Fatalf("process exited with error after q+y: %v (stderr=%q)", err, stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("timed out waiting for --demo process to exit after q+y")
+	}
+
+	assertTerminalRestored(t, slave, orig)
+}

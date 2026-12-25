@@ -52,6 +52,8 @@ const (
 	ModeStdin SourceMode = iota
 	// ModeFiles reads and merges log entries from one or more files to EOF.
 	ModeFiles
+	// ModeDemo streams synthetic mixed-service logs from the built-in demo generator.
+	ModeDemo
 )
 
 // String returns a human-readable label for m.
@@ -59,6 +61,8 @@ func (m SourceMode) String() string {
 	switch m {
 	case ModeFiles:
 		return "files"
+	case ModeDemo:
+		return "demo"
 	default:
 		return "stdin"
 	}
@@ -2981,6 +2985,9 @@ func (m Model) Stats() store.Stats { return m.stats }
 
 // Store returns the backing store wired into the model.
 func (m Model) Store() *store.Store { return m.store }
+
+// Mode returns the configured ingestion source mode.
+func (m Model) Mode() SourceMode { return m.mode }
 
 // Table returns a value copy of the table component model.
 func (m Model) Table() table.Model { return m.table }
