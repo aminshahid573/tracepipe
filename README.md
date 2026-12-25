@@ -1,7 +1,7 @@
 ![TracePipe](docs/assets/banner.png)
 
 [![Go Version](https://img.shields.io/badge/Go-1.27%2B-00ADD8?logo=go&logoColor=white)](https://go.dev/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](https://github.com/aminshahid573/tracepipe/pulls)
 
 Trace-first terminal explorer for piped JSON logs.
@@ -122,3 +122,12 @@ TracePipe starts zero-config with auto dark/light theme detection (`tracepipe-co
 ## Platforms
 
 TracePipe compiles with `CGO_ENABLED=0` for `linux`, `darwin`, and `windows` (`amd64` and `arm64`). Only `linux/amd64` has been executed and runtime-tested; the other five targets have been cross-compiled and vetted only. See [docs/release.md](docs/release.md) for platform status and Windows TTY notes.
+
+## Community and contributing
+
+- [Contributing](CONTRIBUTING.md) — local workflow, architecture rules, checks, and commit conventions
+- [Code of conduct](CODE_OF_CONDUCT.md) — Contributor Covenant 2.1
+- [Support](.github/SUPPORT.md) — troubleshooting pointers and issue links
+- [Security policy](SECURITY.md) — private vulnerability reporting
+- [Changelog](CHANGELOG.md) — release summary
+- License: [MIT](LICENSE)

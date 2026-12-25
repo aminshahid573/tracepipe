@@ -1,0 +1,60 @@
+name: Bug report
+description: Report broken behavior or a crash in TracePipe.
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: Check docs/troubleshooting.md and docs/faq.md before filing a bug. Remove secrets or sensitive payloads from any log lines you paste.
+
+  - type: input
+    id: version
+    attributes:
+      label: TracePipe version
+      description: Output of `tracepipe --version` (or commit hash if built from source).
+      placeholder: tracepipe dev
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS and terminal
+      description: Operating system, architecture, terminal emulator, and multiplexer if used (for example tmux or screen).
+      placeholder: Linux amd64, kitty 0.36, tmux 3.4
+    validations:
+      required: true
+
+  - type: input
+    id: command
+    attributes:
+      label: Command
+      description: Exact command line and flags used to launch TracePipe.
+      placeholder: docker compose logs -f | tracepipe --theme gruvbox-dark
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+      description: What you expected TracePipe to do.
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: What happened instead, including exact error output or keys pressed.
+    validations:
+      required: true
+
+  - type: textarea
+    id: sample
+    attributes:
+      label: Sample input (optional)
+      description: Minimal sanitized log lines that reproduce the problem.
+      render: json
+    validations:
+      required: false
