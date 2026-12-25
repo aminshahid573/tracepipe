@@ -169,8 +169,11 @@ func TestNoColorEmitsZeroANSISequences(t *testing.T) {
 		{"Footer.Notice", nc.Footer.Notice},
 		{"Dialog.Border", nc.Dialog.Border},
 		{"Dialog.Title", nc.Dialog.Title},
+		{"Dialog.NormalRowMatch", nc.Dialog.NormalRowMatch},
 		{"Dialog.SelectedRow", nc.Dialog.SelectedRow},
+		{"Dialog.SelectedRowMatch", nc.Dialog.SelectedRowMatch},
 		{"Dialog.ScrollThumb", nc.Dialog.ScrollThumb},
+		{"Dialog.PaletteInput.Focused.Prompt", nc.Dialog.PaletteInput.Focused.Prompt},
 	}
 
 	for _, tc := range styles {

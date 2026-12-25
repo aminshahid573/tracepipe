@@ -49,6 +49,7 @@ type KeyMap struct {
 	ScrollLineStart key.Binding
 	ScrollLineEnd   key.Binding
 	Back            key.Binding
+	CommandPalette  key.Binding
 	Help            key.Binding
 	ForceQuit       key.Binding
 	Quit            key.Binding
@@ -209,6 +210,10 @@ func DefaultKeyMap() KeyMap {
 			key.WithKeys("esc"),
 			key.WithHelp("esc", "back/clear"),
 		),
+		CommandPalette: key.NewBinding(
+			key.WithKeys("ctrl+p"),
+			key.WithHelp("ctrl+p", "commands"),
+		),
 		Help: key.NewBinding(
 			key.WithKeys("?"),
 			key.WithHelp("?", "help"),
@@ -317,6 +322,7 @@ func (k KeyMap) HelpSectionsForIcons(ic theme.Icons) []overlays.HelpSection {
 		{
 			Title: "General",
 			Items: collect(
+				k.CommandPalette,
 				k.Help,
 				k.Quit,
 				k.ForceQuit,

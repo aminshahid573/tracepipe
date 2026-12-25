@@ -257,6 +257,8 @@ type Model struct {
 	exportSource       exportSource
 	exportGen          uint64
 	exportCancel       context.CancelFunc
+	commandPaletteOpen bool
+	commandPalette     overlays.CommandPalette
 	helpOpen           bool
 	help               overlays.Help
 	quitOpen           bool
@@ -350,6 +352,7 @@ func NewModel(cfg Config) Model {
 		fieldPicker:       overlays.NewFieldPickerWithTheme(th),
 		themePicker:       overlays.NewThemePickerWithTheme(th),
 		export:            overlays.NewExportWithTheme(th),
+		commandPalette:    overlays.NewCommandPaletteWithTheme(th),
 		help:              overlays.NewHelpWithTheme(th, keys.HelpSectionsForIcons(th.Icons)),
 		quit:              overlays.NewQuitWithTheme(th),
 	}
@@ -395,6 +398,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.helpOpen {
 			return m.updateHelpKey(msg)
 		}
+		if m.commandPaletteOpen {
+			return m.updateCommandPaletteKey(msg)
+		}
 		if m.themePickerOpen {
 			return m.updateThemePickerKey(msg)
 		}
@@ -405,16 +411,28 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m.updateFieldPickerKey(msg)
 		}
 		if m.inspectorOpen {
+			if key.Matches(msg, m.keys.CommandPalette) {
+				return m, m.openCommandPalette()
+			}
 			return m.updateInspectorKey(msg)
 		}
 		if m.servicePickerOpen {
 			return m.updateServicePickerKey(msg)
 		}
 		if m.searchOpen {
+			if key.Matches(msg, m.keys.CommandPalette) {
+				return m, m.openCommandPalette()
+			}
 			return m.updateSearchKey(msg)
 		}
 		if m.exprOpen {
+			if key.Matches(msg, m.keys.CommandPalette) {
+				return m, m.openCommandPalette()
+			}
 			return m.updateExprKey(msg)
+		}
+		if key.Matches(msg, m.keys.CommandPalette) {
+			return m, m.openCommandPalette()
 		}
 		if m.diffActive() {
 			return m.updateDiffKey(msg)
@@ -514,9 +532,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.syncFromStore()
 		}
 
+	case overlays.PaletteCloseMsg:
+		if m.quitting || !m.commandPaletteOpen {
+			return m, nil
+		}
+		m.closeCommandPalette()
+		return m, nil
+
+	case overlays.PaletteActionMsg:
+		if m.quitting || !m.commandPaletteOpen {
+			return m, nil
+		}
+		return m.executePaletteCommand(msg.ID)
+
 	case tea.PasteMsg:
 		if m.quitting || m.quitOpen || m.helpOpen {
 			return m, nil
+		}
+		if m.commandPaletteOpen {
+			var cmd tea.Cmd
+			m.commandPalette, cmd = m.commandPalette.Update(msg)
+			return m, cmd
 		}
 		if m.themePickerOpen {
 			cmd := m.themePicker.UpdateInput(msg)
@@ -556,6 +592,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.help.ScrollUp(overlays.DefaultWheelLines)
 			case tea.MouseWheelDown:
 				m.help.ScrollDown(overlays.DefaultWheelLines)
+			}
+			return m, nil
+		}
+		if m.commandPaletteOpen {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				m.commandPalette.MoveUp(1)
+			case tea.MouseWheelDown:
+				m.commandPalette.MoveDown(1)
 			}
 			return m, nil
 		}
@@ -636,7 +681,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseClickMsg:
-		if m.quitting || m.quitOpen || m.helpOpen || m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themePickerOpen || m.exportOpen || msg.Button != tea.MouseLeft {
+		if m.quitting || m.quitOpen || m.helpOpen || m.commandPaletteOpen || m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themePickerOpen || m.exportOpen || msg.Button != tea.MouseLeft {
 			return m, nil
 		}
 		lay := m.currentLayout()
@@ -668,6 +713,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.fieldPicker.SetSize(m.width, m.height)
 		m.themePicker.SetSize(m.width, m.height)
 		m.export.SetSize(m.width, m.height)
+		m.commandPalette, _ = m.commandPalette.Update(msg)
 		m.help.SetSize(m.width, m.height)
 		m.resizeSparkline()
 		m.resizeTable()
@@ -802,6 +848,10 @@ func (m Model) View() tea.View {
 		}
 		if m.helpOpen {
 			v.SetContent(m.help.PlainText())
+			return v
+		}
+		if m.commandPaletteOpen {
+			v.SetContent(m.commandPalette.PlainText())
 			return v
 		}
 		if m.themePickerOpen {
@@ -991,7 +1041,7 @@ func (m Model) View() tea.View {
 		bar, cursor := m.renderSearchBar(lay.contentW, lay.marginX, lay.searchY)
 		sections = append(sections, frameRow(bar))
 		lineCount++
-		if m.searchOpen && cursor != nil && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.quitOpen {
+		if m.searchOpen && cursor != nil && !m.helpOpen && !m.commandPaletteOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.quitOpen {
 			v.Cursor = cursor
 		}
 	}
@@ -999,7 +1049,7 @@ func (m Model) View() tea.View {
 		bar, cursor := m.renderExprBar(lay.contentW, lay.marginX, lay.exprY)
 		sections = append(sections, frameRow(bar))
 		lineCount++
-		if m.exprOpen && cursor != nil && !m.helpOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.quitOpen {
+		if m.exprOpen && cursor != nil && !m.helpOpen && !m.commandPaletteOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.quitOpen {
 			v.Cursor = cursor
 		}
 	}
@@ -1031,7 +1081,7 @@ func (m Model) View() tea.View {
 	}
 
 	baseContent := strings.Join(sections, "\n")
-	if m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themePickerOpen || m.exportOpen || m.helpOpen || m.quitOpen {
+	if m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themePickerOpen || m.exportOpen || m.commandPaletteOpen || m.helpOpen || m.quitOpen {
 		v.Cursor = nil
 		layers := []*lipgloss.Layer{
 			lipgloss.NewLayer(baseContent).X(0).Y(0).Z(0),
@@ -1044,7 +1094,7 @@ func (m Model) View() tea.View {
 		if m.servicePickerOpen {
 			if pickerBox, px, py, pCur := m.servicePicker.Render(); pickerBox != "" {
 				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(1))
-				if !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
+				if !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
 					v.Cursor = pCur
 				}
 			}
@@ -1052,7 +1102,7 @@ func (m Model) View() tea.View {
 		if m.fieldPickerOpen {
 			if pickerBox, px, py, pCur := m.fieldPicker.Render(); pickerBox != "" {
 				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(2))
-				if !m.themePickerOpen && !m.exportOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
+				if !m.themePickerOpen && !m.exportOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
 					v.Cursor = pCur
 				}
 			}
@@ -1060,7 +1110,7 @@ func (m Model) View() tea.View {
 		if m.exportOpen {
 			if exportBox, ex, ey, eCur := m.export.Render(); exportBox != "" {
 				layers = append(layers, lipgloss.NewLayer(exportBox).X(ex).Y(ey).Z(2))
-				if !m.themePickerOpen && !m.helpOpen && !m.quitOpen && eCur != nil {
+				if !m.themePickerOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && eCur != nil {
 					v.Cursor = eCur
 				}
 			}
@@ -1068,6 +1118,14 @@ func (m Model) View() tea.View {
 		if m.themePickerOpen {
 			if pickerBox, px, py, pCur := m.themePicker.Render(); pickerBox != "" {
 				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(2))
+				if !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
+					v.Cursor = pCur
+				}
+			}
+		}
+		if m.commandPaletteOpen {
+			if palBox, px, py, pCur := m.commandPalette.Render(); palBox != "" {
+				layers = append(layers, lipgloss.NewLayer(palBox).X(px).Y(py).Z(3))
 				if !m.helpOpen && !m.quitOpen && pCur != nil {
 					v.Cursor = pCur
 				}
@@ -1075,12 +1133,12 @@ func (m Model) View() tea.View {
 		}
 		if m.helpOpen {
 			if helpBox, hx, hy := m.help.Render(); helpBox != "" {
-				layers = append(layers, lipgloss.NewLayer(helpBox).X(hx).Y(hy).Z(3))
+				layers = append(layers, lipgloss.NewLayer(helpBox).X(hx).Y(hy).Z(4))
 			}
 		}
 		if m.quitOpen {
 			if quitBox, qx, qy := m.quit.Render(); quitBox != "" {
-				layers = append(layers, lipgloss.NewLayer(quitBox).X(qx).Y(qy).Z(4))
+				layers = append(layers, lipgloss.NewLayer(quitBox).X(qx).Y(qy).Z(5))
 			}
 		}
 		if len(layers) > 1 {
@@ -1147,6 +1205,14 @@ func (m Model) footerHints() []footerHint {
 			{key: "j/k", desc: "scroll"},
 			{key: "g/G", desc: "top/bottom"},
 			{key: "?/esc", desc: "close"},
+			{key: "ctrl+c", desc: "quit"},
+		}
+	}
+	if m.commandPaletteOpen {
+		return []footerHint{
+			{key: "enter", desc: "confirm"},
+			{key: "esc", desc: "exit"},
+			{key: ic.ArrowUp + "/" + ic.ArrowDown, desc: "choose"},
 			{key: "ctrl+c", desc: "quit"},
 		}
 	}
@@ -1463,7 +1529,7 @@ func (m Model) renderFooter(width int) string {
 	sepW := lipgloss.Width(sepText)
 	space := baseStyle.Render(" ")
 
-	if !m.quitOpen && !m.helpOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.searchOpen && !m.exprOpen && m.notice != "" {
+	if !m.quitOpen && !m.helpOpen && !m.commandPaletteOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themePickerOpen && !m.exportOpen && !m.searchOpen && !m.exprOpen && m.notice != "" {
 		pad := ""
 		avail := width
 		if width >= 24 {
@@ -1992,6 +2058,7 @@ func (m *Model) setTheme(t theme.Theme) {
 	m.fieldPicker.SetTheme(t)
 	m.themePicker.SetTheme(t)
 	m.export.SetTheme(t)
+	m.commandPalette.SetTheme(t)
 	m.help.SetTheme(t)
 	m.help.SetSections(m.keys.HelpSectionsForIcons(t.Icons))
 	m.quit.SetTheme(t)

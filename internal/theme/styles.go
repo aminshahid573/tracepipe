@@ -122,10 +122,12 @@ type DialogStyles struct {
 	SecondaryText lipgloss.Style
 	MutedText     lipgloss.Style
 
-	NormalRow       lipgloss.Style
-	NormalRowInfo   lipgloss.Style
-	SelectedRow     lipgloss.Style
-	SelectedRowInfo lipgloss.Style
+	NormalRow        lipgloss.Style
+	NormalRowInfo    lipgloss.Style
+	NormalRowMatch   lipgloss.Style
+	SelectedRow      lipgloss.Style
+	SelectedRowInfo  lipgloss.Style
+	SelectedRowMatch lipgloss.Style
 
 	ScrollThumb lipgloss.Style
 	ScrollTrack lipgloss.Style
@@ -135,7 +137,8 @@ type DialogStyles struct {
 	HintSep      lipgloss.Style
 	HintEllipsis lipgloss.Style
 
-	Input textinput.Styles
+	Input        textinput.Styles
+	PaletteInput textinput.Styles
 
 	TitleGradFrom color.Color
 	TitleGradTo   color.Color
@@ -199,6 +202,9 @@ func Build(pal Palette) Theme {
 			Blink: false,
 		},
 	}
+
+	paletteInput := dialogInput
+	paletteInput.Focused.Prompt = styleOn(pal.Success, pal.BgBase)
 
 	liveInk := ContrastInk(pal.Success, pal.BgBase, pal.FgBase)
 	pausedInk := ContrastInk(pal.Warning, pal.BgBase, pal.FgBase)
@@ -291,10 +297,12 @@ func Build(pal Palette) Theme {
 			SecondaryText: styleOn(pal.FgMoreSubtle, pal.BgBase),
 			MutedText:     styleOn(pal.FgMostSubtle, pal.BgBase),
 
-			NormalRow:       styleOn(pal.FgBase, pal.BgBase),
-			NormalRowInfo:   styleOn(pal.FgMostSubtle, pal.BgBase),
-			SelectedRow:     styleOn(pal.OnPrimary, pal.Primary),
-			SelectedRowInfo: styleOn(pal.OnPrimary, pal.Primary),
+			NormalRow:        styleOn(pal.FgBase, pal.BgBase),
+			NormalRowInfo:    styleOn(pal.FgMostSubtle, pal.BgBase),
+			NormalRowMatch:   styleOn(pal.Primary, pal.BgBase).Bold(true).Underline(true),
+			SelectedRow:      styleOn(pal.OnPrimary, pal.Primary),
+			SelectedRowInfo:  styleOn(pal.OnPrimary, pal.Primary),
+			SelectedRowMatch: styleOn(pal.OnPrimary, pal.Primary).Bold(true).Underline(true),
 
 			ScrollThumb: styleOn(pal.Secondary, pal.BgBase),
 			ScrollTrack: styleOn(pal.Separator, pal.BgBase),
@@ -305,6 +313,7 @@ func Build(pal Palette) Theme {
 			HintEllipsis: styleOn(pal.Separator, pal.BgBase),
 
 			Input:         dialogInput,
+			PaletteInput:  paletteInput,
 			TitleGradFrom: pal.Primary,
 			TitleGradTo:   pal.Secondary,
 			SurfaceBG:     pal.BgBase,
@@ -412,27 +421,30 @@ func buildNoColor(pal Palette) Theme {
 			Notice:   plain,
 		},
 		Dialog: DialogStyles{
-			Frame:           lipgloss.NewStyle().Border(icons.Border),
-			Surface:         plain,
-			Border:          plain,
-			Title:           plain,
-			TitleInfo:       plain,
-			SectionTitle:    plain,
-			SectionRule:     plain,
-			PrimaryText:     plain,
-			SecondaryText:   plain,
-			MutedText:       plain,
-			NormalRow:       plain,
-			NormalRowInfo:   plain,
-			SelectedRow:     plain,
-			SelectedRowInfo: plain,
-			ScrollThumb:     plain,
-			ScrollTrack:     plain,
-			HintKey:         plain,
-			HintDesc:        plain,
-			HintSep:         plain,
-			HintEllipsis:    plain,
-			Input:           plainInput,
+			Frame:            lipgloss.NewStyle().Border(icons.Border),
+			Surface:          plain,
+			Border:           plain,
+			Title:            plain,
+			TitleInfo:        plain,
+			SectionTitle:     plain,
+			SectionRule:      plain,
+			PrimaryText:      plain,
+			SecondaryText:    plain,
+			MutedText:        plain,
+			NormalRow:        plain,
+			NormalRowInfo:    plain,
+			NormalRowMatch:   plain,
+			SelectedRow:      plain,
+			SelectedRowInfo:  plain,
+			SelectedRowMatch: plain,
+			ScrollThumb:      plain,
+			ScrollTrack:      plain,
+			HintKey:          plain,
+			HintDesc:         plain,
+			HintSep:          plain,
+			HintEllipsis:     plain,
+			Input:            plainInput,
+			PaletteInput:     plainInput,
 		},
 	}
 }
