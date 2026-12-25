@@ -14,3 +14,7 @@ func isTerminalFile(f *os.File) bool {
 	}
 	return info.Mode()&os.ModeCharDevice != 0
 }
+
+func terminalWidthFile(*os.File) int {
+	return 0
+}

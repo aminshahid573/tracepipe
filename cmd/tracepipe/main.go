@@ -37,12 +37,16 @@ type cliConfig struct {
 }
 
 type runtimeDeps struct {
-	stdin           io.Reader
-	stdinIsTerminal func() bool
-	stdout          io.Writer
-	stderr          io.Writer
-	openTTY         func() (*os.File, *os.File, error)
-	runProgram      func(model tea.Model, in io.Reader, out io.Writer) error
+	stdin            io.Reader
+	stdinIsTerminal  func() bool
+	stdout           io.Writer
+	stderr           io.Writer
+	stdoutIsTerminal func() bool
+	stderrIsTerminal func() bool
+	stdoutWidth      func() int
+	stderrWidth      func() int
+	openTTY          func() (*os.File, *os.File, error)
+	runProgram       func(model tea.Model, in io.Reader, out io.Writer) error
 }
 
 func defaultDeps() runtimeDeps {
@@ -51,14 +55,56 @@ func defaultDeps() runtimeDeps {
 		stdinIsTerminal: func() bool {
 			return isTerminalFile(os.Stdin)
 		},
-		stdout:  os.Stdout,
-		stderr:  os.Stderr,
+		stdout: os.Stdout,
+		stderr: os.Stderr,
+		stdoutIsTerminal: func() bool {
+			return isTerminalFile(os.Stdout)
+		},
+		stderrIsTerminal: func() bool {
+			return isTerminalFile(os.Stderr)
+		},
+		stdoutWidth: func() int {
+			return resolveTerminalWidth(os.Stdout)
+		},
+		stderrWidth: func() int {
+			return resolveTerminalWidth(os.Stderr)
+		},
 		openTTY: tea.OpenTTY,
 		runProgram: func(model tea.Model, in io.Reader, out io.Writer) error {
 			p := tea.NewProgram(model, programOptions(model, in, out, os.Environ())...)
 			_, err := p.Run()
 			return err
 		},
+	}
+}
+
+func (d runtimeDeps) stdoutOpts(cfg cliConfig) cliOutputOpts {
+	isTTY := d.stdoutIsTerminal != nil && d.stdoutIsTerminal()
+	width := 0
+	if d.stdoutWidth != nil {
+		width = d.stdoutWidth()
+	}
+	return cliOutputOpts{
+		IsTTY:   isTTY,
+		Width:   width,
+		ASCII:   cfg.ASCII,
+		NoColor: theme.EnvNoColor(),
+		Theme:   cfg.Theme,
+	}
+}
+
+func (d runtimeDeps) stderrOpts(cfg cliConfig) cliOutputOpts {
+	isTTY := d.stderrIsTerminal != nil && d.stderrIsTerminal()
+	width := 0
+	if d.stderrWidth != nil {
+		width = d.stderrWidth()
+	}
+	return cliOutputOpts{
+		IsTTY:   isTTY,
+		Width:   width,
+		ASCII:   cfg.ASCII,
+		NoColor: theme.EnvNoColor(),
+		Theme:   cfg.Theme,
 	}
 }
 
@@ -92,28 +138,31 @@ func run(args []string, deps runtimeDeps) int {
 	cfg, err := parseFlags(args)
 	if err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			writeUsage(deps.stdout)
+			writeUsageWithOpts(deps.stdout, deps.stdoutOpts(cfg))
 			return 0
 		}
-		fmt.Fprintf(deps.stderr, "tracepipe: %v\n\n", err)
-		writeUsage(deps.stderr)
+		errOpts := deps.stderrOpts(cfg)
+		writeCLIError(deps.stderr, err.Error(), errOpts)
+		fmt.Fprintln(deps.stderr)
+		writeUsageWithOpts(deps.stderr, errOpts)
 		return 2
 	}
 
 	if cfg.ShowHelp {
-		writeUsage(deps.stdout)
+		writeUsageWithOpts(deps.stdout, deps.stdoutOpts(cfg))
 		return 0
 	}
 	if cfg.ShowVersion {
-		fmt.Fprintf(deps.stdout, "tracepipe %s\n", version)
+		writeVersionWithOpts(deps.stdout, version, deps.stdoutOpts(cfg))
 		return 0
 	}
 
 	fileMode := len(cfg.Files) > 0
 	if !cfg.Demo && !fileMode && deps.stdinIsTerminal() {
-		fmt.Fprintln(deps.stderr, "tracepipe: no input files and stdin is a terminal")
+		errOpts := deps.stderrOpts(cfg)
+		writeCLIError(deps.stderr, "no input files and stdin is a terminal", errOpts)
 		fmt.Fprintln(deps.stderr)
-		writeUsage(deps.stderr)
+		writeUsageWithOpts(deps.stderr, errOpts)
 		return 2
 	}
 
@@ -122,7 +171,7 @@ func run(args []string, deps runtimeDeps) int {
 	if fileMode {
 		merger, err = ingest.OpenFiles(cfg.Files, parser.ParseRecordWithTime)
 		if err != nil {
-			fmt.Fprintf(deps.stderr, "tracepipe: %v\n", err)
+			writeCLIError(deps.stderr, err.Error(), deps.stderrOpts(cfg))
 			return 1
 		}
 		mergerOwned = true
@@ -139,7 +188,7 @@ func run(args []string, deps runtimeDeps) int {
 	// path (normal quit, ctrl+c, SIGTERM, SIGINT, setup errors, or panics).
 	ttyIn, ttyOut, err := deps.openTTY()
 	if err != nil {
-		fmt.Fprintf(deps.stderr, "tracepipe: no TTY available for interactive UI: %v\n", err)
+		writeCLIError(deps.stderr, fmt.Sprintf("no TTY available for interactive UI: %v", err), deps.stderrOpts(cfg))
 		return 1
 	}
 	defer closeTTY(ttyIn, ttyOut)
@@ -152,7 +201,7 @@ func run(args []string, deps runtimeDeps) int {
 		Overflow: store.OverflowBlock,
 	})
 	if err != nil {
-		fmt.Fprintf(deps.stderr, "tracepipe: %v\n", err)
+		writeCLIError(deps.stderr, err.Error(), deps.stderrOpts(cfg))
 		return 1
 	}
 
@@ -213,7 +262,7 @@ func run(args []string, deps runtimeDeps) int {
 		if errors.Is(err, tea.ErrInterrupted) {
 			return 0
 		}
-		fmt.Fprintf(deps.stderr, "tracepipe: %v\n", err)
+		writeCLIError(deps.stderr, err.Error(), deps.stderrOpts(cfg))
 		return 1
 	}
 	return 0
@@ -487,13 +536,7 @@ func parseFlags(args []string) (cliConfig, error) {
 	fs.BoolVar(&cfg.ShowHelp, "help", false, "show usage and exit")
 	fs.BoolVar(&cfg.ShowVersion, "version", false, "print version and exit")
 
-	if err := fs.Parse(args); err != nil {
-		return cliConfig{}, err
-	}
-
-	if cfg.ShowHelp || cfg.ShowVersion {
-		return cfg, nil
-	}
+	parseErr := fs.Parse(args)
 
 	asciiSet := false
 	fs.Visit(func(f *flag.Flag) {
@@ -506,17 +549,25 @@ func parseFlags(args []string) (cliConfig, error) {
 	} else {
 		cfg.ASCII = theme.EnvASCII()
 	}
-
-	if cfg.Buffer <= 0 {
-		return cliConfig{}, fmt.Errorf("invalid value %d for --buffer: must be > 0", cfg.Buffer)
-	}
-	cfg.MaxBytes = int64(maxBytes)
-	if cfg.MaxBytes <= 0 {
-		return cliConfig{}, fmt.Errorf("invalid value %d for --max-bytes: must be > 0", cfg.MaxBytes)
-	}
 	if tf.set {
 		th := tf.theme
 		cfg.Theme = &th
+	}
+
+	if parseErr != nil {
+		return cfg, parseErr
+	}
+
+	if cfg.ShowHelp || cfg.ShowVersion {
+		return cfg, nil
+	}
+
+	if cfg.Buffer <= 0 {
+		return cfg, fmt.Errorf("invalid value %d for --buffer: must be > 0", cfg.Buffer)
+	}
+	cfg.MaxBytes = int64(maxBytes)
+	if cfg.MaxBytes <= 0 {
+		return cfg, fmt.Errorf("invalid value %d for --max-bytes: must be > 0", cfg.MaxBytes)
 	}
 
 	posFiles := fs.Args()
@@ -527,38 +578,10 @@ func parseFlags(args []string) (cliConfig, error) {
 	}
 
 	if cfg.Demo && len(cfg.Files) > 0 {
-		return cliConfig{}, errors.New("--demo cannot be combined with input files")
+		return cfg, errors.New("--demo cannot be combined with input files")
 	}
 
 	return cfg, nil
-}
-
-func writeUsage(w io.Writer) {
-	themes := strings.Join(theme.BuiltinNames(), ", ")
-	fmt.Fprintf(w, `Usage:
-  <command> | tracepipe [flags]
-  tracepipe [flags] <file> [file...]
-  tracepipe --file <path> [--file <path>...]
-  tracepipe --demo [flags]
-
-Flags:
-  --demo              Stream realistic mixed-service demo logs (ignores stdin;
-                      cannot be combined with input files).
-  --file <path>       Read log file to EOF (repeatable; ignores stdin).
-                      Combined with positional files, --file paths precede
-                      positional paths when breaking chronological ties.
-  --buffer <N>        Maximum log entries kept in memory (default %d).
-  --max-bytes <size>  Maximum estimated ring buffer bytes, e.g. 128MiB or
-                      134217728 (default 128MiB).
-  --theme <name>      Color theme (%s, no-color).
-                      Overrides NO_COLOR when set; defaults to auto dark/light
-                      detection (or NO_COLOR when set).
-  --ascii             Use ASCII icons and borders instead of Unicode.
-                      Overrides TRACEPIPE_ASCII and locale/TERM auto-detection
-                      (--ascii=false forces Unicode).
-  --help, -h          Show this help message and exit.
-  --version           Print "tracepipe <version>" and exit.
-`, store.DefaultMaxEntries, themes)
 }
 
 type themeFlag struct {
