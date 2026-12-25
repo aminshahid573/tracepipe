@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -220,6 +221,119 @@ func TestRunHelpAndVersionWithoutTTY(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestResolveVersion(t *testing.T) {
+	infoWith := func(ver string) *debug.BuildInfo {
+		return &debug.BuildInfo{Main: debug.Module{Version: ver}}
+	}
+
+	cases := []struct {
+		name     string
+		injected string
+		info     *debug.BuildInfo
+		want     string
+	}{
+		{
+			name:     "injected tag overrides BuildInfo",
+			injected: "v1.2.3",
+			info:     infoWith("v0.9.0"),
+			want:     "v1.2.3",
+		},
+		{
+			name:     "injected tag wins when BuildInfo is nil",
+			injected: "v1.0.0",
+			info:     nil,
+			want:     "v1.0.0",
+		},
+		{
+			name:     "dev falls back to BuildInfo tag",
+			injected: "dev",
+			info:     infoWith("v1.0.0"),
+			want:     "v1.0.0",
+		},
+		{
+			name:     "empty injected falls back to BuildInfo tag",
+			injected: "",
+			info:     infoWith("v1.0.0"),
+			want:     "v1.0.0",
+		},
+		{
+			name:     "devel BuildInfo falls back to dev",
+			injected: "dev",
+			info:     infoWith("(devel)"),
+			want:     "dev",
+		},
+		{
+			name:     "empty BuildInfo version falls back to dev",
+			injected: "",
+			info:     infoWith(""),
+			want:     "dev",
+		},
+		{
+			name:     "nil BuildInfo with dev falls back to dev",
+			injected: "dev",
+			info:     nil,
+			want:     "dev",
+		},
+		{
+			name:     "local VCS build falls back to dev",
+			injected: "dev",
+			info: &debug.BuildInfo{
+				Main: debug.Module{Version: "v0.0.0-20261225182937-497a1871c4dc+dirty"},
+				Settings: []debug.BuildSetting{
+					{Key: "vcs", Value: "git"},
+				},
+			},
+			want: "dev",
+		},
+		{
+			name:     "dirty version falls back to dev",
+			injected: "dev",
+			info:     infoWith("v1.0.0+dirty"),
+			want:     "dev",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := resolveVersion(tc.injected, tc.info); got != tc.want {
+				t.Errorf("resolveVersion(%q, %+v) = %q, want %q", tc.injected, tc.info, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRunVersionWithInjectedVersion(t *testing.T) {
+	prev := version
+	version = "v1.0.0"
+	t.Cleanup(func() { version = prev })
+
+	var out, errOut bytes.Buffer
+	deps := runtimeDeps{
+		stdin:           strings.NewReader(""),
+		stdinIsTerminal: func() bool { return true },
+		stdout:          &out,
+		stderr:          &errOut,
+		openTTY: func() (*os.File, *os.File, error) {
+			t.Fatal("openTTY must not be called for --version")
+			return nil, nil, nil
+		},
+		runProgram: func(tea.Model, io.Reader, io.Writer) error {
+			t.Fatal("runProgram must not be called for --version")
+			return nil
+		},
+	}
+
+	if code := run([]string{"--version"}, deps); code != 0 {
+		t.Fatalf("exit code = %d, want 0 (stderr=%q)", code, errOut.String())
+	}
+	if errOut.Len() != 0 {
+		t.Errorf("unexpected stderr: %q", errOut.String())
+	}
+	if got := out.String(); got != "tracepipe v1.0.0\n" {
+		t.Errorf("stdout = %q, want %q", got, "tracepipe v1.0.0\n")
 	}
 }
 

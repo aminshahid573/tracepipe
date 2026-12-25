@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,32 @@ import (
 
 // version is overridden at release build time via -ldflags "-X main.version=...".
 var version = "dev"
+
+func resolveVersion(injected string, info *debug.BuildInfo) string {
+	if v := strings.TrimSpace(injected); v != "" && v != "dev" {
+		return v
+	}
+	if info != nil && !hasVCSSetting(info.Settings) {
+		if v := strings.TrimSpace(info.Main.Version); v != "" && v != "(devel)" && !strings.HasSuffix(v, "+dirty") {
+			return v
+		}
+	}
+	return "dev"
+}
+
+func hasVCSSetting(settings []debug.BuildSetting) bool {
+	for _, s := range settings {
+		if s.Key == "vcs" && s.Value != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func currentVersion() string {
+	info, _ := debug.ReadBuildInfo()
+	return resolveVersion(version, info)
+}
 
 type cliConfig struct {
 	Files       []string
@@ -167,7 +194,7 @@ func run(args []string, deps runtimeDeps) int {
 		return 0
 	}
 	if cfg.ShowVersion {
-		writeVersionWithOpts(deps.stdout, version, deps.stdoutOpts(cfg))
+		writeVersionWithOpts(deps.stdout, currentVersion(), deps.stdoutOpts(cfg))
 		return 0
 	}
 

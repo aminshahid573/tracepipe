@@ -41,6 +41,17 @@ tar -xzf tracepipe_<version>_<os>_<arch>.tar.gz
 ./tracepipe --version
 ```
 
+## `go install`
+
+Requires Go `1.27.0` or newer. Installs `tracepipe` into `$(go env GOPATH)/bin` (make sure that directory is on your `PATH`):
+
+```sh
+go install github.com/aminshahid573/tracepipe/cmd/tracepipe@v1.0.0
+tracepipe --version
+```
+
+`--version` reads the module version from Go build info and reports the installed tag (for example `tracepipe v1.0.0`).
+
 ## Build from source
 
 ### Requirements

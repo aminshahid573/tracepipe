@@ -48,6 +48,14 @@ brew tap aminshahid573/tracepipe && brew install tracepipe
 
 Download archives (`linux`, `darwin`, `windows`; `amd64` and `arm64`) and `checksums.txt` from [GitHub Releases](https://github.com/aminshahid573/tracepipe/releases).
 
+### `go install`
+
+Requires Go 1.27+. Installs to `$(go env GOPATH)/bin` and reports the installed tag via `--version`.
+
+```sh
+go install github.com/aminshahid573/tracepipe/cmd/tracepipe@v1.0.0
+```
+
 ### From source
 
 Requires Go 1.27+.
