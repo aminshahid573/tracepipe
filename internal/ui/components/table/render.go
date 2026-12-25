@@ -273,13 +273,25 @@ func (m Model) renderRow(
 	var b strings.Builder
 	if cols.showMarker {
 		isAnchor := m.anchorSeq != 0 && row.Seq == m.anchorSeq
+		markTag := byte(0)
+		if !isAnchor && row.Entry.TraceID != "" {
+			if m.markTraceA != "" && row.Entry.TraceID == m.markTraceA {
+				markTag = 'A'
+			} else if m.markTraceB != "" && row.Entry.TraceID == m.markTraceB {
+				markTag = 'B'
+			}
+		}
 		switch {
 		case selected && isAnchor:
 			b.WriteString(rs.marker.Render(">*"))
-		case selected:
-			b.WriteString(rs.marker.Render("> "))
 		case isAnchor:
 			b.WriteString(rs.marker.Render("* "))
+		case selected && markTag != 0:
+			b.WriteString(rs.marker.Render(">" + string(markTag)))
+		case markTag != 0:
+			b.WriteString(rs.marker.Render(" " + string(markTag)))
+		case selected:
+			b.WriteString(rs.marker.Render("> "))
 		default:
 			b.WriteString(rs.gap.Render("  "))
 		}

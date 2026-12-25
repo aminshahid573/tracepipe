@@ -17,6 +17,7 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/theme"
+	"github.com/aminshahid573/tracepipe/internal/ui/components/diff"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/inspector"
 )
 
@@ -75,6 +76,13 @@ func (m *Model) copySelectedLine() tea.Cmd {
 		}
 		return m.copyEntry(m.inspector.Entry(), m.inspector.Mode() == inspector.ModeRaw)
 	}
+	if m.diffActive() {
+		entry, _, ok := m.diffView.SelectedEntry()
+		if !ok {
+			return m.setTimedNotice("No entry selected")
+		}
+		return m.copyEntry(entry, false)
+	}
 	if m.waterfallActive() {
 		entry, ok := m.waterfall.SelectedEntry()
 		if !ok {
@@ -110,6 +118,18 @@ func (m *Model) copySelectedTrace() tea.Cmd {
 		} else {
 			entries = m.snapshotTraceForCopy(traceID)
 		}
+
+	case m.diffActive():
+		side := m.diffView.InspectSide()
+		if _, resolvedSide, ok := m.diffView.SelectedEntry(); ok {
+			side = resolvedSide
+		}
+		if side == diff.SideA {
+			traceID = m.diff.idA
+		} else {
+			traceID = m.diff.idB
+		}
+		entries = m.snapshotTraceForCopy(traceID)
 
 	case m.traceActive():
 		traceID = m.trace.id

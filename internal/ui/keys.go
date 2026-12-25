@@ -40,6 +40,8 @@ type KeyMap struct {
 	CopyTrace       key.Binding
 	Export          key.Binding
 	PinField        key.Binding
+	MarkTrace       key.Binding
+	DiffTraces      key.Binding
 	Confirm         key.Binding
 	ToggleRaw       key.Binding
 	ScrollLeft      key.Binding
@@ -171,6 +173,14 @@ func DefaultKeyMap() KeyMap {
 			key.WithKeys("p"),
 			key.WithHelp("p", "pin field"),
 		),
+		MarkTrace: key.NewBinding(
+			key.WithKeys("m"),
+			key.WithHelp("m", "mark trace"),
+		),
+		DiffTraces: key.NewBinding(
+			key.WithKeys("d"),
+			key.WithHelp("d", "diff traces"),
+		),
 		Confirm: key.NewBinding(
 			key.WithKeys("enter"),
 			key.WithHelp("enter", "inspect / apply"),
@@ -289,6 +299,8 @@ func (k KeyMap) HelpSectionsForIcons(ic theme.Icons) []overlays.HelpSection {
 				k.CopyTrace,
 				k.Export,
 				k.PinField,
+				k.MarkTrace,
+				k.DiffTraces,
 				k.Back,
 			),
 		},

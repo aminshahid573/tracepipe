@@ -1825,3 +1825,76 @@ func TestTablePinnedFieldsThemesASCIIAndNoColor(t *testing.T) {
 		})
 	}
 }
+
+func TestTableMarkedTraceAndAnchorMarkersNonColliding(t *testing.T) {
+	base := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	rows := []store.StoredEntry{
+		{Seq: 1, Entry: parser.Entry{Time: base, HasTime: true, Level: parser.LevelInfo, Service: "api", TraceID: "trace-a", Message: "row-a-unselected"}},
+		{Seq: 2, Entry: parser.Entry{Time: base.Add(5 * time.Millisecond), HasTime: true, Level: parser.LevelInfo, Service: "api", TraceID: "trace-a", Message: "row-a-anchor"}},
+		{Seq: 3, Entry: parser.Entry{Time: base.Add(10 * time.Millisecond), HasTime: true, Level: parser.LevelInfo, Service: "db", TraceID: "trace-b", Message: "row-b-unselected"}},
+		{Seq: 4, Entry: parser.Entry{Time: base.Add(15 * time.Millisecond), HasTime: true, Level: parser.LevelInfo, Service: "db", TraceID: "trace-b", Message: "row-b-selected"}},
+		{Seq: 5, Entry: parser.Entry{Time: base.Add(20 * time.Millisecond), HasTime: true, Level: parser.LevelInfo, Service: "pay", TraceID: "trace-c", Message: "row-unmarked"}},
+	}
+
+	modes := []struct {
+		name string
+		th   theme.Theme
+	}{
+		{"dark", theme.Default(true)},
+		{"light", theme.Default(false)},
+		{"no-color", theme.NoColor()},
+		{"ascii-no-color", theme.NoColor().WithASCII(true)},
+	}
+
+	for _, tc := range modes {
+		t.Run(tc.name, func(t *testing.T) {
+			m := NewWithTheme(tc.th)
+			m.SetLocation(time.UTC)
+			m.SetSize(80, 6) // header + 5 body rows
+			m.SetMarkedTraces("trace-a", "trace-b")
+			m.SetAnchorSeq(2) // Anchor sits on a trace-a row; anchor must take precedence.
+
+			checkView := func(cursor int, wantPrefixes [5]string) {
+				t.Helper()
+				m.RestorePosition(false, rows[cursor].Seq, cursor, 0)
+				m.ApplyFilteredSnapshot(len(rows), cursor, 0, 0, rows)
+				out := m.View()
+				if tc.th.IsNoColor() && strings.Contains(out, "\x1b") {
+					t.Fatalf("NO_COLOR emitted ANSI: %q", out)
+				}
+				if tc.th.IsASCII() {
+					plain := ingest.StripControl(out)
+					for _, r := range plain {
+						if r > 0x7f {
+							t.Fatalf("ASCII emitted non-ASCII rune %q in %q", r, plain)
+						}
+					}
+				}
+				lines := strings.Split(out, "\n")
+				if len(lines) != 6 {
+					t.Fatalf("len(lines) = %d, want 6", len(lines))
+				}
+				for i, l := range lines {
+					if w := lipgloss.Width(l); w != 80 {
+						t.Errorf("line %d width = %d, want 80", i, w)
+					}
+				}
+				for i, want := range wantPrefixes {
+					plain := ingest.StripControl(lines[i+1])
+					if !strings.HasPrefix(plain, want+"12:00:00.") {
+						t.Errorf("cursor=%d row %d prefix = %q, want %q before timestamp", cursor, i, plain[:min(14, len(plain))], want)
+					}
+				}
+			}
+
+			// Cursor on row 3 (trace-b selected): exercises " A", "* ", " B", ">B", "  ".
+			checkView(3, [5]string{" A", "* ", " B", ">B", "  "})
+			// Cursor on row 1 (anchor on trace-a selected): exercises " A", ">*", " B", " B", "  ".
+			checkView(1, [5]string{" A", ">*", " B", " B", "  "})
+			// Cursor on row 0 (trace-a selected): exercises ">A", "* ", " B", " B", "  ".
+			checkView(0, [5]string{">A", "* ", " B", " B", "  "})
+			// Cursor on row 4 (unmarked selected): exercises " A", "* ", " B", " B", "> ".
+			checkView(4, [5]string{" A", "* ", " B", " B", "> "})
+		})
+	}
+}

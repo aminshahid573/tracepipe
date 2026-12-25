@@ -408,6 +408,12 @@ func (m Model) updateContextKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.PinField):
 		return m, m.openFieldPicker()
 
+	case key.Matches(msg, m.keys.MarkTrace):
+		return m, m.markSelectedTrace()
+
+	case key.Matches(msg, m.keys.DiffTraces):
+		return m, m.openDiff()
+
 	case key.Matches(msg, m.keys.NextError):
 		m.jumpError(true)
 		return m, nil
@@ -715,6 +721,26 @@ func (m Model) renderContextBar(width int) string {
 // ERROR entry within the currently active view, wrapping around at the ends.
 // Inside context view, jumping stays strictly within the ±5 context window.
 func (m *Model) jumpError(forward bool) {
+	if m.diffActive() {
+		moved, wrapped, found := m.diffView.JumpError(forward)
+		if !found {
+			m.notice = "No errors in diff"
+			return
+		}
+		if !moved {
+			m.notice = "No other errors in diff"
+			return
+		}
+		if wrapped {
+			if forward {
+				m.notice = "Wrapped to first error"
+			} else {
+				m.notice = "Wrapped to last error"
+			}
+		}
+		return
+	}
+
 	if m.contextActive() {
 		m.jumpErrorInSlice(m.context.entries, forward, "No errors in context")
 		return
