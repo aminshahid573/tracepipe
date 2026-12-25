@@ -1,0 +1,253 @@
+package config
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestResolvePath(t *testing.T) {
+	t.Run("prefers XDG_CONFIG_HOME when set", func(t *testing.T) {
+		got, err := ResolvePath(
+			func(k string) string {
+				if k == "XDG_CONFIG_HOME" {
+					return "/custom/xdg"
+				}
+				return ""
+			},
+			func() (string, error) {
+				t.Fatal("userHome should not be called when XDG_CONFIG_HOME is set")
+				return "", nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("ResolvePath err = %v", err)
+		}
+		want := filepath.Join("/custom/xdg", "tracepipe", "config.toml")
+		if got != want {
+			t.Fatalf("ResolvePath = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("falls back to ~/.config/tracepipe/config.toml", func(t *testing.T) {
+		got, err := ResolvePath(
+			func(string) string { return "   " },
+			func() (string, error) { return "/home/tester", nil },
+		)
+		if err != nil {
+			t.Fatalf("ResolvePath err = %v", err)
+		}
+		want := filepath.Join("/home/tester", ".config", "tracepipe", "config.toml")
+		if got != want {
+			t.Fatalf("ResolvePath = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("returns error when home lookup fails", func(t *testing.T) {
+		if _, err := ResolvePath(func(string) string { return "" }, func() (string, error) {
+			return "", errors.New("no home")
+		}); err == nil {
+			t.Fatal("expected error when home lookup fails")
+		}
+	})
+}
+
+func TestSaveLoadRoundTripAndAtomicWrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "nested", "tracepipe", "config.toml")
+
+	want := Config{
+		Theme:         "gruvbox-dark",
+		ContextRadius: 12,
+		TimeZone:      TimeZoneUTC,
+	}
+	if err := Save(path, want); err != nil {
+		t.Fatalf("Save err = %v", err)
+	}
+
+	got := Load(path)
+	if got != want {
+		t.Fatalf("Load() = %+v, want %+v", got, want)
+	}
+
+	// Verify no leftover temp files remain in destination directory.
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
+		t.Fatalf("ReadDir err = %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "config.toml" {
+		t.Fatalf("unexpected files in config dir: %v", entries)
+	}
+
+	// Overwrite existing file atomically with updated values and empty theme.
+	want2 := Config{
+		Theme:         "",
+		ContextRadius: 1,
+		TimeZone:      TimeZoneLocal,
+	}
+	if err := Save(path, want2); err != nil {
+		t.Fatalf("second Save err = %v", err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("ReadFile err = %v", err)
+	}
+	if strings.Contains(string(raw), "theme =") {
+		t.Errorf("empty theme should be omitted from TOML:\n%s", raw)
+	}
+	if got2 := Load(path); got2 != want2 {
+		t.Fatalf("second Load() = %+v, want %+v", got2, want2)
+	}
+
+	// Deleting the file restores defaults.
+	if err := os.Remove(path); err != nil {
+		t.Fatalf("Remove err = %v", err)
+	}
+	if got3 := Load(path); got3 != Default() {
+		t.Fatalf("Load after delete = %+v, want Default %+v", got3, Default())
+	}
+}
+
+func TestSaveAtomicRenameFailurePreservesOriginalAndCleansTemp(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+
+	orig := Config{
+		Theme:         "deckard",
+		ContextRadius: 8,
+		TimeZone:      TimeZoneUTC,
+	}
+	if err := Save(path, orig); err != nil {
+		t.Fatalf("initial Save err = %v", err)
+	}
+
+	prevRename := renameConfigFile
+	renameConfigFile = func(oldpath, newpath string) error {
+		return errors.New("simulated rename failure")
+	}
+	t.Cleanup(func() { renameConfigFile = prevRename })
+
+	err := Save(path, Config{
+		Theme:         "nostromo",
+		ContextRadius: 20,
+		TimeZone:      TimeZoneLocal,
+	})
+	if err == nil || !strings.Contains(err.Error(), "simulated rename failure") {
+		t.Fatalf("Save err = %v, want simulated rename failure", err)
+	}
+
+	// Original file must remain intact.
+	if got := Load(path); got != orig {
+		t.Fatalf("original file corrupted after failed rename: got %+v, want %+v", got, orig)
+	}
+
+	// Temp file must have been removed.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir err = %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "config.toml" {
+		t.Fatalf("temp file leaked after rename failure: %v", entries)
+	}
+}
+
+func TestSaveErrors(t *testing.T) {
+	if err := Save("", Default()); err == nil {
+		t.Fatal("Save empty path should fail")
+	}
+	dir := t.TempDir()
+	if err := Save(dir, Default()); err == nil {
+		t.Fatal("Save to directory path should fail")
+	}
+}
+
+func TestLoadMissingUnreadableAndCorruptFallback(t *testing.T) {
+	dir := t.TempDir()
+
+	// Missing file.
+	if got := Load(filepath.Join(dir, "missing.toml")); got != Default() {
+		t.Fatalf("missing file: got %+v, want default", got)
+	}
+
+	// Empty path.
+	if got := Load(""); got != Default() {
+		t.Fatalf("empty path: got %+v, want default", got)
+	}
+
+	// Directory path.
+	if got := Load(dir); got != Default() {
+		t.Fatalf("dir path: got %+v, want default", got)
+	}
+
+	// Corrupt/garbage bytes.
+	corruptPath := filepath.Join(dir, "corrupt.toml")
+	if err := os.WriteFile(corruptPath, []byte("\x00\xff===not toml\ncontext_radius = banana\ntime_zone = 123\ntheme = \"unclosed\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile err = %v", err)
+	}
+	if got := Load(corruptPath); got != Default() {
+		t.Fatalf("corrupt file: got %+v, want default", got)
+	}
+
+	// Out-of-range context_radius and invalid time_zone fall back individually while valid theme loads.
+	partialPath := filepath.Join(dir, "partial.toml")
+	partial := strings.Join([]string{
+		"# user config",
+		`theme = 'rose-pine-moon' # inline comment`,
+		`context_radius = 999`,
+		`time_zone = "mars"`,
+		`unknown_key = "ignored"`,
+		`[nested]`,
+		`theme = "should-not-override"`,
+		`context_radius = 3`,
+	}, "\n")
+	if err := os.WriteFile(partialPath, []byte(partial), 0o600); err != nil {
+		t.Fatalf("WriteFile err = %v", err)
+	}
+	got := Load(partialPath)
+	want := Config{
+		Theme:         "rose-pine-moon",
+		ContextRadius: DefaultContextRadius,
+		TimeZone:      TimeZoneLocal,
+	}
+	if got != want {
+		t.Fatalf("partial file: got %+v, want %+v", got, want)
+	}
+
+	// Boundary values 1 and 25 + UTF-8 BOM + uppercase UTC.
+	boundsPath := filepath.Join(dir, "bounds.toml")
+	bom := "\xef\xbb\xbf"
+	if err := os.WriteFile(boundsPath, []byte(bom+"context_radius = 25\ntime_zone = \"UTC\"\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile err = %v", err)
+	}
+	gotBounds := Load(boundsPath)
+	if gotBounds.ContextRadius != 25 || gotBounds.TimeZone != TimeZoneUTC {
+		t.Fatalf("bounds file: got %+v, want radius=25 tz=utc", gotBounds)
+	}
+
+	// Negative / zero context radius falls back to default 5.
+	zeroPath := filepath.Join(dir, "zero.toml")
+	if err := os.WriteFile(zeroPath, []byte("context_radius = 0\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile err = %v", err)
+	}
+	if gotZero := Load(zeroPath); gotZero.ContextRadius != DefaultContextRadius {
+		t.Fatalf("zero radius = %d, want %d", gotZero.ContextRadius, DefaultContextRadius)
+	}
+}
+
+func TestTimeZoneLocationAndClamp(t *testing.T) {
+	if TimeZoneUTC.Location() != time.UTC {
+		t.Errorf("TimeZoneUTC.Location() = %v, want UTC", TimeZoneUTC.Location())
+	}
+	if TimeZoneLocal.Location() != time.Local {
+		t.Errorf("TimeZoneLocal.Location() = %v, want Local", TimeZoneLocal.Location())
+	}
+	if TimeZoneUTC.DisplayName() != "UTC" || TimeZoneLocal.DisplayName() != "Local" {
+		t.Errorf("unexpected display names: %q / %q", TimeZoneUTC.DisplayName(), TimeZoneLocal.DisplayName())
+	}
+	if ClampContextRadius(0) != MinContextRadius || ClampContextRadius(100) != MaxContextRadius || ClampContextRadius(7) != 7 {
+		t.Errorf("ClampContextRadius failed")
+	}
+}

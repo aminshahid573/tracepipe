@@ -1,7 +1,7 @@
 # TracePipe specification
 
 ## Objective
-A zero-config, single-binary TUI that turns mixed-format logs from stdin or files into a cross-service request debugger with a span waterfall. No ports, collectors, config files or browser.
+A zero-config, single-binary TUI that turns mixed-format logs from stdin or files into a cross-service request debugger with a span waterfall. No ports, collectors, required config files or browser. All defaults work immediately with no config file; an optional small `config.toml` is created only when you explicitly commit a preference change, and deleting it restores defaults.
 
     docker compose logs -f | tracepipe
     kubectl logs -f api | tracepipe
@@ -63,7 +63,7 @@ A zero-config, single-binary TUI that turns mixed-format logs from stdin or file
 | w | waterfall |
 | s | service picker |
 | n N | next or previous error |
-| c | context: 5 lines each side, same trace or service |
+| c | context: ±N lines each side (default 5), same trace or service |
 | y | copy selected line (JSON or raw, sanitized, OSC 52) |
 | Y | copy active/selected trace as chronological JSONL (sanitized, OSC 52) |
 | x | export filtered view as .jsonl; never overwrite silently |
@@ -77,7 +77,7 @@ Search: plain search is case-insensitive and matches anywhere in the line. Regex
 
 ## Screens
 - Table columns: TIME, SVC, LVL, TRACE, delta, MESSAGE.
-- Times show in local time; the inspector shows the original value and zone. Entries without a time show no time and keep stream order.
+- Times show in local time by default (switchable to UTC in Preferences); the inspector always shows the original value and zone. Entries without a time show no time and keep stream order.
 - Top bar: LIVE or PAUSED pill, level chips, count, 60 s volume and error sparkline.
 - Footer: hints for the current context.
 - Inspector: floating layer, highlighted JSON, stack trace, raw line.
@@ -90,6 +90,12 @@ Search: plain search is case-insensitive and matches anywhere in the line. Regex
 - Flag a trace SLOW when it exceeds the rolling p95, after at least 20 completed traces.
 - Demo generator: API Gateway, Auth, Orders, Postgres, Payment, with errors and slow spans.
 - Optional SSH demo server using Wish v2.
+
+## Preferences
+- Zero-config by default: TracePipe runs immediately with no config file.
+- Optional preferences file at `$XDG_CONFIG_HOME/tracepipe/config.toml` (fallback `~/.config/tracepipe/config.toml`) stores `theme`, `context_radius` (1–25, default 5), and `time_zone` (`"local"` or `"utc"`).
+- Written atomically only when the user commits a change in **Themes** or **Preferences** (both opened from `ctrl+p`); cancelling with `esc` restores pre-open values without writing.
+- Missing, unreadable, or invalid config values fall back silently to defaults; deleting the file restores all defaults. `--theme` overrides the saved theme for that run without rewriting `config.toml`.
 
 ## Visual design
 - Restraint: rounded borders, subtle selection and zebra rows.

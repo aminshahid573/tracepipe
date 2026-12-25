@@ -17,26 +17,12 @@
 - Solve in: post-M1 (if generic klog multiline grouping is desired)
 - Risk if ignored: Low, continuation lines stay visible as individual entries in stream order without loss.
 
-## [DEF-006] Add in-TUI session preferences (including configurable context radius ±N)
-- Found during: M3.6
-- Area: internal/ui/context.go, internal/ui/overlays/
-- What and why: Context view currently uses a fixed `ContextRadius = 5` (±5 lines). A lightweight Crush-style preferences overlay (accessible on its own or via the M5.6 command palette) would let users adjust session preferences live without config files: context radius (±N, default 5), theme, time zone display (local vs UTC), and future M5 toggles (slow-trace flag, pinned columns).
-- Solve in: M5 (alongside M5.6 command palette) or post-M5
-- Risk if ignored: Low, ±5 works out of the box and matches the v1 spec.
-
 ## [DEF-007] User-editable custom theme files and in-TUI theme editor
 - Found during: M4.2
 - Area: internal/theme/, internal/ui/overlays/theme_picker.go
 - What and why: TracePipe is zero-config by spec and ships 8 built-in palettes (tracepipe-conduit, rose-pine-dawn, gruvbox-dark, deckard, nostromo, rose-pine, rose-pine-moon, no-color). Crush's custom user theme files (creating, editing, renaming, overriding, or deleting themes on disk) are intentionally out of scope for v1.
 - Solve in: post-v1 (if user-defined palettes are requested)
 - Risk if ignored: Low, built-in themes cover dark, light, high-contrast, and NO_COLOR terminals without config files.
-
-## [DEF-008] Persist selected theme across restarts
-- Found during: M4.2
-- Area: cmd/tracepipe/main.go, internal/ui/app.go
-- What and why: Theme changes made in the interactive theme picker apply only to the current session because TracePipe's v1 spec is strictly zero-config with no config files on disk.
-- Solve in: post-v1 (if persistent user preferences are added)
-- Risk if ignored: Low, users can pass `--theme <name>` on the CLI for repeatable runs.
 
 ## [DEF-010] Optional SSH demo server using Wish v2 (skipped for v1)
 - Found during: M5.5
@@ -55,6 +41,18 @@
 - Risk if ignored: None; the current table and custom pinned columns work as designed.
 
 ## Resolved
+
+## [DEF-008] Persist selected theme across restarts
+- Found during: M4.2
+- Area: internal/config/, cmd/tracepipe/main.go, internal/ui/app.go, internal/ui/preferences.go
+- What and why: Theme changes made in the interactive theme picker applied only to the current session.
+- Resolved: Added optional flat-TOML persistence at `$XDG_CONFIG_HOME/tracepipe/config.toml` (fallback `~/.config/tracepipe/config.toml`) in `internal/config`, loaded silently on startup with fallback to defaults on missing/unreadable/invalid files and written atomically via `tea.Cmd` only when the user commits in `ThemePicker` or `Preferences`; `--theme` overrides the saved theme for that run without rewriting `config.toml`.
+
+## [DEF-006] Add in-TUI session preferences (including configurable context radius ±N)
+- Found during: M3.6
+- Area: internal/ui/context.go, internal/ui/overlays/preferences.go, internal/ui/preferences.go
+- What and why: Context view used a fixed `ContextRadius = 5` and table time display was fixed to local time.
+- Resolved: Added the Crush-style `Preferences` modal reachable via `ctrl+p` ("Preferences", keeping "Themes" separate) with live-previewed context radius (`±1`–`±25`, default `5`), `Local`/`UTC` table time display (while the inspector retains the original timestamp and zone), reset-to-defaults, `esc` rollback without writing, and `enter` commit with async config persistence.
 
 ## [DEF-005] Map journald JSON field aliases
 - Found during: M3.1 (real-log testing with journalctl)
