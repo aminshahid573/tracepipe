@@ -85,6 +85,7 @@ type SearchStyles struct {
 	Error        lipgloss.Style
 	ModeText     lipgloss.Style
 	ModeRegex    lipgloss.Style
+	ModeExpr     lipgloss.Style
 	LockedBar    lipgloss.Style
 	LockedPrompt lipgloss.Style
 	LockedMuted  lipgloss.Style
@@ -92,6 +93,7 @@ type SearchStyles struct {
 
 	InputNormal textinput.Styles
 	InputRegex  textinput.Styles
+	InputExpr   textinput.Styles
 	InputError  textinput.Styles
 }
 
@@ -200,6 +202,7 @@ func Build(pal Palette) Theme {
 	pausedInk := ContrastInk(pal.Warning, pal.BgBase, pal.FgBase)
 	eofInk := ContrastInk(pal.BgLessVisible, pal.FgSubtle, pal.BgBase)
 	traceInk := ContrastInk(pal.Accent, pal.BgBase, pal.FgBase)
+	exprInk := ContrastInk(pal.Secondary, pal.BgBase, pal.FgBase)
 
 	icons := UnicodeIcons()
 	th := Theme{
@@ -248,6 +251,7 @@ func Build(pal Palette) Theme {
 			Error:        styleOn(pal.Destructive, pal.BgLeastVisible).Bold(true),
 			ModeText:     styleOn(pal.FgMoreSubtle, pal.BgLeastVisible),
 			ModeRegex:    styleOn(pal.OnPrimary, pal.Primary).Bold(true),
+			ModeExpr:     styleOn(exprInk, pal.Secondary).Bold(true),
 			LockedBar:    styleOn(pal.FgSubtle, pal.BgBase),
 			LockedPrompt: styleOn(pal.FgMoreSubtle, pal.BgBase),
 			LockedMuted:  styleOn(pal.FgMoreSubtle, pal.BgBase),
@@ -255,6 +259,7 @@ func Build(pal Palette) Theme {
 
 			InputNormal: makeSearchInput(pal.Primary),
 			InputRegex:  makeSearchInput(pal.Accent),
+			InputExpr:   makeSearchInput(pal.Secondary),
 			InputError:  makeSearchInput(pal.Destructive),
 		},
 		Footer: FooterStyles{
@@ -381,12 +386,14 @@ func buildNoColor(pal Palette) Theme {
 			Error:        plain,
 			ModeText:     plain,
 			ModeRegex:    plain,
+			ModeExpr:     plain,
 			LockedBar:    plain,
 			LockedPrompt: plain,
 			LockedMuted:  plain,
 			LockedMode:   plain,
 			InputNormal:  plainInput,
 			InputRegex:   plainInput,
+			InputExpr:    plainInput,
 			InputError:   plainInput,
 		},
 		Footer: FooterStyles{
