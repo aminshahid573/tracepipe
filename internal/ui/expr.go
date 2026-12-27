@@ -116,9 +116,10 @@ func (m Model) updateExprKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.preFilterScroll = nil
 		}
 		m.resizeTable()
+		cmd := m.flushPendingFilterDebounce()
 		m.syncFromStore()
 		m.updateEmptyText()
-		return m, nil
+		return m, cmd
 	}
 
 	return m.updateExprInput(msg)
@@ -132,7 +133,7 @@ func (m Model) updateExprInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	var exprCmd tea.Cmd
 	if newVal != prevVal {
-		exprCmd = m.applyExprQuery(newVal)
+		exprCmd = m.applyExprQuery(newVal, true)
 		m.applyExprInputStyles()
 	}
 
@@ -145,7 +146,7 @@ func (m Model) updateExprInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, inputCmd
 }
 
-func (m *Model) applyExprQuery(raw string) tea.Cmd {
+func (m *Model) applyExprQuery(raw string, debounce bool) tea.Cmd {
 	compiled, err := filter.ParseExpression(raw)
 	if err != nil {
 		// Invalid input shows an error and keeps the last valid filter active.
@@ -169,6 +170,9 @@ func (m *Model) applyExprQuery(raw string) tea.Cmd {
 		m.updateEmptyText()
 		return nil
 	}
+	if debounce {
+		return m.scheduleFilterScan()
+	}
 	return m.startFilterScan()
 }
 
@@ -181,8 +185,9 @@ func (m *Model) cancelExprEdit() tea.Cmd {
 	m.exprCancel = nil
 	if saved == nil {
 		m.resizeTable()
+		cmd := m.flushPendingFilterDebounce()
 		m.syncFromStore()
-		return nil
+		return cmd
 	}
 
 	m.exprInput.SetValue(saved.expr.Raw())
@@ -194,9 +199,10 @@ func (m *Model) cancelExprEdit() tea.Cmd {
 		if !m.filterActive() {
 			m.preFilterScroll = nil
 		}
+		cmd := m.flushPendingFilterDebounce()
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return cmd
 	}
 
 	m.filter.expr = saved.expr

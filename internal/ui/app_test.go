@@ -1894,16 +1894,24 @@ func TestModelSearchAsyncGenerationRuleAndStaleTickAfterQueryChange(t *testing.T
 	// 2. Before inFlightTick is delivered, change query from "alpha" to "beta" WITHOUT applying beta's async result yet.
 	next, _ = m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
 	m = next.(Model)
-	m, betaCmd := typeString(t, m, "beta", false)
-	if betaCmd == nil || !m.FilterPending() {
-		t.Fatalf("expected pending async scan for 'beta': pending=%v cmd=%v", m.FilterPending(), betaCmd)
+	m, betaDebounceCmd := typeString(t, m, "beta", false)
+	if betaDebounceCmd == nil || !m.FilterPending() || !m.FilterDebouncePending() {
+		t.Fatalf("expected pending debounced scan for 'beta': pending=%v debounce=%v cmd=%v",
+			m.FilterPending(), m.FilterDebouncePending(), betaDebounceCmd)
+	}
+	// Advance the debounce stage to start the async full-buffer scan, then capture
+	// the in-flight FilterResultMsg now (before more entries arrive).
+	next, betaScanCmd := m.Update(betaDebounceCmd())
+	m = next.(Model)
+	if betaScanCmd == nil || !m.FilterPending() || m.FilterDebouncePending() {
+		t.Fatalf("expected in-flight async scan after debounce tick: pending=%v debounce=%v cmd=%v",
+			m.FilterPending(), m.FilterDebouncePending(), betaScanCmd)
 	}
 	genBeta := m.FilterGen()
 	if genBeta <= genAlpha {
 		t.Fatalf("FilterGen did not advance: alpha=%d beta=%d", genAlpha, genBeta)
 	}
-	// Capture the async beta scan result now (before more entries arrive).
-	betaResult := betaCmd()
+	betaResult := betaScanCmd()
 
 	// 3. New entries arrive while beta scan is still pending (both alpha-4 and beta-2).
 	st.AppendBatch([]parser.Entry{
@@ -4371,4 +4379,377 @@ func TestModelASCIIFallbackOrthogonalToNoColorAndPreservedAcrossThemeSwitches(t 
 			}
 		})
 	}
+}
+
+func collectDebounceMsgs(cmd tea.Cmd) []FilterDebounceMsg {
+	if cmd == nil {
+		return nil
+	}
+	msg := cmd()
+	switch v := msg.(type) {
+	case FilterDebounceMsg:
+		return []FilterDebounceMsg{v}
+	case tea.BatchMsg:
+		var out []FilterDebounceMsg
+		for _, sub := range v {
+			out = append(out, collectDebounceMsgs(sub)...)
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func collectFilterResultMsgs(cmd tea.Cmd) []FilterResultMsg {
+	if cmd == nil {
+		return nil
+	}
+	msg := cmd()
+	switch v := msg.(type) {
+	case FilterResultMsg:
+		return []FilterResultMsg{v}
+	case tea.BatchMsg:
+		var out []FilterResultMsg
+		for _, sub := range v {
+			out = append(out, collectFilterResultMsgs(sub)...)
+		}
+		return out
+	default:
+		return nil
+	}
+}
+
+func TestModelFilterDebounceCoalescingFlushCancelAndPaused(t *testing.T) {
+	t.Run("rapid typing coalesces to one scan across plain, regex, and expression modes", func(t *testing.T) {
+		modes := []struct {
+			name      string
+			open      func(Model) Model
+			input     string
+			wantRows  int
+			wantQuery func(Model) string
+		}{
+			{
+				name: "plain search",
+				open: func(m Model) Model {
+					n, _ := m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+					return n.(Model)
+				},
+				input:    "charge failed",
+				wantRows: 2,
+				wantQuery: func(m Model) string {
+					return m.ActiveSearch().Query()
+				},
+			},
+			{
+				name: "regex search",
+				open: func(m Model) Model {
+					n, _ := m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+					m = n.(Model)
+					n, _ = m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+					return n.(Model)
+				},
+				input:    "charge.*failed",
+				wantRows: 1,
+				wantQuery: func(m Model) string {
+					return m.ActiveSearch().Query()
+				},
+			},
+			{
+				name: "filter expression",
+				open: func(m Model) Model {
+					n, _ := m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+					return n.(Model)
+				},
+				input:    "service:payments",
+				wantRows: 2,
+				wantQuery: func(m Model) string {
+					return m.ActiveExpr().Raw()
+				},
+			},
+		}
+
+		for _, tc := range modes {
+			t.Run(tc.name, func(t *testing.T) {
+				st := store.New(store.Config{MaxEntries: 100})
+				appendSearchFixtureEntries(st)
+
+				m := NewModel(Config{
+					Store:          st,
+					Mode:           ModeStdin,
+					FilterDebounce: time.Millisecond,
+				})
+				next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 16})
+				m = tc.open(next.(Model))
+
+				var debounceCmds []tea.Cmd
+				for _, r := range tc.input {
+					var kp tea.KeyPressMsg
+					if r == ' ' {
+						kp = tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
+					} else {
+						kp = tea.KeyPressMsg{Code: r, Text: string(r)}
+					}
+					next, cmd := m.Update(kp)
+					m = next.(Model)
+					if cmd != nil {
+						debounceCmds = append(debounceCmds, cmd)
+					}
+				}
+
+				if len(debounceCmds) < 2 {
+					t.Fatalf("expected multiple keystroke cmds for %q, got %d", tc.input, len(debounceCmds))
+				}
+				if !m.FilterDebouncePending() || !m.FilterPending() {
+					t.Fatalf("expected debouncePending=true pending=true after rapid typing, got %v/%v",
+						m.FilterDebouncePending(), m.FilterPending())
+				}
+
+				// Execute every keystroke's debounce timer command and deliver all ticks:
+				// only the latest generation must start a full-buffer filterStoreCmd scan.
+				scansStarted := 0
+				var finalScanCmd tea.Cmd
+				for _, dcmd := range debounceCmds {
+					for _, tick := range collectDebounceMsgs(dcmd) {
+						next, scanCmd := m.Update(tick)
+						m = next.(Model)
+						if scanCmd != nil {
+							scansStarted++
+							finalScanCmd = scanCmd
+						}
+					}
+				}
+				if scansStarted != 1 {
+					t.Fatalf("%s: rapid typing of %d chars started %d scans, want exactly 1",
+						tc.name, len(tc.input), scansStarted)
+				}
+				if m.FilterDebouncePending() || !m.FilterPending() {
+					t.Fatalf("%s: after final debounce tick expected debouncePending=false pending=true, got %v/%v",
+						tc.name, m.FilterDebouncePending(), m.FilterPending())
+				}
+
+				// Delivering a duplicate/stale debounce tick after the scan started is ignored.
+				next, dupCmd := m.Update(FilterDebounceMsg{Gen: m.FilterGen() - 1})
+				m = next.(Model)
+				if dupCmd != nil {
+					t.Fatalf("%s: stale FilterDebounceMsg started unexpected cmd", tc.name)
+				}
+
+				// Deliver a stale FilterResultMsg (older gen) -> ignored.
+				staleGen := m.FilterGen() - 1
+				next, _ = m.Update(FilterResultMsg{Gen: staleGen, Seqs: []uint64{1, 2, 3}, UpToSeq: 3})
+				m = next.(Model)
+				if !m.FilterPending() {
+					t.Fatalf("%s: stale FilterResultMsg cleared FilterPending", tc.name)
+				}
+
+				// Deliver the single coalesced scan result.
+				results := collectFilterResultMsgs(finalScanCmd)
+				if len(results) != 1 {
+					t.Fatalf("%s: expected 1 FilterResultMsg, got %d", tc.name, len(results))
+				}
+				next, _ = m.Update(results[0])
+				m = next.(Model)
+				if m.FilterPending() || m.FilterDebouncePending() {
+					t.Fatalf("%s: expected pending=false debounce=false after result", tc.name)
+				}
+				if m.Table().TotalRows() != tc.wantRows || tc.wantQuery(m) != tc.input {
+					t.Fatalf("%s: got rows=%d query=%q, want %d/%q",
+						tc.name, m.Table().TotalRows(), tc.wantQuery(m), tc.wantRows, tc.input)
+				}
+			})
+		}
+	})
+
+	t.Run("enter flushes pending debounced scan immediately for search and expression", func(t *testing.T) {
+		// Plain search enter flush
+		st := store.New(store.Config{MaxEntries: 100})
+		appendSearchFixtureEntries(st)
+		m := NewModel(Config{Store: st, Mode: ModeStdin, FilterDebounce: time.Hour})
+		next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 16})
+		m = next.(Model)
+
+		next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+		m = next.(Model)
+		m, _ = typeString(t, m, "charge failed", false)
+		if !m.FilterDebouncePending() {
+			t.Fatal("expected pending debounce before enter in search")
+		}
+		staleDebounceGen := m.FilterGen()
+
+		next, flushCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = next.(Model)
+		if m.SearchOpen() || m.FilterDebouncePending() {
+			t.Fatalf("enter should close search and clear debouncePending: open=%v debounce=%v",
+				m.SearchOpen(), m.FilterDebouncePending())
+		}
+		if flushCmd == nil {
+			t.Fatal("enter with pending debounce must flush immediately via filterStoreCmd")
+		}
+		// Late tick from the pre-enter debounce must be ignored.
+		next, lateCmd := m.Update(FilterDebounceMsg{Gen: staleDebounceGen})
+		m = next.(Model)
+		if lateCmd != nil {
+			t.Fatal("stale pre-enter FilterDebounceMsg must be ignored")
+		}
+		results := collectFilterResultMsgs(flushCmd)
+		if len(results) != 1 {
+			t.Fatalf("enter flush must directly emit FilterResultMsg (not debounce), got %d", len(results))
+		}
+		next, _ = m.Update(results[0])
+		m = next.(Model)
+		if m.Table().TotalRows() != 2 {
+			t.Fatalf("committed search rows = %d, want 2", m.Table().TotalRows())
+		}
+
+		// Filter expression enter flush
+		m2 := NewModel(Config{Store: st, Mode: ModeStdin, FilterDebounce: time.Hour})
+		next, _ = m2.Update(tea.WindowSizeMsg{Width: 100, Height: 16})
+		m2 = next.(Model)
+		next, _ = m2.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+		m2 = next.(Model)
+		m2, _ = typeString(t, m2, "service:payments", false)
+		if !m2.FilterDebouncePending() {
+			t.Fatal("expected pending debounce before enter in expr")
+		}
+		next, flushCmd2 := m2.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m2 = next.(Model)
+		if m2.ExprOpen() || m2.FilterDebouncePending() || flushCmd2 == nil {
+			t.Fatalf("expr enter flush: open=%v debounce=%v cmd=%v", m2.ExprOpen(), m2.FilterDebouncePending(), flushCmd2 != nil)
+		}
+		results2 := collectFilterResultMsgs(flushCmd2)
+		if len(results2) != 1 {
+			t.Fatalf("expr enter flush must directly emit FilterResultMsg, got %d", len(results2))
+		}
+		next, _ = m2.Update(results2[0])
+		m2 = next.(Model)
+		if m2.Table().TotalRows() != 2 {
+			t.Fatalf("committed expr rows = %d, want 2", m2.Table().TotalRows())
+		}
+	})
+
+	t.Run("esc cancels pending debounce and restores filter and scroll", func(t *testing.T) {
+		st := store.New(store.Config{MaxEntries: 100})
+		appendSearchFixtureEntries(st)
+		m := NewModel(Config{Store: st, Mode: ModeStdin, FilterDebounce: time.Hour})
+		next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 16})
+		m = next.(Model)
+
+		// Move cursor up so pre-open scroll is non-follow.
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
+		m = next.(Model)
+		origSeq := m.Table().SelectedSeq()
+
+		next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+		m = next.(Model)
+		m, _ = typeString(t, m, "charge", false)
+		pendingGen := m.FilterGen()
+		if !m.FilterDebouncePending() {
+			t.Fatal("expected pending debounce before esc")
+		}
+
+		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		m = next.(Model)
+		if m.SearchOpen() || m.FilterDebouncePending() || m.ActiveSearch().Active() || m.Table().SelectedSeq() != origSeq {
+			t.Fatalf("esc did not cancel debounce and restore scroll: open=%v debounce=%v active=%v seq=%d (want %d)",
+				m.SearchOpen(), m.FilterDebouncePending(), m.ActiveSearch().Active(), m.Table().SelectedSeq(), origSeq)
+		}
+		next, lateCmd := m.Update(FilterDebounceMsg{Gen: pendingGen})
+		m = next.(Model)
+		if lateCmd != nil || m.ActiveSearch().Active() {
+			t.Fatal("late FilterDebounceMsg after esc must be ignored")
+		}
+	})
+
+	t.Run("invalid syntax keeps last valid filter and shows inline error", func(t *testing.T) {
+		st := store.New(store.Config{MaxEntries: 100})
+		appendSearchFixtureEntries(st)
+		m := NewModel(Config{Store: st, Mode: ModeStdin, FilterDebounce: time.Millisecond})
+		next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 16})
+		m = next.(Model)
+
+		// Regex mode: apply valid "charge", then type invalid "(".
+		next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+		m = next.(Model)
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'r', Mod: tea.ModCtrl})
+		m = next.(Model)
+		m, _ = typeString(t, m, "charge", true)
+		if m.Table().TotalRows() != 1 || m.SearchErr() != "" {
+			t.Fatalf("valid regex: rows=%d err=%q", m.Table().TotalRows(), m.SearchErr())
+		}
+		next, badCmd := m.Update(tea.KeyPressMsg{Code: '(', Text: "("})
+		m = next.(Model)
+		if m.SearchErr() == "" || m.ActiveSearch().Query() != "charge" || m.Table().TotalRows() != 1 || m.FilterDebouncePending() {
+			t.Fatalf("invalid regex: err=%q query=%q rows=%d debounce=%v",
+				m.SearchErr(), m.ActiveSearch().Query(), m.Table().TotalRows(), m.FilterDebouncePending())
+		}
+		if len(collectDebounceMsgs(badCmd)) != 0 {
+			t.Fatal("invalid regex must not schedule a debounce tick")
+		}
+	})
+
+	t.Run("discrete toggles stay immediate and paused buffer upperSeq is respected", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		st := store.New(store.Config{MaxEntries: 100})
+		appendSearchFixtureEntries(st)
+
+		m := NewModel(Config{
+			Ctx:            ctx,
+			Store:          st,
+			Mode:           ModeStdin,
+			FilterDebounce: time.Millisecond,
+		})
+		next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 16})
+		m = next.(Model)
+
+		// Discrete level toggle ('e') is immediate (no debounce).
+		next, errCmd := m.Update(tea.KeyPressMsg{Code: 'e', Text: "e"})
+		m = next.(Model)
+		if m.FilterDebouncePending() || !m.FilterPending() {
+			t.Fatalf("discrete 'e' toggle must not debounce: debounce=%v pending=%v", m.FilterDebouncePending(), m.FilterPending())
+		}
+		if len(collectFilterResultMsgs(errCmd)) != 1 {
+			t.Fatal("discrete 'e' toggle must directly return FilterResultMsg")
+		}
+		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		m = next.(Model)
+
+		// Pause stream, append a matching entry after pause, then type a debounced search.
+		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeySpace})
+		m = next.(Model)
+		st.Append(parser.Entry{
+			Level:   parser.LevelError,
+			Service: "payments",
+			Message: "charge failed after pause",
+			Raw:     `{"msg":"charge failed after pause"}`,
+		})
+
+		next, _ = m.Update(tea.KeyPressMsg{Code: '/', Text: "/"})
+		m = next.(Model)
+		m, debCmd := typeString(t, m, "charge failed", false)
+		m = runFilterCmd(t, m, debCmd)
+		if m.Table().TotalRows() != 2 {
+			t.Fatalf("paused debounced search must exclude post-pause entry: rows=%d, want 2", m.Table().TotalRows())
+		}
+
+		// ForceQuit / context cancel cleanly cancels pending debounce timer with no leaked goroutines.
+		m, pendingCmd := typeString(t, m, "x", false)
+		if !m.FilterDebouncePending() || pendingCmd == nil {
+			t.Fatal("expected pending debounce cmd before cancel")
+		}
+		cancel()
+		if msg := pendingCmd(); msg != nil {
+			// Wait: pendingCmd may be a tea.BatchMsg containing textinput cursor cmd + filterDebounceCmd.
+			if len(collectDebounceMsgs(pendingCmd)) != 0 {
+				t.Fatalf("cancelled ctx filterDebounceCmd emitted tick: %#v", msg)
+			}
+		}
+		next, quitCmd := m.initiateQuit()
+		m = next.(Model)
+		if !m.Quitting() || m.FilterDebouncePending() || m.FilterPending() || quitCmd == nil {
+			t.Fatalf("initiateQuit state: quitting=%v debounce=%v pending=%v",
+				m.Quitting(), m.FilterDebouncePending(), m.FilterPending())
+		}
+	})
 }
