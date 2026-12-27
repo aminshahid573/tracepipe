@@ -105,6 +105,7 @@ func exitCode(err error) int {
 type cliConfig struct {
 	Files       []string
 	Demo        bool
+	NoTUI       bool
 	Buffer      int
 	MaxBytes    int64
 	Theme       *theme.Theme
@@ -211,8 +212,15 @@ func newRootCommand(deps runtimeDeps, customThemes []theme.Theme, themesDir stri
 				writeVersionWithOpts(deps.stdout, currentVersion(), deps.stdoutOpts(state.cfg))
 				return nil
 			}
+			if state.cfg.NoTUI {
+				if state.cfg.Demo {
+					return usageError(errors.New("--demo cannot be combined with --no-tui"))
+				}
+				files := resolveInputFiles(state.flagFiles, posArgs)
+				return runFilterStream(cmd.Context(), state.cfg, filterSpec{}, files, deps, customThemes)
+			}
 			if state.cfg.JSON || state.cfg.Markdown {
-				return usageError(errors.New("--json and --md require a headless subcommand"))
+				return usageError(errors.New("--json and --md require a headless subcommand or --no-tui"))
 			}
 
 			state.cfg.Files = resolveInputFiles(state.flagFiles, posArgs)
@@ -241,6 +249,7 @@ func newRootCommand(deps runtimeDeps, customThemes []theme.Theme, themesDir stri
 
 	lf := rootCmd.Flags()
 	lf.BoolVar(&state.cfg.Demo, "demo", false, "stream realistic built-in demo logs")
+	lf.BoolVar(&state.cfg.NoTUI, "no-tui", false, "stream filtered logs to stdout without launching the TUI")
 	lf.BoolVar(&state.cfg.ShowVersion, "version", false, "print version and exit")
 
 	rootCmd.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
@@ -269,6 +278,7 @@ func newRootCommand(deps runtimeDeps, customThemes []theme.Theme, themesDir stri
 	rootCmd.AddCommand(
 		newTraceCommand(deps, state, customThemes),
 		newDiffCommand(deps, state, customThemes),
+		newFilterCommand(deps, state, customThemes),
 	)
 
 	return rootCmd, state
@@ -359,6 +369,9 @@ func parseFlagsWithCustom(args []string, customThemes []theme.Theme) (cliConfig,
 	}
 
 	state.cfg.Files = resolveInputFiles(state.flagFiles, rootCmd.Flags().Args())
+	if state.cfg.Demo && state.cfg.NoTUI {
+		return state.cfg, errors.New("--demo cannot be combined with --no-tui")
+	}
 	if state.cfg.Demo && len(state.cfg.Files) > 0 {
 		return state.cfg, errors.New("--demo cannot be combined with input files")
 	}

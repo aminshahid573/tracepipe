@@ -1,6 +1,6 @@
 # Keybindings
 
-Press `?` anywhere in the UI to view active keybindings.
+Press `?` anywhere in the UI to view active keybindings. Headless commands (`tracepipe filter`, `tracepipe --no-tui`, `tracepipe trace`, `tracepipe diff`) run non-interactively and do not bind keys.
 
 ## Navigation
 

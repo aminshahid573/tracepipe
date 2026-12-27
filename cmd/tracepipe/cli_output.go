@@ -129,6 +129,10 @@ func cliFlagDocs() []cliFlagDoc {
 			desc: "Stream realistic mixed-service demo logs (ignores stdin; cannot be combined with input files).",
 		},
 		{
+			spec: "--no-tui",
+			desc: "Stream headless filter output to stdout instead of launching the TUI (supports --json, --md, --no-color).",
+		},
+		{
 			spec: "--file <path>",
 			desc: "Read log file to EOF (repeatable; ignores stdin). Combined with positional files, --file paths precede positional paths when breaking chronological ties.",
 		},
@@ -186,6 +190,10 @@ var cliSubcommandDocs = []cliFlagDoc{
 	{
 		spec: "diff <base> <target>",
 		desc: "Compare two traces by exact or unambiguous prefix IDs and highlight regressions.",
+	},
+	{
+		spec: "filter [file...]",
+		desc: "Stream filtered entries (--svc, --lvl, --trace, --min-delta, --grep, --expr) as styled rows, plain text, JSONL, or Markdown.",
 	},
 }
 

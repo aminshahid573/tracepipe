@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/theme"
@@ -52,12 +53,13 @@ func (f Format) String() string {
 // Options configures headless CLI rendering across TTY, plain, JSON, and
 // Markdown output modes.
 type Options struct {
-	Format  Format
-	IsTTY   bool
-	Width   int
-	ASCII   bool
-	NoColor bool
-	Theme   *theme.Theme
+	Format   Format
+	IsTTY    bool
+	Width    int
+	ASCII    bool
+	NoColor  bool
+	Theme    *theme.Theme
+	Location *time.Location
 }
 
 // EffectiveFormat resolves FormatAuto (and FormatTTY with color disabled) into

@@ -100,3 +100,20 @@ Compare two traces side by side (for example, a fast request against a slow or f
 Open `ctrl+p` and run **Disable Background Color** (or set **Background: Transparent** in **Preferences**) to let your terminal background show through while keeping foreground colors, borders, pills, and selection highlights intact.
 
 ![Transparent background mode](screenshots/11-transparent.png)
+
+## Headless filtering (`filter` and `--no-tui`)
+
+Stream filtered logs to stdout without opening a TTY:
+
+```sh
+kubectl logs -f api | tracepipe filter --lvl err --json | jq .
+tracepipe filter --svc payment --min-delta 500 app.log
+tracepipe filter --expr 'level:error status>=500 duration>=500ms' app.log worker.json
+tracepipe --no-tui --md app.log
+```
+
+- All positional arguments are files (merged chronologically, ignoring stdin); omit files to stream stdin live.
+- TTY stdout renders styled `TIME SVC LVL TRACE DELTA MESSAGE` rows; piped stdout, `--no-color`, or `NO_COLOR=1` emit plain zero-ANSI output.
+- `--json` streams sanitized JSONL one line at a time without buffering the whole stream; `--md` emits a compact GitHub-flavored Markdown table.
+- Exit codes: `0` on success (including zero matches), `1` on I/O errors, `2` on invalid flags/expressions/regex or terminal stdin with no files.
+- See [docs/headless-cli.md](headless-cli.md) for `trace`, `diff`, `filter`, `--no-tui` and the full `--json` / `--md` schemas.

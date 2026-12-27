@@ -17,6 +17,7 @@ tracepipe --demo
 docker compose logs -f | tracepipe
 kubectl logs -f api | tracepipe
 tracepipe app.log server.json
+kubectl logs -f api | tracepipe filter --lvl err --json | jq .
 ```
 
 ### 3-second error path
@@ -127,12 +128,16 @@ TracePipe starts zero-config with auto dark/light theme detection (`tracepipe-co
 
 | Flag | Default | Description |
 |---|---|---|
-| `--demo` | `false` | Stream built-in mixed-service demo logs (cannot combine with files) |
+| `--demo` | `false` | Stream built-in mixed-service demo logs (cannot combine with files or `--no-tui`) |
+| `--no-tui` | `false` | Stream headless filter output to stdout instead of launching the TUI |
 | `--file <path>` | — | Read log file to EOF (repeatable; ignores stdin) |
 | `--buffer <N>` | `100000` | Maximum buffered log entries |
 | `--max-bytes <size>` | `128MiB` | Maximum ring buffer byte cap (integer or unit suffix like `64MiB`) |
 | `--theme <name>` | auto | Override color theme for this run (`no-color` disables colors) |
 | `--ascii` | auto | Force ASCII icons and borders (`--ascii=false` forces Unicode) |
+| `--no-color` | `false` | Disable ANSI colors and styling (plain zero-ANSI output) |
+| `--json` | `false` | Emit strict JSON / streaming JSONL for headless commands (mutually exclusive with `--md`) |
+| `--md` | `false` | Emit GitHub-flavored Markdown for headless commands (mutually exclusive with `--json`) |
 | `--help`, `-h` | — | Print usage and exit `0` |
 | `--version` | — | Print `tracepipe <version>` and exit `0` |
 
@@ -141,6 +146,7 @@ TracePipe starts zero-config with auto dark/light theme detection (`tracepipe-co
 - [Getting started](docs/getting-started.md) — first run with `--demo` and reading the screen
 - [Installation](docs/installation.md) — Go toolchain requirements and build targets
 - [Usage](docs/usage.md) — streams, files, inspector, trace view, waterfall, context, diff, copy, export
+- [Headless CLI](docs/headless-cli.md) — `trace`, `diff`, `filter`, `--no-tui`, `--json`/`--md` schemas and exit codes
 - [Configuration](docs/configuration.md) — `config.toml`, Preferences, Themes, Theme Editor, custom themes, `NO_COLOR`/ASCII
 - [Keybindings](docs/keybindings.md) — full key reference and `ctrl+p` command palette
 - [Supported formats](docs/supported-formats.md) — loggers, prefixes, field aliases, levels, timestamps, stacks
