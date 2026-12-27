@@ -212,7 +212,7 @@ func (m Model) snapshotTraceForCopy(traceID string) []store.StoredEntry {
 // label ("JSON", "raw line", or "line") for e. It never returns unsanitized
 // Raw text and never mutates e.Fields.
 func formatEntryForCopy(e parser.Entry, preferRaw bool) (payload string, kind string) {
-	if !preferRaw && e.IsJSON {
+	if !preferRaw && e.HasStructuredFields() {
 		if out, err := marshalSanitizedJSON(e.Fields); err == nil {
 			return out, "JSON"
 		}

@@ -72,7 +72,7 @@ See [docs/installation.md](docs/installation.md) for checksum verification, buil
 ## Features
 
 - Reads piped stdin or multiple files merged chronologically; UI stays open after EOF.
-- Normalizes `slog`, `zap`, `zerolog`, `pino`, `logrus`, Bunyan, `klog`, and `journalctl -o json` without dropping non-JSON lines.
+- Normalizes `slog`, `zap`, `zerolog`, `pino`, `logrus`, Bunyan, `klog`, `journalctl -o json`, and `logfmt` (`key=value`) without dropping unstructured lines.
 - Strips ANSI/control sequences, Docker Compose service prefixes, and Kubernetes timestamps; groups Go panics, Python tracebacks, and indented `klog` continuations.
 - Isolates correlated requests (`t`), reconstructs parent-child span waterfalls with critical path (`w`), and flags traces exceeding rolling p95 (`SLOW`).
 - Plain and regex search (`/`), structured filter expressions (`f`), level toggles (`1`-`4`, `e`), service picker (`s`), and pinned JSON columns (`p`).

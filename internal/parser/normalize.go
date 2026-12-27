@@ -43,6 +43,7 @@ type Entry struct {
 	HasStartTime bool
 	Fields       map[string]any
 	IsJSON       bool
+	IsLogfmt     bool
 	Stack        string
 	Raw          string
 	// Source is the sanitized origin name (for example, a file path from
@@ -53,17 +54,24 @@ type Entry struct {
 	Truncated bool
 }
 
+// HasStructuredFields reports whether e was parsed as a structured log record
+// (JSON or logfmt) with normalized key-value Fields.
+func (e Entry) HasStructuredFields() bool {
+	return e.IsJSON || e.IsLogfmt
+}
+
 // ParseRecord parses rec into a normalized Entry.
 //
-// If rec.Text is a valid JSON object, fields are extracted using the alias
-// rules in docs/spec.md, with rec.TimeFallback and rec.ServiceFallback used
-// when the corresponding JSON aliases are absent or invalid. If a valid JSON
-// object has no non-empty message across the message aliases, Message remains
-// empty (with IsJSON == true and all parsed data preserved in Fields).
+// If rec.Text is a valid JSON object, or is not JSON (does not start with '{')
+// and qualifies as a logfmt key=value line, fields are extracted using the
+// alias rules in docs/spec.md, with rec.TimeFallback, rec.ServiceFallback, and
+// rec.LevelFallback used when the corresponding aliases are absent or invalid.
+// If a structured record has no non-empty message across the message aliases,
+// Message remains empty (with all parsed data preserved in Fields).
 //
-// If rec.Text is not a valid JSON object, ParseRecord falls back to a raw
-// entry (IsJSON == false, Fields == nil) with Message set to the sanitized
-// rec.Text and fallback metadata preserved.
+// Otherwise, ParseRecord falls back to a raw entry (IsJSON == false,
+// IsLogfmt == false, Fields == nil) with Message set to the sanitized rec.Text
+// and fallback metadata preserved.
 func ParseRecord(rec ingest.Record) Entry {
 	entry := Entry{
 		Stack:     ingest.StripLineControl(rec.Stack),
@@ -78,8 +86,14 @@ func ParseRecord(rec ingest.Record) Entry {
 
 	levelFallback, hasLevelFallback := parseStringLevel(rec.LevelFallback)
 
-	fields, ok := parseJSONObject(rec.Text)
-	if !ok {
+	var fields map[string]any
+	if parsed, ok := parseJSONObject(rec.Text); ok {
+		entry.IsJSON = true
+		fields = parsed
+	} else if parsed, ok := parseLogfmtLine(rec.Text); ok {
+		entry.IsLogfmt = true
+		fields = parsed
+	} else {
 		entry.Message = ingest.StripControl(rec.Text)
 		entry.Service = serviceFallback
 		if hasLevelFallback {
@@ -92,7 +106,6 @@ func ParseRecord(rec ingest.Record) Entry {
 		return entry
 	}
 
-	entry.IsJSON = true
 	entry.Fields = fields
 
 	// Time: JSON aliases first, then Kubernetes timestamp fallback.
@@ -401,8 +414,12 @@ func parseTimeValue(v any) (time.Time, bool) {
 var isoLayouts = []string{
 	time.RFC3339Nano,
 	"2006-01-02 15:04:05.999999999Z07:00",
+	"2006-01-02 15:04:05.999999999 Z07:00",
 	"2006-01-02T15:04:05.999999999-0700",
 	"2006-01-02 15:04:05.999999999-0700",
+	"2006-01-02 15:04:05.999999999 -0700",
+	"2006-01-02 15:04:05.999999999 -0700 MST",
+	"2006-01-02 15:04:05.999999999 UTC",
 	"2006-01-02T15:04:05.999999999",
 	"2006-01-02 15:04:05.999999999",
 }

@@ -1,23 +1,28 @@
 # Supported formats
 
-TracePipe parses JSON log records automatically and keeps non-JSON lines intact without dropping or crashing.
+TracePipe parses JSON and logfmt (`key=value`) log records automatically and keeps unstructured or malformed lines intact without dropping or crashing.
 
 ## Loggers
 
-- **Go**: `log/slog`, `zap`, `zerolog`, `logrus`, `klog`
+- **Go**: `log/slog` (JSON and text), `zap`, `zerolog`, `logrus` (JSON and text), `klog`
 - **Node.js**: `pino`, `Bunyan`
 - **Systemd**: `journalctl -o json`
+- **logfmt**: whitespace-separated `key=value` lines (Heroku, Fly, Vector, Grafana/Loki, `slog`/`logrus` text handlers)
 - **Plain text / mixed streams**: preserved verbatim with fallback metadata extracted from recognized prefixes.
 
 ## Prefix stripping and fallbacks
 
-Before JSON parsing, TracePipe strips ANSI and control sequences (including those hidden inside JSON string escapes) and recognizes these leading prefixes in order:
+Before JSON or logfmt parsing, TracePipe strips ANSI and control sequences (including those hidden inside JSON string escapes) and recognizes these leading prefixes in order:
 
 1. **Docker Compose**: `<container> | ` (e.g. `api-1 | ...`) — container name kept verbatim as the `service` fallback.
 2. **Kubernetes timestamps**: leading RFC 3339 / RFC 3339 Nano timestamp — kept as the `time` fallback.
 3. **klog headers**: `Lmmdd hh:mm:ss.uuuuuu <pid> <file>:<line>] ` — maps `I` -> `INFO`, `W` -> `WARN`, `E`/`F` -> `ERROR` as the `level` fallback.
 
-Parsed JSON fields take precedence over prefix fallbacks.
+Parsed JSON or logfmt fields take precedence over prefix fallbacks.
+
+## logfmt auto-detection
+
+When a line does not start with `{`, TracePipe parses it as logfmt if every token is a valid `key=value` pair with at least 2 distinct keys matching `[A-Za-z_][A-Za-z0-9_.-]*` and bare non-space or double-quoted values (`\"`, `\\`, `\n`, `\t`, `\r`). Leading `{` always goes through JSON parsing; stray text or unterminated quotes fall back to a raw entry with no loss. Parsed logfmt pairs map through the same alias, timestamp, level, and duration rules as JSON.
 
 ## Field aliases
 
