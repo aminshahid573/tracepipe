@@ -22,6 +22,29 @@ tracepipe --version
 
 Homebrew automatically installs Bash, Zsh, and Fish shell completions alongside the binary. Bash completion requires the `bash-completion` package to be installed and sourced in your shell profile (and Zsh requires `compinit` after `brew shellenv`).
 
+## Install script (Linux / macOS)
+
+Download the release install script, inspect it, then run it:
+
+```sh
+curl -fsSL -o install.sh https://github.com/aminshahid573/tracepipe/releases/download/v1.1.0/install.sh
+sh install.sh
+```
+
+The script detects `linux`/`darwin` (`amd64`/`arm64`), verifies the downloaded archive's SHA-256 against `checksums.txt`, installs `tracepipe` (`0755`), refuses silent overwrites, and installs Bash, Zsh, and Fish completions into user-local directories (Bash completion requires the `bash-completion` package). On Windows, it prints a pointer to the `.zip` archive and `checksums.txt` on GitHub Releases and exits `2`.
+
+Environment overrides:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `VERSION` | `v1.1.0` | Release version to install (with or without leading `v`) |
+| `INSTALL_DIR` | `$HOME/.local/bin` | Destination directory for the `tracepipe` binary |
+| `FORCE` | `0` | Set `FORCE=1` to overwrite an existing binary or completion files |
+
+```sh
+VERSION=v1.1.0 INSTALL_DIR="$HOME/.local/bin" FORCE=1 sh install.sh
+```
+
 ## Prebuilt binaries (GitHub Releases)
 
 Tagged releases publish static `CGO_ENABLED=0` archives (`tar.gz` for Linux/macOS, `zip` for Windows) for `linux`, `darwin`, and `windows` (`amd64` and `arm64`), along with `checksums.txt`, on [GitHub Releases](https://github.com/aminshahid573/tracepipe/releases).
@@ -50,11 +73,11 @@ Raw release archives do not install shell completions automatically; see [Headle
 Requires Go `1.27.0` or newer. Installs `tracepipe` into `$(go env GOPATH)/bin` (make sure that directory is on your `PATH`):
 
 ```sh
-go install github.com/aminshahid573/tracepipe/cmd/tracepipe@v1.0.0
+go install github.com/aminshahid573/tracepipe/cmd/tracepipe@latest
 tracepipe --version
 ```
 
-`--version` reads the module version from Go build info and reports the installed tag (for example `tracepipe v1.0.0`). `go install` does not install shell completions automatically; see [Headless CLI](headless-cli.md#tracepipe-completion-bashzshfish) for the one-time setup (Bash requires `bash-completion`).
+`@latest` resolves to the newest tagged release; pin a specific release with `@v1.1.0` (for example `go install github.com/aminshahid573/tracepipe/cmd/tracepipe@v1.1.0`). `--version` reads the module version from Go build info and reports the installed tag (for example `tracepipe v1.1.0`). `go install` does not install shell completions automatically; see [Headless CLI](headless-cli.md#tracepipe-completion-bashzshfish) for the one-time setup (Bash requires `bash-completion`).
 
 ## Build from source
 

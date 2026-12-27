@@ -36,6 +36,11 @@ archives:
 checksum:
   name_template: "checksums.txt"
 
+release:
+  extra_files:
+    - glob: ./scripts/install.sh
+      name_template: install.sh
+
 changelog:
   sort: asc
   filters:
