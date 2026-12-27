@@ -266,6 +266,11 @@ func newRootCommand(deps runtimeDeps, customThemes []theme.Theme, themesDir stri
 		rootCmd.SetErr(deps.stderr)
 	}
 
+	rootCmd.AddCommand(
+		newTraceCommand(deps, state, customThemes),
+		newDiffCommand(deps, state, customThemes),
+	)
+
 	return rootCmd, state
 }
 

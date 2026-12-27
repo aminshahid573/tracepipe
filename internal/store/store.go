@@ -422,6 +422,17 @@ func (s *Store) TraceLen(traceID string) int {
 	return n
 }
 
+// ResolveTraceID resolves query against currently live trace IDs in the store.
+// An exact match always wins and returns (query, nil). Otherwise, an
+// unambiguous prefix match returns (matchedID, nil), zero matches return
+// ("", nil), and multiple prefix matches return ("", sortedCandidates).
+func (s *Store) ResolveTraceID(query string) (matched string, ambiguous []string) {
+	s.mu.RLock()
+	matched, ambiguous = s.index.MatchTraceID(query)
+	s.mu.RUnlock()
+	return matched, ambiguous
+}
+
 func (s *Store) statsLocked() Stats {
 	return Stats{
 		TotalIngested:  s.totalIngested,

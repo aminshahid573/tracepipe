@@ -178,6 +178,17 @@ var cliUsageCommands = []string{
 	"tracepipe --demo [flags]",
 }
 
+var cliSubcommandDocs = []cliFlagDoc{
+	{
+		spec: "trace <id> [file...]",
+		desc: "Isolate a trace by exact or unambiguous prefix ID and render its span waterfall.",
+	},
+	{
+		spec: "diff <base> <target>",
+		desc: "Compare two traces by exact or unambiguous prefix IDs and highlight regressions.",
+	},
+}
+
 func renderUsage(opts cliOutputOpts) string {
 	st := resolveCLIStyles(opts)
 	stacked := opts.Width <= 0 || opts.Width < cliMinTwoColWidth
@@ -222,25 +233,25 @@ func renderUsage(opts cliOutputOpts) string {
 		b.WriteByte('\n')
 	}
 
-	b.WriteByte('\n')
-	b.WriteString(st.section.Render("Flags:"))
-	b.WriteByte('\n')
-
-	docs := cliFlagDocs()
-	if stacked {
-		descW := opts.Width - 4
-		for _, f := range docs {
-			b.WriteString("  ")
-			b.WriteString(st.flag.Render(f.spec))
-			b.WriteByte('\n')
-			lines := wrapWordsNoMidTokenSplit(f.desc, descW)
-			for _, line := range lines {
-				b.WriteString("    ")
-				b.WriteString(st.desc.Render(line))
+	writeDocSection := func(title string, docs []cliFlagDoc) {
+		b.WriteByte('\n')
+		b.WriteString(st.section.Render(title))
+		b.WriteByte('\n')
+		if stacked {
+			descW := opts.Width - 4
+			for _, f := range docs {
+				b.WriteString("  ")
+				b.WriteString(st.flag.Render(f.spec))
 				b.WriteByte('\n')
+				lines := wrapWordsNoMidTokenSplit(f.desc, descW)
+				for _, line := range lines {
+					b.WriteString("    ")
+					b.WriteString(st.desc.Render(line))
+					b.WriteByte('\n')
+				}
 			}
+			return
 		}
-	} else {
 		descW := opts.Width - (2 + cliFlagColWidth)
 		if descW > cliMaxDescWidth {
 			descW = cliMaxDescWidth
@@ -267,6 +278,9 @@ func renderUsage(opts cliOutputOpts) string {
 			}
 		}
 	}
+
+	writeDocSection("Commands:", cliSubcommandDocs)
+	writeDocSection("Flags:", cliFlagDocs())
 
 	out := b.String()
 	if st.plain {

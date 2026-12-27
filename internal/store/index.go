@@ -2,6 +2,7 @@ package store
 
 import (
 	"sort"
+	"strings"
 
 	"github.com/aminshahid573/tracepipe/internal/parser"
 )
@@ -108,6 +109,36 @@ func (idx *CorrelationIndex) TraceCount() int {
 		return 0
 	}
 	return len(idx.byTrace)
+}
+
+// MatchTraceID resolves query against live trace IDs in idx.
+// An exact match always wins and returns (query, nil). Otherwise, all live
+// trace IDs starting with query are collected and sorted ascending:
+//   - single match: returns (match, nil)
+//   - zero matches (or empty query): returns ("", nil)
+//   - multiple matches: returns ("", sortedMatches)
+func (idx *CorrelationIndex) MatchTraceID(query string) (matched string, ambiguous []string) {
+	if idx == nil || query == "" || len(idx.byTrace) == 0 {
+		return "", nil
+	}
+	if q, ok := idx.byTrace[query]; ok && q.count > 0 {
+		return query, nil
+	}
+	var matches []string
+	for id, q := range idx.byTrace {
+		if q.count > 0 && strings.HasPrefix(id, query) {
+			matches = append(matches, id)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return "", nil
+	case 1:
+		return matches[0], nil
+	default:
+		sort.Strings(matches)
+		return "", matches
+	}
 }
 
 // Clear removes all indexed trace IDs and releases backing map memory.
