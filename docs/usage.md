@@ -116,4 +116,4 @@ tracepipe --no-tui --md app.log
 - TTY stdout renders styled `TIME SVC LVL TRACE DELTA MESSAGE` rows; piped stdout, `--no-color`, or `NO_COLOR=1` emit plain zero-ANSI output.
 - `--json` streams sanitized JSONL one line at a time without buffering the whole stream; `--md` emits a compact GitHub-flavored Markdown table.
 - Exit codes: `0` on success (including zero matches), `1` on I/O errors, `2` on invalid flags/expressions/regex or terminal stdin with no files.
-- See [docs/headless-cli.md](headless-cli.md) for `trace`, `errors`, `stats`, `diff`, `filter`, `--no-tui` and the full `--json` / `--md` schemas.
+- See [docs/headless-cli.md](headless-cli.md) for `trace`, `errors`, `stats`, `diff`, `filter`, `--no-tui`, `completion`, and the full `--json` / `--md` schemas.

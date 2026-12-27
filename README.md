@@ -148,7 +148,7 @@ TracePipe starts zero-config with auto dark/light theme detection (`tracepipe-co
 - [Getting started](docs/getting-started.md) — first run with `--demo` and reading the screen
 - [Installation](docs/installation.md) — Go toolchain requirements and build targets
 - [Usage](docs/usage.md) — streams, files, inspector, trace view, waterfall, context, diff, copy, export
-- [Headless CLI](docs/headless-cli.md) — `trace`, `errors`, `stats`, `diff`, `filter`, `--no-tui`, `--json`/`--md` schemas and exit codes
+- [Headless CLI](docs/headless-cli.md) — `trace`, `errors`, `stats`, `diff`, `filter`, `--no-tui`, `completion`, `--json`/`--md` schemas and exit codes
 - [Configuration](docs/configuration.md) — `config.toml`, Preferences, Themes, Theme Editor, custom themes, `NO_COLOR`/ASCII
 - [Keybindings](docs/keybindings.md) — full key reference and `ctrl+p` command palette
 - [Supported formats](docs/supported-formats.md) — loggers, prefixes, field aliases, levels, timestamps, stacks

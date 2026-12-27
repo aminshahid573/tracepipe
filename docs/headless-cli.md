@@ -191,3 +191,21 @@ tracepipe --no-tui --md app.log
 ```
 
 Default output is `TIME SVC LVL TRACE DELTA MESSAGE`, styled on a TTY and plain zero-ANSI when piped or with `--no-color` / `NO_COLOR=1`. `--json` streams one sanitized JSON object per line (`time`, `level`, `service`, `trace_id`, `span_id`, `parent_span_id`, `duration_ms`, `delta_ms`, `message`, `stack`, `source`, `line_num`, `truncated`, `fields`, `raw`) without buffering the stream; `--md` emits a compact `| Time | Service | Level | Trace | Delta | Message |` table.
+
+## `tracepipe completion bash|zsh|fish`
+
+Print the shell completion script to `stdout` and exit `0`. Missing or unsupported shells, extra arguments, or `--json`/`--md` print usage to `stderr` and exit `2`.
+
+```sh
+# Bash
+source <(tracepipe completion bash)
+
+# Zsh (with compinit enabled)
+autoload -Uz compinit && compinit
+source <(tracepipe completion zsh)
+
+# Fish
+tracepipe completion fish | source
+```
+
+To persist completions across shell sessions, write the output to your shell's completion directory (for example `"${fpath[1]}/_tracepipe"` for Zsh or `~/.config/fish/completions/tracepipe.fish` for Fish).

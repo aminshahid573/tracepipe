@@ -203,6 +203,10 @@ var cliSubcommandDocs = []cliFlagDoc{
 		spec: "filter [file...]",
 		desc: "Stream filtered entries (--svc, --lvl, --trace, --min-delta, --grep, --expr) as styled rows, plain text, JSONL, or Markdown.",
 	},
+	{
+		spec: "completion <shell>",
+		desc: "Generate shell completion script for bash, zsh, or fish.",
+	},
 }
 
 func renderUsage(opts cliOutputOpts) string {
