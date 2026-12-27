@@ -9,32 +9,33 @@ import (
 )
 
 const (
-	paletteCmdSearch           = "search"
-	paletteCmdFilterExpr       = "filter_expr"
-	paletteCmdToggleDebug      = "toggle_debug"
-	paletteCmdToggleInfo       = "toggle_info"
-	paletteCmdToggleWarn       = "toggle_warn"
-	paletteCmdToggleError      = "toggle_error"
-	paletteCmdErrorsOnly       = "errors_only"
-	paletteCmdServices         = "services"
-	paletteCmdTracePivot       = "trace_pivot"
-	paletteCmdWaterfall        = "waterfall"
-	paletteCmdInspect          = "inspect"
-	paletteCmdPause            = "pause"
-	paletteCmdCopyLine         = "copy_line"
-	paletteCmdCopyTrace        = "copy_trace"
-	paletteCmdExport           = "export"
-	paletteCmdPinField         = "pin_field"
-	paletteCmdNextError        = "next_error"
-	paletteCmdPrevError        = "prev_error"
-	paletteCmdContext          = "context"
-	paletteCmdMarkTrace        = "mark_trace"
-	paletteCmdDiffTraces       = "diff_traces"
-	paletteCmdThemes           = "themes"
-	paletteCmdPreferences      = "preferences"
-	paletteCmdToggleBackground = "toggle_background"
-	paletteCmdHelp             = "help"
-	paletteCmdQuit             = "quit"
+	paletteCmdSearch            = "search"
+	paletteCmdFilterExpr        = "filter_expr"
+	paletteCmdToggleDebug       = "toggle_debug"
+	paletteCmdToggleInfo        = "toggle_info"
+	paletteCmdToggleWarn        = "toggle_warn"
+	paletteCmdToggleError       = "toggle_error"
+	paletteCmdErrorsOnly        = "errors_only"
+	paletteCmdServices          = "services"
+	paletteCmdTracePivot        = "trace_pivot"
+	paletteCmdWaterfall         = "waterfall"
+	paletteCmdInspect           = "inspect"
+	paletteCmdPause             = "pause"
+	paletteCmdCopyLine          = "copy_line"
+	paletteCmdCopyTrace         = "copy_trace"
+	paletteCmdCopyTraceMarkdown = "copy_trace_markdown"
+	paletteCmdExport            = "export"
+	paletteCmdPinField          = "pin_field"
+	paletteCmdNextError         = "next_error"
+	paletteCmdPrevError         = "prev_error"
+	paletteCmdContext           = "context"
+	paletteCmdMarkTrace         = "mark_trace"
+	paletteCmdDiffTraces        = "diff_traces"
+	paletteCmdThemes            = "themes"
+	paletteCmdPreferences       = "preferences"
+	paletteCmdToggleBackground  = "toggle_background"
+	paletteCmdHelp              = "help"
+	paletteCmdQuit              = "quit"
 )
 
 // CommandPaletteOpen reports whether the floating command palette modal is open.
@@ -67,6 +68,7 @@ func (m Model) paletteCommands() []overlays.PaletteCommand {
 		{ID: paletteCmdPause, Name: "Pause / Resume", Shortcut: "space"},
 		{ID: paletteCmdCopyLine, Name: "Copy Line", Shortcut: "y"},
 		{ID: paletteCmdCopyTrace, Name: "Copy Trace", Shortcut: "Y"},
+		{ID: paletteCmdCopyTraceMarkdown, Name: "Copy Trace as Markdown"},
 		{ID: paletteCmdExport, Name: "Export JSONL", Shortcut: "x"},
 		{ID: paletteCmdPinField, Name: "Pin Field Column", Shortcut: "p"},
 		{ID: paletteCmdNextError, Name: "Next Error", Shortcut: "n"},
@@ -275,6 +277,9 @@ func (m Model) executePaletteCommand(id string) (tea.Model, tea.Cmd) {
 
 	case paletteCmdCopyTrace:
 		return m, m.copySelectedTrace()
+
+	case paletteCmdCopyTraceMarkdown:
+		return m, m.copySelectedTraceMarkdown()
 
 	case paletteCmdExport:
 		if m.diffActive() {

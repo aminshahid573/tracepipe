@@ -92,6 +92,7 @@ Compare two traces side by side (for example, a fast request against a slow or f
 
 - `y`: copy the selected line to the clipboard via OSC 52 (sanitized JSON, or raw text when raw view is active in the inspector).
 - `Y`: copy the active or selected trace as chronological JSONL via OSC 52 (sanitized, capped at `1 MiB` on whole-entry boundaries).
+- `ctrl+p` -> **Copy Trace as Markdown**: immediately copy the active or selected trace as a sanitized GitHub-flavored Markdown table via OSC 52 (capped at `1 MiB` on whole-row boundaries).
 - `x`: open the JSONL export dialog for the current view (filtered stream, paused snapshot, trace, waterfall, or context). Defaults to a timestamped `tracepipe-export-*.jsonl` filename. Existing files are never overwritten silently; TracePipe prompts for explicit confirmation before replacing a file.
 
 ## Transparent background

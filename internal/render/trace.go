@@ -279,13 +279,29 @@ func formatTraceAnomalies(tr *trace.Trace, ic theme.Icons) string {
 }
 
 func renderTraceMarkdown(tr *trace.Trace, opts Options) string {
-	var b strings.Builder
+	out, _, _ := FormatTraceMarkdownBounded(tr, opts.ASCII, 0)
+	return out
+}
+
+// FormatTraceMarkdownBounded renders tr as a GitHub-flavored Markdown trace
+// report (heading, optional fallback notes, and span table) using
+// SanitizeMarkdownCell and control-sequence stripping. When maxBytes > 0, the
+// output is capped at maxBytes on whole table-row boundaries.
+//
+// It returns the rendered Markdown (trailing newline included when non-empty),
+// the number of span rows included, and whether any span rows were omitted to
+// stay within maxBytes. If maxBytes > 0 and not even the header plus the first
+// span row fits, it returns ("", 0, true).
+func FormatTraceMarkdownBounded(tr *trace.Trace, ascii bool, maxBytes int) (out string, copied int, truncated bool) {
 	if tr == nil || len(tr.Spans) == 0 {
-		b.WriteString("### Trace (0 spans)\n")
-		return SanitizeText(b.String())
+		empty := "### Trace (0 spans)\n"
+		if maxBytes > 0 && len(empty) > maxBytes {
+			return "", 0, true
+		}
+		return empty, 0, false
 	}
 
-	th := theme.NoColor().WithASCII(opts.ASCII)
+	th := theme.NoColor().WithASCII(ascii)
 	ic := th.Icons
 
 	idPrefix := shortTracePrefix(SanitizeInline(tr.ID))
@@ -301,19 +317,28 @@ func renderTraceMarkdown(tr *trace.Trace, opts Options) string {
 		errLabel = "1 error"
 	}
 
-	fmt.Fprintf(&b, "### Trace #%s (%s · %s)\n\n", SanitizeInline(idPrefix), durStr, errLabel)
+	var hdr strings.Builder
+	fmt.Fprintf(&hdr, "### Trace #%s (%s · %s)\n\n", SanitizeInline(idPrefix), durStr, errLabel)
 
 	mode := classifyTraceMode(tr)
 	notes := buildTraceNotes(tr, mode, ic)
 	for _, n := range notes {
-		fmt.Fprintf(&b, "> %s\n", SanitizeInline(n.text))
+		fmt.Fprintf(&hdr, "> %s\n", SanitizeInline(n.text))
 	}
 	if len(notes) > 0 {
-		b.WriteByte('\n')
+		hdr.WriteByte('\n')
 	}
 
-	b.WriteString("| Span | Service | Level | Offset | Duration | Critical |\n")
-	b.WriteString("| --- | --- | --- | --- | --- | --- |\n")
+	hdr.WriteString("| Span | Service | Level | Offset | Duration | Critical |\n")
+	hdr.WriteString("| --- | --- | --- | --- | --- | --- |\n")
+
+	headerStr := SanitizeText(hdr.String())
+	if maxBytes > 0 && len(headerStr) > maxBytes {
+		return "", 0, true
+	}
+
+	var b strings.Builder
+	b.WriteString(headerStr)
 
 	prefixes := computeTraceTreePrefixes(tr, ic)
 	for i, sp := range tr.Spans {
@@ -335,11 +360,20 @@ func renderTraceMarkdown(tr *trace.Trace, opts Options) string {
 		if sp.Critical {
 			critCell = "yes"
 		}
-		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s | %s |\n",
-			spanCell, svcCell, lvlCell, offsetCell, durCell, critCell)
+		row := SanitizeText(fmt.Sprintf("| %s | %s | %s | %s | %s | %s |\n",
+			spanCell, svcCell, lvlCell, offsetCell, durCell, critCell))
+		if maxBytes > 0 && b.Len()+len(row) > maxBytes {
+			truncated = true
+			break
+		}
+		b.WriteString(row)
+		copied++
 	}
 
-	return SanitizeText(b.String())
+	if copied == 0 && truncated {
+		return "", 0, true
+	}
+	return b.String(), copied, truncated
 }
 
 type traceColLayout struct {

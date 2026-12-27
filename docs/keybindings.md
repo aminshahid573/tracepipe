@@ -85,6 +85,7 @@ Press `ctrl+p` from any view to fuzzy-search all commands.
 | Pause / Resume | `space` |
 | Copy Line | `y` |
 | Copy Trace | `Y` |
+| Copy Trace as Markdown | — |
 | Export JSONL | `x` |
 | Pin Field Column | `p` |
 | Next Error | `n` |

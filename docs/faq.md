@@ -26,6 +26,7 @@ TracePipe uses OSC 52 terminal escape sequences (sanitized so untrusted log cont
 
 - `y` copies the selected line (JSON or raw when viewing raw mode in the inspector).
 - `Y` copies the active or selected trace as chronological JSONL, capped at `1 MiB` on whole-entry boundaries.
+- `ctrl+p` -> **Copy Trace as Markdown** immediately copies the active or selected trace as a GitHub-flavored Markdown table (capped at `1 MiB` on whole-row boundaries, without writing config).
 - Your terminal emulator (and multiplexer such as `tmux`, if used) must allow OSC 52 clipboard writes.
 
 ## Why does a trace have no full waterfall?

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -14,8 +16,10 @@ import (
 
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
+	"github.com/aminshahid573/tracepipe/internal/render"
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/theme"
+	"github.com/aminshahid573/tracepipe/internal/trace"
 )
 
 // extractCopyCmdMessages executes a tea.Cmd returned by Update (recursively
@@ -880,4 +884,202 @@ func TestModelCopyZeroSizeFallbackShowsNotice(t *testing.T) {
 	if !strings.Contains(m.View().Content, "notice: Copied JSON") {
 		t.Errorf("zero-size waterfall view missing notice:\n%s", m.View().Content)
 	}
+}
+
+func TestModelPaletteCopyTraceAsMarkdownAction(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	t.Run("palette action copies sanitized Markdown immediately without writing config and leaves Y/y unchanged", func(t *testing.T) {
+		cfgPath := filepath.Join(t.TempDir(), "tracepipe", "config.toml")
+		st := store.New(store.Config{})
+		base := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+		st.AppendBatch([]parser.Entry{
+			{
+				Time:        base.Add(100 * time.Millisecond),
+				HasTime:     true,
+				IsJSON:      true,
+				Level:       parser.LevelInfo,
+				Service:     "api|gateway\x1b[31m",
+				Message:     "POST /checkout | start \x1b]52;c;evil\x07",
+				TraceID:     "76f3cc95746c1855ec16566f5ebff4b0",
+				SpanID:      "sp-1",
+				Duration:    100 * time.Millisecond,
+				HasDuration: true,
+				Fields:      map[string]any{"msg": "POST /checkout", "trace_id": "76f3cc95746c1855ec16566f5ebff4b0"},
+			},
+			{
+				Time:         base.Add(95 * time.Millisecond),
+				HasTime:      true,
+				IsJSON:       true,
+				Level:        parser.LevelError,
+				Service:      "payment",
+				Message:      "charge | timeout\nretry",
+				TraceID:      "76f3cc95746c1855ec16566f5ebff4b0",
+				SpanID:       "sp-2",
+				ParentSpanID: "sp-1",
+				Duration:     80 * time.Millisecond,
+				HasDuration:  true,
+				Fields:       map[string]any{"msg": "charge | timeout", "trace_id": "76f3cc95746c1855ec16566f5ebff4b0"},
+			},
+		})
+
+		m := NewModel(Config{
+			Ctx:            ctx,
+			Store:          st,
+			ConfigPath:     cfgPath,
+			NoticeDuration: time.Millisecond,
+		})
+		next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+		m = next.(Model)
+
+		// Command palette exposes "Copy Trace as Markdown" with no shortcut.
+		m = openPalette(m)
+		foundCmd := false
+		for i := 0; i < m.CommandPalette().VisibleCount(); i++ {
+			c, _ := m.CommandPalette().VisibleCommand(i)
+			if c.ID == paletteCmdCopyTraceMarkdown {
+				if c.Name != "Copy Trace as Markdown" || c.Shortcut != "" {
+					t.Fatalf("unexpected palette command: %+v", c)
+				}
+				foundCmd = true
+			}
+		}
+		if !foundCmd {
+			t.Fatal("command palette missing Copy Trace as Markdown")
+		}
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+
+		// Selecting "Copy Trace as Markdown" immediately copies the sanitized Markdown table.
+		entries := m.snapshotTraceForCopy("76f3cc95746c1855ec16566f5ebff4b0")
+		tr := trace.Build("76f3cc95746c1855ec16566f5ebff4b0", entries)
+		wantMD, _, _ := render.FormatTraceMarkdownBounded(tr, false, maxCopyBytes)
+		wantMD = strings.TrimRight(wantMD, "\n")
+
+		m, cmd := runPaletteQuery(m, "Copy Trace as Markdown")
+		assertClipboardAndNoticeCmd(t, cmd, wantMD, m.NoticeGen())
+		if !strings.Contains(m.Notice(), "as Markdown") || !strings.Contains(m.Notice(), "2 rows") {
+			t.Fatalf("markdown copy notice = %q, want 'as Markdown' and '2 rows'", m.Notice())
+		}
+		assertCleanNoControl(t, "markdown-trace-copy", wantMD)
+		if !strings.HasPrefix(wantMD, "### Trace #76f3cc95 (100ms · 1 error)\n\n| Span | Service | Level | Offset | Duration | Critical |") {
+			t.Errorf("unexpected Markdown trace payload:\n%s", wantMD)
+		}
+		if !strings.Contains(wantMD, `api\|gateway`) || !strings.Contains(wantMD, `POST /checkout \| start`) || !strings.Contains(wantMD, `charge \| timeout retry`) {
+			t.Errorf("Markdown trace payload missing escaped pipes or sanitized text:\n%s", wantMD)
+		}
+
+		// No config file is created or written.
+		if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+			t.Fatalf("Copy Trace as Markdown must not write config.toml (stat err=%v)", err)
+		}
+
+		// y (single-line copy) stays unchanged JSON copy.
+		sel, _ := m.Table().SelectedEntry()
+		wantLine, _ := formatEntryForCopy(sel.Entry, false)
+		next, cmd = m.Update(tea.KeyPressMsg{Code: 'y', Text: "y"})
+		m = next.(Model)
+		assertClipboardAndNoticeCmd(t, cmd, wantLine, m.NoticeGen())
+		if !strings.Contains(m.Notice(), "Copied JSON") {
+			t.Fatalf("y notice = %q, want Copied JSON", m.Notice())
+		}
+
+		// Y still copies chronological JSONL byte-identically after running Copy Trace as Markdown.
+		wantJSONL, _, _ := formatTraceForCopy(entries, maxCopyBytes)
+		next, cmd = m.Update(tea.KeyPressMsg{Code: 'Y', Text: "Y"})
+		m = next.(Model)
+		assertClipboardAndNoticeCmd(t, cmd, wantJSONL, m.NoticeGen())
+		if strings.Contains(m.Notice(), "Markdown") || !strings.Contains(m.Notice(), "2 lines") {
+			t.Fatalf("Y notice after Markdown action = %q, want JSONL lines notice", m.Notice())
+		}
+
+		// Works inside waterfall view as well.
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'w', Text: "w"})
+		m = next.(Model)
+		m, cmd = runPaletteQuery(m, "Copy Trace as Markdown")
+		assertClipboardAndNoticeCmd(t, cmd, wantMD, m.NoticeGen())
+	})
+
+	t.Run("missing correlation ID skips clipboard", func(t *testing.T) {
+		st := store.New(store.Config{})
+		st.Append(parser.Entry{Message: "no trace here"})
+		m := NewModel(Config{Ctx: ctx, Store: st, NoticeDuration: time.Millisecond})
+		next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 24})
+		m = next.(Model)
+
+		m, cmd := runPaletteQuery(m, "Copy Trace as Markdown")
+		if !strings.Contains(m.Notice(), "No correlation ID") {
+			t.Fatalf("notice = %q, want No correlation ID", m.Notice())
+		}
+		assertNoClipboardCmd(t, cmd, m.NoticeGen())
+	})
+
+	t.Run("markdown 1 MiB cap truncates on row boundary and skips clipboard when first row exceeds cap", func(t *testing.T) {
+		base := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+
+		// Single >1MiB row -> no SetClipboard, Markdown 1 MiB limit notice.
+		stHuge := store.New(store.Config{MaxBytes: 4 << 20})
+		stHuge.Append(parser.Entry{
+			Time:    base,
+			HasTime: true,
+			Service: "api",
+			Message: strings.Repeat("x", maxCopyBytes+256),
+			TraceID: "tr-md-huge",
+		})
+		mHuge := NewModel(Config{
+			Ctx:            ctx,
+			Store:          stHuge,
+			NoticeDuration: time.Millisecond,
+		})
+		next, _ := mHuge.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+		mHuge = next.(Model)
+		mHuge, cmd := runPaletteQuery(mHuge, "Copy Trace as Markdown")
+		if !strings.Contains(mHuge.Notice(), "1 MiB") || !strings.Contains(mHuge.Notice(), "Markdown") {
+			t.Fatalf("oversize markdown notice = %q, want 1 MiB Markdown limit notice", mHuge.Notice())
+		}
+		assertNoClipboardCmd(t, cmd, mHuge.NoticeGen())
+
+		// Small first row + >1MiB second row -> copies 1/2 rows cleanly within 1 MiB.
+		stPart := store.New(store.Config{MaxBytes: 4 << 20})
+		stPart.AppendBatch([]parser.Entry{
+			{
+				Time:        base,
+				HasTime:     true,
+				Service:     "api",
+				Message:     "keep-first-row",
+				TraceID:     "tr-md-cap",
+				SpanID:      "s1",
+				Duration:    10 * time.Millisecond,
+				HasDuration: true,
+			},
+			{
+				Time:        base.Add(time.Millisecond),
+				HasTime:     true,
+				Service:     "db",
+				Message:     strings.Repeat("y", maxCopyBytes),
+				TraceID:     "tr-md-cap",
+				SpanID:      "s2",
+				Duration:    5 * time.Millisecond,
+				HasDuration: true,
+			},
+		})
+		mPart := NewModel(Config{
+			Ctx:            ctx,
+			Store:          stPart,
+			NoticeDuration: time.Millisecond,
+		})
+		next, _ = mPart.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+		mPart = next.(Model)
+		mPart, cmd = runPaletteQuery(mPart, "Copy Trace as Markdown")
+
+		trPart := trace.Build("tr-md-cap", mPart.snapshotTraceForCopy("tr-md-cap"))
+		wantPart, copied, truncated := formatTraceMarkdownForCopy(trPart, false, maxCopyBytes)
+		if !truncated || copied != 1 || len(wantPart) > maxCopyBytes {
+			t.Fatalf("formatTraceMarkdownForCopy: copied=%d truncated=%v len=%d", copied, truncated, len(wantPart))
+		}
+		assertClipboardAndNoticeCmd(t, cmd, wantPart, mPart.NoticeGen())
+		if !strings.Contains(mPart.Notice(), "Copied 1/2 rows") || !strings.Contains(mPart.Notice(), "as Markdown") || !strings.Contains(mPart.Notice(), "1 MiB limit") {
+			t.Fatalf("partial markdown notice = %q, want partial Markdown 1 MiB notice", mPart.Notice())
+		}
+	})
 }

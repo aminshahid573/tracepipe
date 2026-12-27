@@ -246,6 +246,30 @@ func TestRenderTraceMarkdown(t *testing.T) {
 	if !strings.Contains(out, "| orders | WRN | +400ms | point | no |") {
 		t.Errorf("missing point event row in Markdown:\n%s", out)
 	}
+
+	// FormatTraceMarkdownBounded matches RenderTrace Markdown when unbounded.
+	full, copied, truncated := FormatTraceMarkdownBounded(tr, false, 0)
+	if full != out || copied != 6 || truncated {
+		t.Fatalf("unbounded FormatTraceMarkdownBounded: copied=%d truncated=%v match=%v", copied, truncated, full == out)
+	}
+
+	// Bounded truncation stops cleanly on whole table-row boundaries.
+	lines := strings.Split(strings.TrimSuffix(full, "\n"), "\n")
+	// Header + blank + table header + separator + 2 data rows = 6 lines.
+	capTwoRows := len(strings.Join(lines[:6], "\n")) + 1
+	part, partCopied, partTrunc := FormatTraceMarkdownBounded(tr, false, capTwoRows)
+	if !partTrunc || partCopied != 2 || len(part) > capTwoRows {
+		t.Fatalf("bounded 2 rows: copied=%d truncated=%v len=%d cap=%d", partCopied, partTrunc, len(part), capTwoRows)
+	}
+	if !strings.HasSuffix(part, "\n") || strings.Count(strings.TrimSuffix(part, "\n"), "\n")+1 != 6 {
+		t.Errorf("bounded output did not end on clean row boundary:\n%s", part)
+	}
+
+	// Cap smaller than header + first row returns empty with truncated=true.
+	none, noneCopied, noneTrunc := FormatTraceMarkdownBounded(tr, false, 10)
+	if !noneTrunc || noneCopied != 0 || none != "" {
+		t.Fatalf("tiny cap: out=%q copied=%d truncated=%v, want empty/0/true", none, noneCopied, noneTrunc)
+	}
 }
 
 func TestRenderTraceTTYPlainASCIIAndWidths(t *testing.T) {

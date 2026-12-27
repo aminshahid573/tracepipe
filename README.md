@@ -76,7 +76,7 @@ See [docs/installation.md](docs/installation.md) for checksum verification, buil
 - Strips ANSI/control sequences, Docker Compose service prefixes, and Kubernetes timestamps; groups Go panics, Python tracebacks, and indented `klog` continuations.
 - Isolates correlated requests (`t`), reconstructs parent-child span waterfalls with critical path (`w`), and flags traces exceeding rolling p95 (`SLOW`).
 - Plain and regex search (`/`), structured filter expressions (`f`), level toggles (`1`-`4`, `e`), service picker (`s`), and pinned JSON columns (`p`).
-- Floating JSON/raw inspector (`enter`), surrounding context (`c`), two-trace diff (`m`, `d`), OSC 52 copy (`y`, `Y`), and safe JSONL export (`x`).
+- Floating JSON/raw inspector (`enter`), surrounding context (`c`), two-trace diff (`m`, `d`), OSC 52 copy (`y`, `Y`, and **Copy Trace as Markdown**), and safe JSONL export (`x`).
 - Bounded ring buffer (`100000` entries and `128MiB` by default), works at `80x24`, supports `NO_COLOR` and ASCII fallback.
 
 ## Screenshots

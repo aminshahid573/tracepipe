@@ -15,8 +15,10 @@ import (
 
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
+	"github.com/aminshahid573/tracepipe/internal/render"
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/theme"
+	"github.com/aminshahid573/tracepipe/internal/trace"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/diff"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/inspector"
 )
@@ -97,20 +99,15 @@ func (m *Model) copySelectedLine() tea.Cmd {
 	return m.copyEntry(entry, false)
 }
 
-// copySelectedTrace copies the active or selected entry's full trace as
-// chronological sanitized lines (JSONL for JSON entries) via OSC 52.
-func (m *Model) copySelectedTrace() tea.Cmd {
-	var traceID string
-	var entries []store.StoredEntry
-
+func (m Model) resolveSelectedTraceForCopy() (traceID string, entries []store.StoredEntry, errNotice string) {
 	switch {
 	case m.inspectorOpen:
 		if !m.inspector.HasEntry() {
-			return m.setTimedNotice("No entry selected")
+			return "", nil, "No entry selected"
 		}
 		entry := m.inspector.Entry()
 		if entry.Entry.TraceID == "" {
-			return m.setTimedNotice("No correlation ID on selected line")
+			return "", nil, "No correlation ID on selected line"
 		}
 		traceID = entry.Entry.TraceID
 		if m.trace != nil && m.trace.id == traceID && len(m.trace.entries) > 0 {
@@ -138,17 +135,27 @@ func (m *Model) copySelectedTrace() tea.Cmd {
 	default:
 		entry, ok := m.table.SelectedEntry()
 		if !ok {
-			return m.setTimedNotice("No entry selected")
+			return "", nil, "No entry selected"
 		}
 		if entry.Entry.TraceID == "" {
-			return m.setTimedNotice("No correlation ID on selected line")
+			return "", nil, "No correlation ID on selected line"
 		}
 		traceID = entry.Entry.TraceID
 		entries = m.snapshotTraceForCopy(traceID)
 	}
 
 	if len(entries) == 0 {
-		return m.setTimedNotice("Trace has no live entries")
+		return traceID, nil, "Trace has no live entries"
+	}
+	return traceID, entries, ""
+}
+
+// copySelectedTrace copies the active or selected entry's full trace as
+// chronological sanitized lines (JSONL for JSON entries) via OSC 52.
+func (m *Model) copySelectedTrace() tea.Cmd {
+	traceID, entries, errNotice := m.resolveSelectedTraceForCopy()
+	if errNotice != "" {
+		return m.setTimedNotice(errNotice)
 	}
 
 	payload, copied, truncated := formatTraceForCopy(entries, maxCopyBytes)
@@ -176,6 +183,54 @@ func (m *Model) copySelectedTrace() tea.Cmd {
 			noun = "line"
 		}
 		notice = fmt.Sprintf("Copied %s (%d %s, %s)", label, copied, noun, formatCopySize(len(payload)))
+	}
+	noticeCmd := m.setTimedNotice(notice)
+	return tea.Batch(tea.SetClipboard(payload), noticeCmd)
+}
+
+// copySelectedTraceMarkdown copies the active or selected entry's full trace
+// immediately as a sanitized GitHub-flavored Markdown table via OSC 52.
+func (m *Model) copySelectedTraceMarkdown() tea.Cmd {
+	traceID, entries, errNotice := m.resolveSelectedTraceForCopy()
+	if errNotice != "" {
+		return m.setTimedNotice(errNotice)
+	}
+
+	var tr *trace.Trace
+	if m.trace != nil && m.trace.id == traceID && m.trace.tree != nil {
+		tr = m.trace.tree
+	} else {
+		tr = trace.Build(traceID, entries)
+		if m.store != nil {
+			tr.ApplySlow(m.store.SlowStats())
+		}
+	}
+
+	payload, copied, truncated := formatTraceMarkdownForCopy(tr, m.ascii, maxCopyBytes)
+	if copied == 0 {
+		if truncated {
+			return m.setTimedNotice("Trace entry exceeds 1 MiB Markdown copy limit")
+		}
+		return m.setTimedNotice("Nothing to copy for trace")
+	}
+	if payload == "" {
+		return m.setTimedNotice("Nothing to copy for trace")
+	}
+
+	label := m.theme.Icons.FormatTraceID(sanitizeInline(traceID), theme.MaxCompactTraceBadgeWidth)
+	if label == "" {
+		label = "trace"
+	}
+
+	var notice string
+	if truncated {
+		notice = fmt.Sprintf("Copied %d/%d rows of %s as Markdown (1 MiB limit)", copied, len(entries), label)
+	} else {
+		noun := "rows"
+		if copied == 1 {
+			noun = "row"
+		}
+		notice = fmt.Sprintf("Copied %s as Markdown (%d %s, %s)", label, copied, noun, formatCopySize(len(payload)))
 	}
 	noticeCmd := m.setTimedNotice(notice)
 	return tea.Batch(tea.SetClipboard(payload), noticeCmd)
@@ -265,6 +320,17 @@ func formatTraceForCopy(entries []store.StoredEntry, maxBytes int) (payload stri
 		copied++
 	}
 	return b.String(), copied, truncated
+}
+
+// formatTraceMarkdownForCopy formats a reconstructed trace as a sanitized
+// GitHub-flavored Markdown table reusing internal/render's bounded formatter,
+// capped at maxBytes on whole table-row boundaries.
+func formatTraceMarkdownForCopy(tr *trace.Trace, ascii bool, maxBytes int) (payload string, copied int, truncated bool) {
+	if maxBytes <= 0 {
+		maxBytes = maxCopyBytes
+	}
+	out, copied, truncated := render.FormatTraceMarkdownBounded(tr, ascii, maxBytes)
+	return strings.TrimRight(out, "\n"), copied, truncated
 }
 
 // sanitizeCopyRaw strips raw ANSI/C0/DEL/C1 control sequences (preserving
