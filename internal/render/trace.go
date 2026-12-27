@@ -614,12 +614,12 @@ func renderTraceTerminal(tr *trace.Trace, opts Options) string {
 		b.WriteByte('\n')
 	}
 
-	// 5. Legend footer when timeline bars are shown.
+	// 5. Right-aligned legend footer with leading horizontal rule when timeline bars are shown.
 	if cols.barW > 0 {
-		legend := fmt.Sprintf("%s crit~  %s err  %s span  %s point  ! error  * critical",
-			ic.BarCrit, ic.BarErr, ic.BarNormal, ic.Point)
-		b.WriteString(st.legend.Render(ic.Truncate(legend, width)))
-		b.WriteByte('\n')
+		if line := renderTraceLegendLine(st, ic, width); line != "" {
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
 	}
 
 	out := b.String()
@@ -627,6 +627,52 @@ func renderTraceTerminal(tr *trace.Trace, opts Options) string {
 		return SanitizeText(out)
 	}
 	return out
+}
+
+func renderTraceLegendLine(st traceTermStyles, ic theme.Icons, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	plainLegend := fmt.Sprintf("%s crit~  %s err  %s span  %s point  ! error  * critical",
+		ic.BarCrit, ic.BarErr, ic.BarNormal, ic.Point)
+	legendW := lipgloss.Width(plainLegend)
+	if legendW >= width {
+		return st.legend.Render(ic.Truncate(plainLegend, width))
+	}
+
+	ruleGlyph := ic.HeaderRule
+	if ruleGlyph == "" {
+		ruleGlyph = "-"
+	}
+	glyphW := lipgloss.Width(ruleGlyph)
+	if glyphW <= 0 {
+		ruleGlyph = "-"
+		glyphW = 1
+	}
+
+	padW := width - legendW
+	ruleCount := padW / glyphW
+	var b strings.Builder
+	if ruleCount > 0 {
+		b.WriteString(st.rule.Render(strings.Repeat(ruleGlyph, ruleCount)))
+	}
+	if rem := padW - ruleCount*glyphW; rem > 0 {
+		b.WriteString(strings.Repeat(" ", rem))
+	}
+
+	b.WriteString(st.barCrit.Render(ic.BarCrit))
+	b.WriteString(st.legend.Render(" crit~  "))
+	b.WriteString(st.barErr.Render(ic.BarErr))
+	b.WriteString(st.legend.Render(" err  "))
+	b.WriteString(st.meta.Render(ic.BarNormal))
+	b.WriteString(st.legend.Render(" span  "))
+	b.WriteString(st.point.Render(ic.Point))
+	b.WriteString(st.legend.Render(" point  "))
+	b.WriteString(st.flagErr.Render("!"))
+	b.WriteString(st.legend.Render(" error  "))
+	b.WriteString(st.flagCrit.Render("*"))
+	b.WriteString(st.legend.Render(" critical"))
+	return b.String()
 }
 
 func renderTraceHeaderRow(

@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"charm.land/lipgloss/v2"
+
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
@@ -268,6 +270,21 @@ func TestRenderTraceTTYPlainASCIIAndWidths(t *testing.T) {
 		}
 	}
 
+	// Verify Unicode legend line is right-aligned with leading ─ rule filling the left side.
+	wantUnicodeLegend := "█ crit~  ▓ err  ━ span  ◆ point  ! error  * critical"
+	ttyLines := strings.Split(strings.TrimSuffix(stripped, "\n"), "\n")
+	lastUnicode := ttyLines[len(ttyLines)-1]
+	if gotW := lipgloss.Width(lastUnicode); gotW != 100 {
+		t.Errorf("Unicode legend visual width = %d, want 100 (%q)", gotW, lastUnicode)
+	}
+	if !strings.HasSuffix(lastUnicode, wantUnicodeLegend) {
+		t.Errorf("Unicode legend should be right-aligned with suffix %q, got %q", wantUnicodeLegend, lastUnicode)
+	}
+	unicodeLead := strings.TrimSuffix(lastUnicode, wantUnicodeLegend)
+	if len(unicodeLead) == 0 || strings.Trim(unicodeLead, "─") != "" {
+		t.Errorf("Unicode legend should have leading ─ rule characters, got prefix %q in %q", unicodeLead, lastUnicode)
+	}
+
 	// Piped / plain mode emits zero ANSI.
 	var plainBuf bytes.Buffer
 	if err := RenderTrace(&plainBuf, tr, Options{Format: FormatAuto, IsTTY: false, Width: 100}); err != nil {
@@ -280,7 +297,7 @@ func TestRenderTraceTTYPlainASCIIAndWidths(t *testing.T) {
 		t.Errorf("plain output differs from stripped TTY output:\nplain:\n%s\nstripped:\n%s", plainBuf.String(), stripped)
 	}
 
-	// ASCII plain mode emits pure 7-bit printable ASCII + newlines.
+	// ASCII plain mode emits pure 7-bit printable ASCII + newlines and right-aligned '-' rule legend.
 	var asciiBuf bytes.Buffer
 	if err := RenderTrace(&asciiBuf, tr, Options{Format: FormatPlain, ASCII: true, Width: 100}); err != nil {
 		t.Fatalf("RenderTrace ASCII err = %v", err)
@@ -290,9 +307,23 @@ func TestRenderTraceTTYPlainASCIIAndWidths(t *testing.T) {
 			t.Fatalf("ASCII output has non-ASCII byte 0x%02x at %d:\n%s", b, i, asciiBuf.String())
 		}
 	}
+	wantASCIILegend := "# crit~  ! err  = span  * point  ! error  * critical"
+	asciiLines := strings.Split(strings.TrimSuffix(asciiBuf.String(), "\n"), "\n")
+	lastASCII := asciiLines[len(asciiLines)-1]
+	if gotW := lipgloss.Width(lastASCII); gotW != 100 {
+		t.Errorf("ASCII legend visual width = %d, want 100 (%q)", gotW, lastASCII)
+	}
+	if !strings.HasSuffix(lastASCII, wantASCIILegend) {
+		t.Errorf("ASCII legend should be right-aligned with suffix %q, got %q", wantASCIILegend, lastASCII)
+	}
+	asciiLead := strings.TrimSuffix(lastASCII, wantASCIILegend)
+	if len(asciiLead) == 0 || strings.Trim(asciiLead, "-") != "" {
+		t.Errorf("ASCII legend should have leading - rule characters, got prefix %q in %q", asciiLead, lastASCII)
+	}
 
-	// Edge widths (negative, 0, tiny, medium, wide) must never panic or leak ANSI in plain mode.
-	for _, w := range []int{-10, 0, 1, 5, 11, 24, 36, 58, 80, 160} {
+	// Edge widths (negative, 0, tiny, narrow bar widths, medium, wide) must never panic,
+	// leak ANSI in plain mode, or exceed terminal width on the legend line.
+	for _, w := range []int{-10, 0, 1, 5, 11, 24, 36, 40, 52, 58, 80, 160} {
 		var wb bytes.Buffer
 		if err := RenderTrace(&wb, tr, Options{Format: FormatPlain, Width: w}); err != nil {
 			t.Fatalf("RenderTrace width=%d err = %v", w, err)
@@ -302,6 +333,27 @@ func TestRenderTraceTTYPlainASCIIAndWidths(t *testing.T) {
 		}
 		if wb.Len() == 0 {
 			t.Fatalf("RenderTrace width=%d produced empty output", w)
+		}
+		if w > 0 {
+			lines := strings.Split(strings.TrimSuffix(wb.String(), "\n"), "\n")
+			last := lines[len(lines)-1]
+			if lw := lipgloss.Width(last); lw > w {
+				t.Errorf("RenderTrace width=%d last line width %d exceeds %d: %q", w, lw, w, last)
+			}
+		}
+	}
+
+	// Direct guard checks on renderTraceLegendLine for zero/negative/narrow widths.
+	stPlain := makeTraceTermStyles(theme.NoColor(), tr.ID)
+	for _, w := range []int{-5, 0} {
+		if got := renderTraceLegendLine(stPlain, theme.UnicodeIcons(), w); got != "" {
+			t.Errorf("renderTraceLegendLine(width=%d) = %q, want empty", w, got)
+		}
+	}
+	for _, w := range []int{1, 10, 30, 52, 53, 80} {
+		got := renderTraceLegendLine(stPlain, theme.UnicodeIcons(), w)
+		if lw := lipgloss.Width(got); lw > w {
+			t.Errorf("renderTraceLegendLine(width=%d) width %d exceeds %d: %q", w, lw, w, got)
 		}
 	}
 }
