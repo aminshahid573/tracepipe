@@ -6,6 +6,8 @@
 
 Trace-first terminal explorer for piped JSON logs.
 
+Given one error line, reconstruct the full cross-service request, its span waterfall, and the slow or failing span.
+
 ## What it is
 
 TracePipe is a single-binary TUI that turns mixed-format JSON logs from stdin or files into a cross-service request debugger with a span waterfall. Pipe `docker compose logs`, `kubectl logs`, or pass log files directly—no ports, collectors, required config files, or browser.
@@ -84,6 +86,8 @@ See [docs/installation.md](docs/installation.md) for checksum verification, buil
 ![Main log table](docs/screenshots/01-main-table.png)
 
 ![JSON inspector](docs/screenshots/02-json-inspector.png)
+
+![Trace view](docs/screenshots/04-trace-view.png)
 
 ![Span waterfall](docs/screenshots/03-waterfall.png)
 
