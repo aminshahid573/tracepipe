@@ -16,3 +16,11 @@ Thumbs.db
 .vscode/
 
 # Note: do not ignore *.log; testdata/*.log fixtures are tracked.
+
+# Internal planning docs (local only)
+/DEFERRED.md
+/docs/spec.md
+/docs/architecture.md
+/docs/testing.md
+/docs/versions.md
+/docs/milestones/
