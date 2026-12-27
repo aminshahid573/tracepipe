@@ -47,16 +47,25 @@ Or tap first:
 brew tap aminshahid573/tracepipe && brew install tracepipe
 ```
 
+### Install script (Linux / macOS)
+
+```sh
+curl -fsSL -o install.sh https://github.com/aminshahid573/tracepipe/releases/download/v1.1.0/install.sh
+sh install.sh
+```
+
+Verifies SHA-256 against `checksums.txt`, installs to `~/.local/bin` (override with `INSTALL_DIR`), and sets up Bash, Zsh, and Fish completions.
+
 ### Prebuilt binaries
 
 Download archives (`linux`, `darwin`, `windows`; `amd64` and `arm64`) and `checksums.txt` from [GitHub Releases](https://github.com/aminshahid573/tracepipe/releases).
 
 ### `go install`
 
-Requires Go 1.27+. Installs to `$(go env GOPATH)/bin` and reports the installed tag via `--version`.
+Requires Go 1.27+. Installs to `$(go env GOPATH)/bin` and reports the installed tag via `--version`. `@latest` resolves to the newest tag; use `@v1.1.0` to pin a release.
 
 ```sh
-go install github.com/aminshahid573/tracepipe/cmd/tracepipe@v1.0.0
+go install github.com/aminshahid573/tracepipe/cmd/tracepipe@latest
 ```
 
 ### From source

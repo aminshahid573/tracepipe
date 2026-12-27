@@ -2,7 +2,7 @@
 
 All notable changes to TracePipe are documented in this file.
 
-## [1.1.0] - Unreleased
+## [1.1.0] - 2026-12-27
 
 ### Added
 
@@ -12,6 +12,8 @@ All notable changes to TracePipe are documented in this file.
   - `errors` (`--svc`, `--since`, `--group`, `--limit`, `--fail-on-error`) for error summaries, pattern grouping, and CI exit codes.
   - `stats` for stream totals, per-service latency percentiles (`p50`/`p95`/`max`), and top 3 slowest traces.
   - `filter` (`--svc`, `--lvl`, `--trace`, `--min-delta`, `--grep`, `--expr`) and root `--no-tui` for streaming filtered rows and JSONL.
+  - `completion bash|zsh|fish` for shell tab completion; Homebrew installs completions automatically.
+- Checksum-verified `install.sh` for Linux and macOS (SHA-256 check, binary install, and completion setup).
 - Auto-detection and parsing for `logfmt` (`key=value`) log lines alongside JSON loggers.
 - **Copy Trace as Markdown** action in the `ctrl+p` command palette.
 - GitHub Actions CI workflow running formatting, `go vet`, race tests, and `CGO_ENABLED=0` cross-builds across Linux, macOS, and Windows (`amd64`, `arm64`).
