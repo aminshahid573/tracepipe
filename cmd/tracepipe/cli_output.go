@@ -34,17 +34,18 @@ type cliOutputOpts struct {
 }
 
 type cliStyles struct {
-	plain     bool
-	theme     theme.Theme
-	wordmark  string
-	tagline   lipgloss.Style
-	section   lipgloss.Style
-	command   lipgloss.Style
-	flag      lipgloss.Style
-	desc      lipgloss.Style
-	errPrefix lipgloss.Style
-	errText   lipgloss.Style
-	version   lipgloss.Style
+	plain      bool
+	theme      theme.Theme
+	wordmark   string
+	tagline    lipgloss.Style
+	section    lipgloss.Style
+	command    lipgloss.Style
+	flag       lipgloss.Style
+	desc       lipgloss.Style
+	errPrefix  lipgloss.Style
+	warnPrefix lipgloss.Style
+	errText    lipgloss.Style
+	version    lipgloss.Style
 }
 
 // resolveCLIStyles resolves independent color and glyph axes:
@@ -69,33 +70,35 @@ func resolveCLIStyles(opts cliOutputOpts) cliStyles {
 	if th.IsNoColor() {
 		plain := lipgloss.NewStyle()
 		return cliStyles{
-			plain:     true,
-			theme:     th,
-			wordmark:  "tracepipe",
-			tagline:   plain,
-			section:   plain,
-			command:   plain,
-			flag:      plain,
-			desc:      plain,
-			errPrefix: plain,
-			errText:   plain,
-			version:   plain,
+			plain:      true,
+			theme:      th,
+			wordmark:   "tracepipe",
+			tagline:    plain,
+			section:    plain,
+			command:    plain,
+			flag:       plain,
+			desc:       plain,
+			errPrefix:  plain,
+			warnPrefix: plain,
+			errText:    plain,
+			version:    plain,
 		}
 	}
 
 	p := th.Palette
 	return cliStyles{
-		plain:     false,
-		theme:     th,
-		wordmark:  th.RenderBoldGradientText("tracepipe", p.Primary, p.Secondary, nil),
-		tagline:   lipgloss.NewStyle().Foreground(p.FgMoreSubtle),
-		section:   lipgloss.NewStyle().Bold(true).Foreground(p.Primary),
-		command:   lipgloss.NewStyle().Foreground(p.FgBase),
-		flag:      lipgloss.NewStyle().Bold(true).Foreground(p.Accent),
-		desc:      lipgloss.NewStyle().Foreground(p.FgSubtle),
-		errPrefix: lipgloss.NewStyle().Bold(true).Foreground(p.Destructive),
-		errText:   lipgloss.NewStyle().Foreground(p.FgBase),
-		version:   lipgloss.NewStyle().Foreground(p.FgSubtle),
+		plain:      false,
+		theme:      th,
+		wordmark:   th.RenderBoldGradientText("tracepipe", p.Primary, p.Secondary, nil),
+		tagline:    lipgloss.NewStyle().Foreground(p.FgMoreSubtle),
+		section:    lipgloss.NewStyle().Bold(true).Foreground(p.Primary),
+		command:    lipgloss.NewStyle().Foreground(p.FgBase),
+		flag:       lipgloss.NewStyle().Bold(true).Foreground(p.Accent),
+		desc:       lipgloss.NewStyle().Foreground(p.FgSubtle),
+		errPrefix:  lipgloss.NewStyle().Bold(true).Foreground(p.Destructive),
+		warnPrefix: lipgloss.NewStyle().Bold(true).Foreground(p.Warning),
+		errText:    lipgloss.NewStyle().Foreground(p.FgBase),
+		version:    lipgloss.NewStyle().Foreground(p.FgSubtle),
 	}
 }
 
@@ -144,6 +147,18 @@ func cliFlagDocs() []cliFlagDoc {
 		{
 			spec: "--ascii",
 			desc: "Use ASCII icons and borders instead of Unicode. Overrides TRACEPIPE_ASCII and locale/TERM auto-detection (--ascii=false forces Unicode).",
+		},
+		{
+			spec: "--no-color",
+			desc: "Disable ANSI color and styling (plain zero-ANSI output).",
+		},
+		{
+			spec: "--json",
+			desc: "Emit strict JSON output for headless subcommands (mutually exclusive with --md).",
+		},
+		{
+			spec: "--md",
+			desc: "Emit GitHub-flavored Markdown output for headless subcommands (mutually exclusive with --json).",
 		},
 		{
 			spec: "--help, -h",
@@ -278,6 +293,15 @@ func renderCLIError(msg string, opts cliOutputOpts) string {
 	return st.errPrefix.Render("tracepipe:") + " " + st.errText.Render(cleanMsg) + "\n"
 }
 
+func renderCLIWarning(msg string, opts cliOutputOpts) string {
+	cleanMsg := sanitizeCLIInline(msg)
+	st := resolveCLIStyles(opts)
+	if st.plain {
+		return ingest.StripControl("tracepipe: warning: " + cleanMsg + "\n")
+	}
+	return st.warnPrefix.Render("tracepipe: warning:") + " " + st.errText.Render(cleanMsg) + "\n"
+}
+
 func writeUsage(w io.Writer) {
 	writeUsageWithOpts(w, cliOutputOpts{NoColor: true, ASCII: theme.EnvASCII()})
 }
@@ -301,6 +325,13 @@ func writeCLIError(w io.Writer, msg string, opts cliOutputOpts) {
 		return
 	}
 	_, _ = io.WriteString(w, renderCLIError(msg, opts))
+}
+
+func writeCLIWarning(w io.Writer, msg string, opts cliOutputOpts) {
+	if w == nil {
+		return
+	}
+	_, _ = io.WriteString(w, renderCLIWarning(msg, opts))
 }
 
 // wrapWordsNoMidTokenSplit wraps text at ASCII space boundaries so lines stay
