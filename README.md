@@ -6,9 +6,9 @@
   <a href="https://github.com/aminshahid573/tracepipe/pulls"><img src="https://img.shields.io/badge/PRs-welcome-brightgreen.svg" alt="PRs Welcome"></a>
 </p>
 
-## Trace-first terminal explorer for piped JSON logs.
+## TracePipe
 
-TracePipe is a single-binary TUI that turns mixed-format JSON logs from stdin or files into a cross-service request debugger with a span waterfall. Given one error line, reconstruct the full cross-service request, its span waterfall, and the slow or failing span. Pipe `docker compose logs`, `kubectl logs`, or pass log files directly—no ports, collectors, required config files, or browser.
+A terminal explorer for piped JSON logs. TracePipe is a single-binary TUI that turns mixed-format JSON logs from stdin or files into a cross-service request debugger with a span waterfall. Given one error line, reconstruct the full cross-service request, its span waterfall, and the slow or failing span. Pipe `docker compose logs`, `kubectl logs`, or pass log files directly—no ports, collectors, required config files, or browser.
 
 ## Quick start
 
