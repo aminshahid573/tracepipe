@@ -188,6 +188,14 @@ var cliSubcommandDocs = []cliFlagDoc{
 		desc: "Isolate a trace by exact or unambiguous prefix ID and render its span waterfall.",
 	},
 	{
+		spec: "errors [file...]",
+		desc: "Extract ERROR entries (--svc, --since, --group, --limit, --fail-on-error) as a table, JSON, or Markdown.",
+	},
+	{
+		spec: "stats [file...]",
+		desc: "Summarize stream entries, traces, error rates, per-service latency percentiles, and slowest traces.",
+	},
+	{
 		spec: "diff <base> <target>",
 		desc: "Compare two traces by exact or unambiguous prefix IDs and highlight regressions.",
 	},

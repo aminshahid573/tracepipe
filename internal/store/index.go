@@ -111,6 +111,25 @@ func (idx *CorrelationIndex) TraceCount() int {
 	return len(idx.byTrace)
 }
 
+// TraceIDs returns all distinct live trace IDs currently indexed, sorted
+// ascending.
+func (idx *CorrelationIndex) TraceIDs() []string {
+	if idx == nil || len(idx.byTrace) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(idx.byTrace))
+	for id, q := range idx.byTrace {
+		if q.count > 0 {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	sort.Strings(ids)
+	return ids
+}
+
 // MatchTraceID resolves query against live trace IDs in idx.
 // An exact match always wins and returns (query, nil). Otherwise, all live
 // trace IDs starting with query are collected and sorted ascending:
@@ -408,6 +427,15 @@ func (idx *ErrorIndex) Count() int {
 		return 0
 	}
 	return idx.seqs.count
+}
+
+// Seqs returns a defensive copy of all live error sequence IDs in ascending
+// order, or nil when no errors are indexed.
+func (idx *ErrorIndex) Seqs() []uint64 {
+	if idx == nil || idx.seqs.count == 0 {
+		return nil
+	}
+	return idx.seqs.copyAll()
 }
 
 // Clear removes all indexed error sequence IDs and releases backing memory.

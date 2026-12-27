@@ -277,6 +277,8 @@ func newRootCommand(deps runtimeDeps, customThemes []theme.Theme, themesDir stri
 
 	rootCmd.AddCommand(
 		newTraceCommand(deps, state, customThemes),
+		newErrorsCommand(deps, state, customThemes),
+		newStatsCommand(deps, state, customThemes),
 		newDiffCommand(deps, state, customThemes),
 		newFilterCommand(deps, state, customThemes),
 	)

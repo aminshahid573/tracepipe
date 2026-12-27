@@ -422,6 +422,46 @@ func (s *Store) TraceLen(traceID string) int {
 	return n
 }
 
+// TraceIDs returns all distinct live trace IDs currently indexed in the store,
+// sorted ascending.
+func (s *Store) TraceIDs() []string {
+	s.mu.RLock()
+	ids := s.index.TraceIDs()
+	s.mu.RUnlock()
+	return ids
+}
+
+// ErrorCount returns the number of live ERROR entries currently retained in
+// the ring buffer.
+func (s *Store) ErrorCount() int {
+	s.mu.RLock()
+	n := s.errors.Count()
+	s.mu.RUnlock()
+	return n
+}
+
+// ErrorEntries returns all currently live ERROR entries in ascending stream
+// order, resolved atomically under the store read lock.
+func (s *Store) ErrorEntries() []StoredEntry {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	seqs := s.errors.Seqs()
+	if len(seqs) == 0 {
+		return nil
+	}
+	out := make([]StoredEntry, 0, len(seqs))
+	for _, seq := range seqs {
+		if entry, ok := s.ring.Get(seq); ok {
+			out = append(out, entry)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // ResolveTraceID resolves query against currently live trace IDs in the store.
 // An exact match always wins and returns (query, nil). Otherwise, an
 // unambiguous prefix match returns (matchedID, nil), zero matches return

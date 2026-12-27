@@ -12,7 +12,7 @@ TracePipe runs non-interactively for scripts, CI, and piping. These commands sha
   - `--json`: strict JSON (streaming JSONL for `filter`).
   - `--md`: GitHub-flavored Markdown.
   - `--json` and `--md` are mutually exclusive.
-- **Exit codes**: `0` success (including zero matches), `1` runtime/I/O error, `2` requested trace ID not found or CLI usage error (unknown command/flag, invalid value, conflicting format flags, terminal stdin with no files).
+- **Exit codes**: `0` success (including zero matches), `1` runtime/I/O error or `--fail-on-error` with `total_errors > 0`, `2` requested trace ID not found or CLI usage error (unknown command/flag, invalid value, conflicting format flags, terminal stdin with no files).
 - Shared flags: `--file`, `--buffer`, `--max-bytes`, `--theme`, `--ascii`, `--no-color`, `--json`, `--md`, `--help`.
 
 ## `tracepipe trace <id> [file...]`
@@ -52,6 +52,81 @@ tracepipe trace a94f1c8e --json testdata/spans.jsonl | jq .
       "is_error": true,
       "is_critical": true
     }
+  ]
+}
+```
+
+## `tracepipe errors [file...]`
+
+Extract `ERROR`-level entries across stdin or chronologically merged files.
+
+| Flag | Meaning |
+|---|---|
+| `--svc <name>` | Service name (repeatable or comma-separated) |
+| `--since <duration>` | Go duration (e.g. `15m`, `1h`) relative to the newest entry timestamp |
+| `--group` | Deduplicate by service and normalized message pattern |
+| `--limit <N>` | Maximum number of rows or groups to display |
+| `--fail-on-error` | Exit `1` when `total_errors > 0` (output is still written to `stdout`) |
+
+Default output prints `<N> errors across <M> traces (<svc>: <count>, ...)` followed by an aligned `TIME | SVC | TRACE | DELTA | MESSAGE` table (or `COUNT | SVC | SAMPLE TRACE | MAX DELTA | PATTERN` with `--group`), where `DELTA` and `MAX DELTA` measure the inter-entry timestamp delta from the previous matching error row. Zero errors exits `0` even with `--fail-on-error`.
+
+```sh
+tracepipe errors --since 15m app.log
+tracepipe errors --svc postgres,payment --group --fail-on-error app.log
+cat app.log | tracepipe errors --json | jq .
+tracepipe errors --md app.log worker.json
+```
+
+`--md` emits a summary bullet list and the grouped error table.
+
+`--json` schema:
+
+```json
+{
+  "total_errors": 18,
+  "affected_traces": 4,
+  "by_service": {"postgres": 7, "payment": 5, "orders": 4, "api-gateway": 2},
+  "groups": [
+    {
+      "pattern": "slow seq scan on order_items (missing index)",
+      "count": 2,
+      "service": "postgres",
+      "sample_trace_id": "0e5d...1b",
+      "max_delta_ms": 613
+    }
+  ],
+  "entries": []
+}
+```
+
+## `tracepipe stats [file...]`
+
+Summarize all ingested entries with overall totals, per-service latency percentiles, and the top 3 slowest traces.
+
+Default output prints `entries: <N> · traces: <T> · errors: <E> (<pct>%) · window: <dur>`, a per-service table (`SVC | ENTRIES | ERR | ERR% | P50 | P95 | MAX`), and the top 3 slowest traces (`TRACE | TOTAL | SPANS | ERR | ROOT MESSAGE`).
+
+```sh
+tracepipe stats app.log worker.json
+cat app.log | tracepipe stats --json | jq .
+tracepipe stats --md app.log
+```
+
+`--md` emits both the per-service table and the top 3 slowest traces table.
+
+`--json` schema:
+
+```json
+{
+  "window_seconds": 60,
+  "total_entries": 206,
+  "total_traces": 33,
+  "error_count": 18,
+  "error_rate_pct": 8.7,
+  "services": [
+    {"name": "postgres", "entries": 54, "errors": 7, "p50_ms": 34, "p95_ms": 613, "max_ms": 662}
+  ],
+  "slowest_traces": [
+    {"trace_id": "76f3cc95...", "total_ms": 803, "spans": 7, "errors": 3, "root_message": "POST /v1/checkout failed"}
   ]
 }
 ```

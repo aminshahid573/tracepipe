@@ -302,11 +302,36 @@ func (t *SlowTracker) removePending(node *pendingTraceNode) {
 	node.next = nil
 }
 
+// PercentileDuration returns the pct-th percentile (0..100) from a
+// non-decreasing slice of durations using exact nearest-rank indexing:
+// idx = ceil(pct/100 * n) - 1 = (pct*n + 99)/100 - 1.
+// Returns 0 if sorted is empty.
+func PercentileDuration(sorted []time.Duration, pct int) time.Duration {
+	n := len(sorted)
+	if n == 0 {
+		return 0
+	}
+	if pct <= 0 {
+		return sorted[0]
+	}
+	if pct >= 100 {
+		return sorted[n-1]
+	}
+	rankIdx := (pct*n+99)/100 - 1
+	if rankIdx < 0 {
+		rankIdx = 0
+	}
+	if rankIdx >= n {
+		rankIdx = n - 1
+	}
+	return sorted[rankIdx]
+}
+
 // Snapshot returns a read-only SlowStats snapshot over the current rolling
 // window of completed traces. Safe to call under an RLock.
 //
-// When CompletedTraces >= MinSlowTraces, P95 is computed using exact
-// nearest-rank indexing: idx = ceil(0.95 * n) - 1 = (95*n + 99)/100 - 1.
+// When CompletedTraces >= MinSlowTraces, P95 is computed using
+// PercentileDuration (exact nearest-rank indexing).
 func (t *SlowTracker) Snapshot() SlowStats {
 	if t == nil || t.completedCnt == 0 {
 		return SlowStats{}
@@ -326,16 +351,9 @@ func (t *SlowTracker) Snapshot() SlowStats {
 	}
 	slices.Sort(durs)
 
-	rankIdx := (95*n+99)/100 - 1
-	if rankIdx < 0 {
-		rankIdx = 0
-	}
-	if rankIdx >= n {
-		rankIdx = n - 1
-	}
 	return SlowStats{
 		CompletedTraces: n,
-		P95:             durs[rankIdx],
+		P95:             PercentileDuration(durs, 95),
 		Ready:           true,
 	}
 }
