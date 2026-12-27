@@ -17,6 +17,7 @@ import (
 
 	"github.com/aminshahid573/tracepipe/internal/config"
 	"github.com/aminshahid573/tracepipe/internal/demo"
+	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/theme"
@@ -981,7 +982,36 @@ func TestRunASCIIFlagPrecedenceAndOrthogonalToNoColor(t *testing.T) {
 	}
 }
 
+func countDemoBackfillEntries() int {
+	g := demo.New(demo.Config{Seed: 1})
+	grouper := ingest.NewGrouper()
+	var lineNum int64
+	count := 0
+	for _, lines := range g.InitialBatches() {
+		for _, raw := range lines {
+			lineNum++
+			line := ingest.Line{
+				Text:    ingest.StripLineControl(raw),
+				Raw:     raw,
+				LineNum: lineNum,
+			}
+			count += len(grouper.Push(line))
+		}
+		count += len(grouper.Flush())
+	}
+	return count
+}
+
 func TestRunDemoModeAllowsTerminalStdinAndPopulatesStoreFast(t *testing.T) {
+	// Compute the exact grouped entry count of the 22-trace initial backfill
+	// before starting the startup timer so we wait for all backfill entries
+	// (including the second-to-last trace's grouped Go panic stack) rather than
+	// snapshotting a partial IngestQueue.drainLoop flush.
+	wantEntries := countDemoBackfillEntries()
+	if wantEntries < 80 {
+		t.Fatalf("countDemoBackfillEntries() = %d, want >= 80", wantEntries)
+	}
+
 	start := time.Now()
 	var (
 		gotMode    ui.SourceMode
@@ -1004,7 +1034,7 @@ func TestRunDemoModeAllowsTerminalStdinAndPopulatesStoreFast(t *testing.T) {
 		st := um.Store()
 		deadline := time.Now().Add(2 * time.Second)
 		for time.Now().Before(deadline) {
-			if st.Len() >= 80 {
+			if st.Len() >= wantEntries {
 				populateAt = time.Since(start)
 				break
 			}
