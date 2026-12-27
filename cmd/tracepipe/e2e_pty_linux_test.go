@@ -142,12 +142,25 @@ func drainPTYMaster(master *os.File) *syncedBuffer {
 	return out
 }
 
+// ptyTestEnv isolates PTY child processes from the developer's optional
+// config.toml and NO_COLOR setting so tests always start from defaults.
+func ptyTestEnv(t *testing.T, extra ...string) []string {
+	t.Helper()
+	dir := t.TempDir()
+	env := append(envWithoutNoColor(os.Environ()),
+		"XDG_CONFIG_HOME="+dir,
+		"HOME="+dir,
+	)
+	return append(env, extra...)
+}
+
 func TestE2EPTYStdinIsTerminalPrintsUsage(t *testing.T) {
 	master, slave := openPTY(t)
 	_ = drainPTYMaster(master)
 	bin := buildTestBinary(t)
 
 	cmd := exec.Command(bin)
+	cmd.Env = ptyTestEnv(t)
 	cmd.Stdin = slave
 	cmd.Stdout = slave
 	var stderr bytes.Buffer
@@ -180,6 +193,7 @@ func TestE2EPTYPipedStdinEOFThenQuitRestoresTerminal(t *testing.T) {
 	}
 
 	cmd := exec.Command(bin)
+	cmd.Env = ptyTestEnv(t)
 	cmd.Stdin = bytes.NewReader(fixtureBytes)
 	cmd.Stdout = slave
 	var stderr bytes.Buffer
@@ -257,6 +271,7 @@ func TestE2EPTYFileModeCtrlCRestoresTerminal(t *testing.T) {
 	zapPath := filepath.Join("..", "..", "testdata", "zap.jsonl")
 
 	cmd := exec.Command(bin, "--file", slogPath, zapPath)
+	cmd.Env = ptyTestEnv(t)
 	cmd.Stdin = slave
 	cmd.Stdout = slave
 	var stderr bytes.Buffer
@@ -328,6 +343,7 @@ func TestE2EPTYSIGTERMRestoresTerminal(t *testing.T) {
 	}
 
 	cmd := exec.Command(bin)
+	cmd.Env = ptyTestEnv(t)
 	cmd.Stdin = pr
 	cmd.Stdout = slave
 	var stderr bytes.Buffer
@@ -371,7 +387,7 @@ func TestE2EPTYExplicitThemeOverridesNoColorEnv(t *testing.T) {
 
 	slogFixture := filepath.Join("..", "..", "testdata", "slog.jsonl")
 	cmd := exec.Command(bin, "--theme", "nostromo", slogFixture)
-	cmd.Env = append(envWithoutNoColor(os.Environ()), "NO_COLOR=1", "TERM=xterm-256color", "COLORTERM=truecolor")
+	cmd.Env = ptyTestEnv(t, "NO_COLOR=1", "TERM=xterm-256color", "COLORTERM=truecolor")
 	cmd.Stdin = slave
 	cmd.Stdout = slave
 	var stderr bytes.Buffer
@@ -428,6 +444,7 @@ func TestE2EPTYDemoModeRendersLiveAndQuitsCleanly(t *testing.T) {
 
 	// Stdin is the PTY slave (a terminal), proving --demo runs without piped input.
 	cmd := exec.Command(bin, "--demo")
+	cmd.Env = ptyTestEnv(t)
 	cmd.Stdin = slave
 	cmd.Stdout = slave
 	var stderr bytes.Buffer
