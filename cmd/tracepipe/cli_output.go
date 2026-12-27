@@ -34,17 +34,18 @@ type cliOutputOpts struct {
 }
 
 type cliStyles struct {
-	plain     bool
-	theme     theme.Theme
-	wordmark  string
-	tagline   lipgloss.Style
-	section   lipgloss.Style
-	command   lipgloss.Style
-	flag      lipgloss.Style
-	desc      lipgloss.Style
-	errPrefix lipgloss.Style
-	errText   lipgloss.Style
-	version   lipgloss.Style
+	plain      bool
+	theme      theme.Theme
+	wordmark   string
+	tagline    lipgloss.Style
+	section    lipgloss.Style
+	command    lipgloss.Style
+	flag       lipgloss.Style
+	desc       lipgloss.Style
+	errPrefix  lipgloss.Style
+	warnPrefix lipgloss.Style
+	errText    lipgloss.Style
+	version    lipgloss.Style
 }
 
 // resolveCLIStyles resolves independent color and glyph axes:
@@ -69,33 +70,35 @@ func resolveCLIStyles(opts cliOutputOpts) cliStyles {
 	if th.IsNoColor() {
 		plain := lipgloss.NewStyle()
 		return cliStyles{
-			plain:     true,
-			theme:     th,
-			wordmark:  "tracepipe",
-			tagline:   plain,
-			section:   plain,
-			command:   plain,
-			flag:      plain,
-			desc:      plain,
-			errPrefix: plain,
-			errText:   plain,
-			version:   plain,
+			plain:      true,
+			theme:      th,
+			wordmark:   "tracepipe",
+			tagline:    plain,
+			section:    plain,
+			command:    plain,
+			flag:       plain,
+			desc:       plain,
+			errPrefix:  plain,
+			warnPrefix: plain,
+			errText:    plain,
+			version:    plain,
 		}
 	}
 
 	p := th.Palette
 	return cliStyles{
-		plain:     false,
-		theme:     th,
-		wordmark:  th.RenderBoldGradientText("tracepipe", p.Primary, p.Secondary, nil),
-		tagline:   lipgloss.NewStyle().Foreground(p.FgMoreSubtle),
-		section:   lipgloss.NewStyle().Bold(true).Foreground(p.Primary),
-		command:   lipgloss.NewStyle().Foreground(p.FgBase),
-		flag:      lipgloss.NewStyle().Bold(true).Foreground(p.Accent),
-		desc:      lipgloss.NewStyle().Foreground(p.FgSubtle),
-		errPrefix: lipgloss.NewStyle().Bold(true).Foreground(p.Destructive),
-		errText:   lipgloss.NewStyle().Foreground(p.FgBase),
-		version:   lipgloss.NewStyle().Foreground(p.FgSubtle),
+		plain:      false,
+		theme:      th,
+		wordmark:   th.RenderBoldGradientText("tracepipe", p.Primary, p.Secondary, nil),
+		tagline:    lipgloss.NewStyle().Foreground(p.FgMoreSubtle),
+		section:    lipgloss.NewStyle().Bold(true).Foreground(p.Primary),
+		command:    lipgloss.NewStyle().Foreground(p.FgBase),
+		flag:       lipgloss.NewStyle().Bold(true).Foreground(p.Accent),
+		desc:       lipgloss.NewStyle().Foreground(p.FgSubtle),
+		errPrefix:  lipgloss.NewStyle().Bold(true).Foreground(p.Destructive),
+		warnPrefix: lipgloss.NewStyle().Bold(true).Foreground(p.Warning),
+		errText:    lipgloss.NewStyle().Foreground(p.FgBase),
+		version:    lipgloss.NewStyle().Foreground(p.FgSubtle),
 	}
 }
 
@@ -126,6 +129,10 @@ func cliFlagDocs() []cliFlagDoc {
 			desc: "Stream realistic mixed-service demo logs (ignores stdin; cannot be combined with input files).",
 		},
 		{
+			spec: "--no-tui",
+			desc: "Stream headless filter output to stdout instead of launching the TUI (supports --json, --md, --no-color).",
+		},
+		{
 			spec: "--file <path>",
 			desc: "Read log file to EOF (repeatable; ignores stdin). Combined with positional files, --file paths precede positional paths when breaking chronological ties.",
 		},
@@ -146,6 +153,18 @@ func cliFlagDocs() []cliFlagDoc {
 			desc: "Use ASCII icons and borders instead of Unicode. Overrides TRACEPIPE_ASCII and locale/TERM auto-detection (--ascii=false forces Unicode).",
 		},
 		{
+			spec: "--no-color",
+			desc: "Disable ANSI color and styling (plain zero-ANSI output).",
+		},
+		{
+			spec: "--json",
+			desc: "Emit strict JSON output for headless subcommands (mutually exclusive with --md).",
+		},
+		{
+			spec: "--md",
+			desc: "Emit GitHub-flavored Markdown output for headless subcommands (mutually exclusive with --json).",
+		},
+		{
 			spec: "--help, -h",
 			desc: "Show this help message and exit.",
 		},
@@ -161,6 +180,33 @@ var cliUsageCommands = []string{
 	"tracepipe [flags] <file> [file...]",
 	"tracepipe --file <path> [--file <path>...]",
 	"tracepipe --demo [flags]",
+}
+
+var cliSubcommandDocs = []cliFlagDoc{
+	{
+		spec: "trace <id> [file...]",
+		desc: "Isolate a trace by exact or unambiguous prefix ID and render its span waterfall.",
+	},
+	{
+		spec: "errors [file...]",
+		desc: "Extract ERROR entries (--svc, --since, --group, --limit, --fail-on-error) as a table, JSON, or Markdown.",
+	},
+	{
+		spec: "stats [file...]",
+		desc: "Summarize stream entries, traces, error rates, per-service latency percentiles, and slowest traces.",
+	},
+	{
+		spec: "diff <base> <target>",
+		desc: "Compare two traces by exact or unambiguous prefix IDs and highlight regressions.",
+	},
+	{
+		spec: "filter [file...]",
+		desc: "Stream filtered entries (--svc, --lvl, --trace, --min-delta, --grep, --expr) as styled rows, plain text, JSONL, or Markdown.",
+	},
+	{
+		spec: "completion <shell>",
+		desc: "Generate shell completion script for bash, zsh, or fish.",
+	},
 }
 
 func renderUsage(opts cliOutputOpts) string {
@@ -207,25 +253,25 @@ func renderUsage(opts cliOutputOpts) string {
 		b.WriteByte('\n')
 	}
 
-	b.WriteByte('\n')
-	b.WriteString(st.section.Render("Flags:"))
-	b.WriteByte('\n')
-
-	docs := cliFlagDocs()
-	if stacked {
-		descW := opts.Width - 4
-		for _, f := range docs {
-			b.WriteString("  ")
-			b.WriteString(st.flag.Render(f.spec))
-			b.WriteByte('\n')
-			lines := wrapWordsNoMidTokenSplit(f.desc, descW)
-			for _, line := range lines {
-				b.WriteString("    ")
-				b.WriteString(st.desc.Render(line))
+	writeDocSection := func(title string, docs []cliFlagDoc) {
+		b.WriteByte('\n')
+		b.WriteString(st.section.Render(title))
+		b.WriteByte('\n')
+		if stacked {
+			descW := opts.Width - 4
+			for _, f := range docs {
+				b.WriteString("  ")
+				b.WriteString(st.flag.Render(f.spec))
 				b.WriteByte('\n')
+				lines := wrapWordsNoMidTokenSplit(f.desc, descW)
+				for _, line := range lines {
+					b.WriteString("    ")
+					b.WriteString(st.desc.Render(line))
+					b.WriteByte('\n')
+				}
 			}
+			return
 		}
-	} else {
 		descW := opts.Width - (2 + cliFlagColWidth)
 		if descW > cliMaxDescWidth {
 			descW = cliMaxDescWidth
@@ -253,6 +299,9 @@ func renderUsage(opts cliOutputOpts) string {
 		}
 	}
 
+	writeDocSection("Commands:", cliSubcommandDocs)
+	writeDocSection("Flags:", cliFlagDocs())
+
 	out := b.String()
 	if st.plain {
 		return ingest.StripControl(out)
@@ -278,6 +327,15 @@ func renderCLIError(msg string, opts cliOutputOpts) string {
 	return st.errPrefix.Render("tracepipe:") + " " + st.errText.Render(cleanMsg) + "\n"
 }
 
+func renderCLIWarning(msg string, opts cliOutputOpts) string {
+	cleanMsg := sanitizeCLIInline(msg)
+	st := resolveCLIStyles(opts)
+	if st.plain {
+		return ingest.StripControl("tracepipe: warning: " + cleanMsg + "\n")
+	}
+	return st.warnPrefix.Render("tracepipe: warning:") + " " + st.errText.Render(cleanMsg) + "\n"
+}
+
 func writeUsage(w io.Writer) {
 	writeUsageWithOpts(w, cliOutputOpts{NoColor: true, ASCII: theme.EnvASCII()})
 }
@@ -301,6 +359,13 @@ func writeCLIError(w io.Writer, msg string, opts cliOutputOpts) {
 		return
 	}
 	_, _ = io.WriteString(w, renderCLIError(msg, opts))
+}
+
+func writeCLIWarning(w io.Writer, msg string, opts cliOutputOpts) {
+	if w == nil {
+		return
+	}
+	_, _ = io.WriteString(w, renderCLIWarning(msg, opts))
 }
 
 // wrapWordsNoMidTokenSplit wraps text at ASCII space boundaries so lines stay

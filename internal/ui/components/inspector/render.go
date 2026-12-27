@@ -89,7 +89,7 @@ func (m Model) Render() (content string, x, y int) {
 
 		titleInfo = m.rawTitleInfo(offset, end, total, hOff, lay.BodyW)
 		toggleDesc := "json"
-		if !m.entry.Entry.IsJSON {
+		if !m.entry.Entry.HasStructuredFields() {
 			toggleDesc = "details"
 		}
 		hints = []overlays.Hint{
@@ -146,7 +146,7 @@ func (m Model) PlainText() string {
 	modeTag := "JSON"
 	if m.mode == ModeRaw {
 		modeTag = "RAW"
-	} else if !e.IsJSON {
+	} else if !e.HasStructuredFields() {
 		modeTag = "DETAILS"
 	}
 	fmt.Fprintf(&b, "Inspector [%s]\n", modeTag)
@@ -184,7 +184,7 @@ func (m Model) PlainText() string {
 			fmt.Fprintf(&b, "Trace: %s\n", cleanTrace)
 		}
 	}
-	if e.IsJSON {
+	if e.HasStructuredFields() {
 		b.WriteString("\nJSON\n")
 		tokenLines, trunc := formatJSONTokenLines(e.Fields, maxJSONLogicalLines)
 		for _, tl := range tokenLines {
@@ -212,7 +212,7 @@ func (m Model) PlainText() string {
 
 func (m Model) formattedTitleInfo(offset, end, total int) string {
 	tag := "JSON"
-	if !m.entry.Entry.IsJSON {
+	if !m.entry.Entry.HasStructuredFields() {
 		tag = "DETAILS"
 	}
 	if total > m.formattedLayout.BodyH && end > offset {
@@ -464,9 +464,9 @@ func (m Model) buildFormattedLines(width int) ([]string, bool) {
 		})
 	}
 
-	// 2. Highlighted JSON or non-JSON message.
+	// 2. Highlighted JSON (for JSON and logfmt) or non-JSON message.
 	appendBlank()
-	if e.IsJSON {
+	if e.HasStructuredFields() {
 		appendSection("JSON")
 		jsonTokenLines, jsonTrunc := formatJSONTokenLines(e.Fields, maxJSONLogicalLines)
 		for _, tl := range jsonTokenLines {

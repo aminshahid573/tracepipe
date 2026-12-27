@@ -58,3 +58,24 @@ http.status>=500 http.method=POST
 duration>=250ms trace:a94f
 !level:debug "connection refused"
 ```
+
+## Headless filtering (`tracepipe filter`)
+
+Run the same filter engine non-interactively over stdin or merged files:
+
+| Flag | Description |
+|---|---|
+| `--svc <name>` | Exact service name (repeatable or comma-separated) |
+| `--lvl <level>` | Level name (`debug`, `info`, `warn`, `error`; repeatable or comma-separated) |
+| `--trace <prefix>` | Correlation/trace ID or prefix |
+| `--min-delta <ms>` | Minimum rendered inter-entry delta in integer milliseconds |
+| `--grep <regex>` | Go RE2 regular expression or plain substring |
+| `--expr <expression>` | Structured v1 filter expression (same syntax as `f`, including `duration>=500ms`) |
+
+All supplied flags and `--expr` combine with AND semantics. Use `--json` for live streaming JSONL, `--md` for a Markdown table, or `--no-color` for plain text. Bare `tracepipe --no-tui [file...]` streams unfiltered headless output with the same format flags.
+
+```sh
+kubectl logs -f api | tracepipe filter --lvl err --json | jq .
+tracepipe filter --svc payment --grep 'timeout|refused' app.log
+tracepipe filter --min-delta 500 --expr 'status>=500' app.log worker.json
+```

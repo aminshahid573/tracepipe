@@ -1,6 +1,6 @@
 # Keybindings
 
-Press `?` anywhere in the UI to view active keybindings.
+Press `?` anywhere in the UI to view active keybindings. Headless commands (`tracepipe filter`, `tracepipe --no-tui`, `tracepipe trace`, `tracepipe diff`) run non-interactively and do not bind keys.
 
 ## Navigation
 
@@ -85,6 +85,7 @@ Press `ctrl+p` from any view to fuzzy-search all commands.
 | Pause / Resume | `space` |
 | Copy Line | `y` |
 | Copy Trace | `Y` |
+| Copy Trace as Markdown | — |
 | Export JSONL | `x` |
 | Pin Field Column | `p` |
 | Next Error | `n` |

@@ -328,7 +328,7 @@ func sanitizeFilenameID(id string) string {
 // JSON object line (without trailing newline) so every exported line parses as
 // valid JSONL. It never mutates e.Fields.
 func formatEntryForJSONL(e parser.Entry) (string, error) {
-	if e.IsJSON {
+	if e.HasStructuredFields() {
 		clean := sanitizeJSONMap(e.Fields)
 		if clean == nil {
 			clean = map[string]any{}

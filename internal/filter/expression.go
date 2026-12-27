@@ -478,6 +478,13 @@ func parseExprDuration(s string) (time.Duration, bool) {
 	return d, true
 }
 
+// ParseLevel parses a level name or alias (e.g. "debug", "dbg", "info", "inf",
+// "warn", "warning", "wrn", "error", "err", "fatal", "panic", or numeric
+// pino/Bunyan levels 10-60) into a normalized parser.Level.
+func ParseLevel(s string) (parser.Level, bool) {
+	return parseExprLevel(s)
+}
+
 func parseExprLevel(s string) (parser.Level, bool) {
 	u := strings.ToUpper(strings.TrimSpace(s))
 	switch u {

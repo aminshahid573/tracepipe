@@ -2,6 +2,7 @@ package store
 
 import (
 	"sort"
+	"strings"
 
 	"github.com/aminshahid573/tracepipe/internal/parser"
 )
@@ -108,6 +109,55 @@ func (idx *CorrelationIndex) TraceCount() int {
 		return 0
 	}
 	return len(idx.byTrace)
+}
+
+// TraceIDs returns all distinct live trace IDs currently indexed, sorted
+// ascending.
+func (idx *CorrelationIndex) TraceIDs() []string {
+	if idx == nil || len(idx.byTrace) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(idx.byTrace))
+	for id, q := range idx.byTrace {
+		if q.count > 0 {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// MatchTraceID resolves query against live trace IDs in idx.
+// An exact match always wins and returns (query, nil). Otherwise, all live
+// trace IDs starting with query are collected and sorted ascending:
+//   - single match: returns (match, nil)
+//   - zero matches (or empty query): returns ("", nil)
+//   - multiple matches: returns ("", sortedMatches)
+func (idx *CorrelationIndex) MatchTraceID(query string) (matched string, ambiguous []string) {
+	if idx == nil || query == "" || len(idx.byTrace) == 0 {
+		return "", nil
+	}
+	if q, ok := idx.byTrace[query]; ok && q.count > 0 {
+		return query, nil
+	}
+	var matches []string
+	for id, q := range idx.byTrace {
+		if q.count > 0 && strings.HasPrefix(id, query) {
+			matches = append(matches, id)
+		}
+	}
+	switch len(matches) {
+	case 0:
+		return "", nil
+	case 1:
+		return matches[0], nil
+	default:
+		sort.Strings(matches)
+		return "", matches
+	}
 }
 
 // Clear removes all indexed trace IDs and releases backing map memory.
@@ -377,6 +427,15 @@ func (idx *ErrorIndex) Count() int {
 		return 0
 	}
 	return idx.seqs.count
+}
+
+// Seqs returns a defensive copy of all live error sequence IDs in ascending
+// order, or nil when no errors are indexed.
+func (idx *ErrorIndex) Seqs() []uint64 {
+	if idx == nil || idx.seqs.count == 0 {
+		return nil
+	}
+	return idx.seqs.copyAll()
 }
 
 // Clear removes all indexed error sequence IDs and releases backing memory.

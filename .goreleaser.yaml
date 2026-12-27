@@ -36,6 +36,11 @@ archives:
 checksum:
   name_template: "checksums.txt"
 
+release:
+  extra_files:
+    - glob: ./scripts/install.sh
+      name_template: install.sh
+
 changelog:
   sort: asc
   filters:
@@ -70,5 +75,6 @@ brews:
     license: MIT
     install: |
       bin.install "tracepipe"
+      generate_completions_from_executable(bin/"tracepipe", "completion")
     test: |
       assert_match "tracepipe", shell_output("#{bin}/tracepipe --version")

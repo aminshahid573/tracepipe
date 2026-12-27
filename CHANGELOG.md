@@ -2,14 +2,27 @@
 
 All notable changes to TracePipe are documented in this file.
 
-## [Unreleased]
+## [1.1.0] - Unreleased
 
 ### Added
 
+- Headless CLI subcommands for scripts, CI, and piping with TTY styling, plain zero-ANSI output (when piped, `--no-color`, or `NO_COLOR`), strict `--json`, and GitHub-flavored `--md`:
+  - `trace <id>` for exact or prefix trace isolation, waterfall rendering, critical path, and fallback notes.
+  - `diff <base> <target>` for comparing two traces and highlighting latency regressions and error changes.
+  - `errors` (`--svc`, `--since`, `--group`, `--limit`, `--fail-on-error`) for error summaries, pattern grouping, and CI exit codes.
+  - `stats` for stream totals, per-service latency percentiles (`p50`/`p95`/`max`), and top 3 slowest traces.
+  - `filter` (`--svc`, `--lvl`, `--trace`, `--min-delta`, `--grep`, `--expr`) and root `--no-tui` for streaming filtered rows and JSONL.
+- Auto-detection and parsing for `logfmt` (`key=value`) log lines alongside JSON loggers.
+- **Copy Trace as Markdown** action in the `ctrl+p` command palette.
 - GitHub Actions CI workflow running formatting, `go vet`, race tests, and `CGO_ENABLED=0` cross-builds across Linux, macOS, and Windows (`amd64`, `arm64`).
 - Repository community files, issue forms, pull request template, and user documentation.
 
-## [1.0.0] - Unreleased
+### Changed
+
+- Migrated CLI flag and command dispatch to Cobra while preserving all v1 TUI flags, usage output, and exit codes, and added global `--no-color`, `--json`, and `--md` flags.
+- Debounced live filter and search updates in the TUI to keep typing responsive on large buffers.
+
+## [1.0.0] - 2026-12-27
 
 ### Added
 

@@ -45,6 +45,17 @@ func ErrorsOnly() LevelFilter {
 	}
 }
 
+// OnlyLevels returns a LevelFilter enabling only the recognized severity levels
+// in levels. If no recognized levels are provided, all levels are disabled
+// (NoneEnabled() == true).
+func OnlyLevels(levels ...parser.Level) LevelFilter {
+	f := LevelFilter{disabled: levelBitsAll}
+	for _, lvl := range levels {
+		f = f.Set(lvl, true)
+	}
+	return f
+}
+
 // Active reports whether at least one of DEBUG, INFO, WARN, or ERROR is
 // disabled.
 func (f LevelFilter) Active() bool {
@@ -206,4 +217,35 @@ func And(matchers ...Matcher) Matcher {
 	default:
 		return andMatcher(nonNil)
 	}
+}
+
+// TracePrefixFilter matches entries whose correlation ID (Entry.TraceID)
+// equals or starts with Prefix. An empty Prefix is inactive and matches every
+// entry.
+type TracePrefixFilter struct {
+	prefix string
+}
+
+// NewTracePrefixFilter constructs a TracePrefixFilter for prefix.
+func NewTracePrefixFilter(prefix string) TracePrefixFilter {
+	return TracePrefixFilter{prefix: prefix}
+}
+
+// Active reports whether f has a non-empty trace prefix configured.
+func (f TracePrefixFilter) Active() bool {
+	return f.prefix != ""
+}
+
+// Prefix returns the configured trace ID prefix.
+func (f TracePrefixFilter) Prefix() string {
+	return f.prefix
+}
+
+// MatchEntry implements Matcher. When Active() is true, MatchEntry returns
+// true only when entry.TraceID is non-empty and starts with Prefix.
+func (f TracePrefixFilter) MatchEntry(entry parser.Entry) bool {
+	if !f.Active() {
+		return true
+	}
+	return entry.TraceID != "" && strings.HasPrefix(entry.TraceID, f.prefix)
 }

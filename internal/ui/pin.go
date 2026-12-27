@@ -125,7 +125,7 @@ func discoverFieldOptions(selEntry store.StoredEntry, hasSel bool, recent []stor
 
 	// Walk the selected entry first so its keys always have priority within
 	// pinDiscoverMaxKeys and capture immediate value previews.
-	if hasSel && selEntry.Entry.IsJSON && len(selEntry.Entry.Fields) > 0 {
+	if hasSel && selEntry.Entry.HasStructuredFields() && len(selEntry.Entry.Fields) > 0 {
 		walkEntryFields(selEntry.Entry.Fields, "", 1, true, byKey)
 	}
 
@@ -137,7 +137,7 @@ func discoverFieldOptions(selEntry store.StoredEntry, hasSel bool, recent []stor
 			continue
 		}
 		count++
-		if !e.Entry.IsJSON || len(e.Entry.Fields) == 0 {
+		if !e.Entry.HasStructuredFields() || len(e.Entry.Fields) == 0 {
 			continue
 		}
 		walkEntryFields(e.Entry.Fields, "", 1, false, byKey)

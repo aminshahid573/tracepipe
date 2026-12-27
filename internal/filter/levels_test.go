@@ -203,6 +203,69 @@ func TestAndMatcherCompositionAndShortCircuit(t *testing.T) {
 	}
 }
 
+func TestParseLevelOnlyLevelsAndTracePrefixFilter(t *testing.T) {
+	levelCases := []struct {
+		raw  string
+		want parser.Level
+		ok   bool
+	}{
+		{"dbg", parser.LevelDebug, true},
+		{"DEBUG", parser.LevelDebug, true},
+		{"trace", parser.LevelDebug, true},
+		{"inf", parser.LevelInfo, true},
+		{"info", parser.LevelInfo, true},
+		{"wrn", parser.LevelWarn, true},
+		{"warning", parser.LevelWarn, true},
+		{"err", parser.LevelError, true},
+		{"ERROR", parser.LevelError, true},
+		{"fatal", parser.LevelError, true},
+		{"", parser.LevelUnknown, false},
+		{"bogus", parser.LevelUnknown, false},
+	}
+	for _, tc := range levelCases {
+		got, ok := ParseLevel(tc.raw)
+		if got != tc.want || ok != tc.ok {
+			t.Errorf("ParseLevel(%q) = (%v, %v), want (%v, %v)", tc.raw, got, ok, tc.want, tc.ok)
+		}
+	}
+
+	if f := OnlyLevels(); !f.NoneEnabled() {
+		t.Fatalf("OnlyLevels() should have NoneEnabled() == true, got %+v", f)
+	}
+	if f := OnlyLevels(parser.LevelError); !f.Equal(ErrorsOnly()) {
+		t.Fatalf("OnlyLevels(ERROR) != ErrorsOnly()")
+	}
+	we := OnlyLevels(parser.LevelWarn, parser.LevelError)
+	if !we.MatchEntry(parser.Entry{Level: parser.LevelWarn}) ||
+		!we.MatchEntry(parser.Entry{Level: parser.LevelError}) ||
+		we.MatchEntry(parser.Entry{Level: parser.LevelInfo}) ||
+		we.MatchEntry(parser.Entry{Level: parser.LevelUnknown}) {
+		t.Fatalf("OnlyLevels(WARN, ERROR) matched unexpected levels")
+	}
+
+	// TracePrefixFilter: inactive matches all; active matches exact or prefix.
+	var zeroTP TracePrefixFilter
+	if zeroTP.Active() || !zeroTP.MatchEntry(parser.Entry{}) {
+		t.Fatal("zero TracePrefixFilter should be inactive and match all")
+	}
+	tp := NewTracePrefixFilter("76f3cc95")
+	if !tp.Active() || tp.Prefix() != "76f3cc95" {
+		t.Fatalf("TracePrefixFilter state unexpected: active=%v prefix=%q", tp.Active(), tp.Prefix())
+	}
+	if !tp.MatchEntry(parser.Entry{TraceID: "76f3cc95"}) {
+		t.Error("TracePrefixFilter should match exact ID")
+	}
+	if !tp.MatchEntry(parser.Entry{TraceID: "76f3cc95746c1855"}) {
+		t.Error("TracePrefixFilter should match prefix")
+	}
+	if tp.MatchEntry(parser.Entry{TraceID: "f689aabb"}) || tp.MatchEntry(parser.Entry{TraceID: ""}) {
+		t.Error("TracePrefixFilter matched non-matching or empty TraceID")
+	}
+	if tp.MatchEntry(parser.Entry{TraceID: "xx76f3cc95"}) {
+		t.Error("TracePrefixFilter must match prefix only, not substring")
+	}
+}
+
 func BenchmarkLevelFilter100k(b *testing.B) {
 	entries := makeBenchmarkEntries(100_000)
 	for i := range entries {

@@ -17,6 +17,9 @@ tracepipe --demo
 docker compose logs -f | tracepipe
 kubectl logs -f api | tracepipe
 tracepipe app.log server.json
+kubectl logs -f api | tracepipe filter --lvl err --json | jq .
+tracepipe errors --group --fail-on-error app.log
+tracepipe stats app.log server.json
 ```
 
 ### 3-second error path
@@ -72,11 +75,11 @@ See [docs/installation.md](docs/installation.md) for checksum verification, buil
 ## Features
 
 - Reads piped stdin or multiple files merged chronologically; UI stays open after EOF.
-- Normalizes `slog`, `zap`, `zerolog`, `pino`, `logrus`, Bunyan, `klog`, and `journalctl -o json` without dropping non-JSON lines.
+- Normalizes `slog`, `zap`, `zerolog`, `pino`, `logrus`, Bunyan, `klog`, `journalctl -o json`, and `logfmt` (`key=value`) without dropping unstructured lines.
 - Strips ANSI/control sequences, Docker Compose service prefixes, and Kubernetes timestamps; groups Go panics, Python tracebacks, and indented `klog` continuations.
 - Isolates correlated requests (`t`), reconstructs parent-child span waterfalls with critical path (`w`), and flags traces exceeding rolling p95 (`SLOW`).
 - Plain and regex search (`/`), structured filter expressions (`f`), level toggles (`1`-`4`, `e`), service picker (`s`), and pinned JSON columns (`p`).
-- Floating JSON/raw inspector (`enter`), surrounding context (`c`), two-trace diff (`m`, `d`), OSC 52 copy (`y`, `Y`), and safe JSONL export (`x`).
+- Floating JSON/raw inspector (`enter`), surrounding context (`c`), two-trace diff (`m`, `d`), OSC 52 copy (`y`, `Y`, and **Copy Trace as Markdown**), and safe JSONL export (`x`).
 - Bounded ring buffer (`100000` entries and `128MiB` by default), works at `80x24`, supports `NO_COLOR` and ASCII fallback.
 
 ## Screenshots
@@ -127,12 +130,16 @@ TracePipe starts zero-config with auto dark/light theme detection (`tracepipe-co
 
 | Flag | Default | Description |
 |---|---|---|
-| `--demo` | `false` | Stream built-in mixed-service demo logs (cannot combine with files) |
+| `--demo` | `false` | Stream built-in mixed-service demo logs (cannot combine with files or `--no-tui`) |
+| `--no-tui` | `false` | Stream headless filter output to stdout instead of launching the TUI |
 | `--file <path>` | — | Read log file to EOF (repeatable; ignores stdin) |
 | `--buffer <N>` | `100000` | Maximum buffered log entries |
 | `--max-bytes <size>` | `128MiB` | Maximum ring buffer byte cap (integer or unit suffix like `64MiB`) |
 | `--theme <name>` | auto | Override color theme for this run (`no-color` disables colors) |
 | `--ascii` | auto | Force ASCII icons and borders (`--ascii=false` forces Unicode) |
+| `--no-color` | `false` | Disable ANSI colors and styling (plain zero-ANSI output) |
+| `--json` | `false` | Emit strict JSON / streaming JSONL for headless commands (mutually exclusive with `--md`) |
+| `--md` | `false` | Emit GitHub-flavored Markdown for headless commands (mutually exclusive with `--json`) |
 | `--help`, `-h` | — | Print usage and exit `0` |
 | `--version` | — | Print `tracepipe <version>` and exit `0` |
 
@@ -141,6 +148,7 @@ TracePipe starts zero-config with auto dark/light theme detection (`tracepipe-co
 - [Getting started](docs/getting-started.md) — first run with `--demo` and reading the screen
 - [Installation](docs/installation.md) — Go toolchain requirements and build targets
 - [Usage](docs/usage.md) — streams, files, inspector, trace view, waterfall, context, diff, copy, export
+- [Headless CLI](docs/headless-cli.md) — `trace`, `errors`, `stats`, `diff`, `filter`, `--no-tui`, `completion`, `--json`/`--md` schemas and exit codes
 - [Configuration](docs/configuration.md) — `config.toml`, Preferences, Themes, Theme Editor, custom themes, `NO_COLOR`/ASCII
 - [Keybindings](docs/keybindings.md) — full key reference and `ctrl+p` command palette
 - [Supported formats](docs/supported-formats.md) — loggers, prefixes, field aliases, levels, timestamps, stacks

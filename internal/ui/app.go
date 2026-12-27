@@ -33,6 +33,11 @@ const DefaultBatchInterval = 50 * time.Millisecond
 // header sparkline while live/paused streams are idle.
 const DefaultSparklineInterval = time.Second
 
+// DefaultFilterDebounce is the default debounce window for coalescing rapid
+// text-input-driven live filter scans (plain search, regex search, and filter
+// expressions).
+const DefaultFilterDebounce = 60 * time.Millisecond
+
 const (
 	filterScanChunkSize = 4096
 	maxSearchChipWidth  = 24
@@ -103,6 +108,11 @@ type Config struct {
 	// DefaultNoticeDuration (3s).
 	NoticeDuration time.Duration
 
+	// FilterDebounce controls the debounce window for text-input-driven live
+	// filter scans (plain search, regex search, and filter expressions).
+	// Values <= 0 default to DefaultFilterDebounce (60ms).
+	FilterDebounce time.Duration
+
 	// Now returns the current wall-clock time used for default export
 	// filenames. When nil, time.Now is used.
 	Now func() time.Time
@@ -167,6 +177,12 @@ type IngestDoneMsg struct {
 	Err error
 }
 
+// FilterDebounceMsg triggers a debounced full-buffer filter scan when Gen
+// matches the model's current pending debounce generation.
+type FilterDebounceMsg struct {
+	Gen uint64
+}
+
 // FilterResultMsg delivers the matching sequence IDs computed by an async
 // full-buffer filter scan for generation Gen.
 //
@@ -192,15 +208,16 @@ type FilterResultMsg struct {
 // filter is active (search, structured filter expressions, level toggles, and
 // service picker compose into this same seam).
 type filterState struct {
-	search        filter.Search
-	expr          filter.Expression
-	levels        filter.LevelFilter
-	services      filter.ServiceFilter
-	seqs          []uint64
-	upToSeq       uint64
-	gen           uint64
-	pending       bool
-	hasCachedSeqs bool
+	search          filter.Search
+	expr            filter.Expression
+	levels          filter.LevelFilter
+	services        filter.ServiceFilter
+	seqs            []uint64
+	upToSeq         uint64
+	gen             uint64
+	debouncePending bool
+	pending         bool
+	hasCachedSeqs   bool
 }
 
 type scrollSnapshot struct {
@@ -273,6 +290,7 @@ type Model struct {
 	notice                  string
 	noticeDuration          time.Duration
 	noticeGen               uint64
+	filterDebounce          time.Duration
 	nowFn                   func() time.Time
 	inspectorOpen           bool
 	inspector               inspector.Model
@@ -337,6 +355,11 @@ func NewModel(cfg Config) Model {
 	noticeDuration := cfg.NoticeDuration
 	if noticeDuration <= 0 {
 		noticeDuration = DefaultNoticeDuration
+	}
+
+	filterDebounce := cfg.FilterDebounce
+	if filterDebounce <= 0 {
+		filterDebounce = DefaultFilterDebounce
 	}
 
 	nowFn := cfg.Now
@@ -430,6 +453,7 @@ func NewModel(cfg Config) Model {
 		batchInterval:     batchInterval,
 		sparklineInterval: sparklineInterval,
 		noticeDuration:    noticeDuration,
+		filterDebounce:    filterDebounce,
 		nowFn:             nowFn,
 		searchInput:       ti,
 		exprInput:         newExprInput(),
@@ -864,6 +888,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if !m.explicitTheme {
 			m.setTheme(theme.Default(m.isDark).WithASCII(m.ascii).WithTransparent(m.transparent))
 		}
+
+	case FilterDebounceMsg:
+		if m.quitting || m.contextActive() || m.traceActive() || !m.filter.debouncePending || msg.Gen != m.filter.gen || !m.filterActive() {
+			return m, nil
+		}
+		return m, m.startFilterScan()
 
 	case FilterResultMsg:
 		if m.quitting || m.contextActive() || m.traceActive() || msg.Gen != m.filter.gen || !m.filterActive() {
@@ -2513,13 +2543,14 @@ func (m Model) updateSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.preFilterScroll = nil
 		}
 		m.resizeTable()
+		cmd := m.flushPendingFilterDebounce()
 		m.syncFromStore()
 		m.updateEmptyText()
-		return m, nil
+		return m, cmd
 
 	case key.Matches(msg, m.keys.ToggleRegex):
 		m.searchRegex = !m.searchRegex
-		cmd := m.applySearchQuery(m.searchInput.Value(), m.searchRegex)
+		cmd := m.applySearchQuery(m.searchInput.Value(), m.searchRegex, false)
 		m.applySearchInputStyles()
 		return m, cmd
 	}
@@ -2535,7 +2566,7 @@ func (m Model) updateSearchInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	var searchCmd tea.Cmd
 	if newVal != prevVal {
-		searchCmd = m.applySearchQuery(newVal, m.searchRegex)
+		searchCmd = m.applySearchQuery(newVal, m.searchRegex, true)
 		m.applySearchInputStyles()
 	}
 
@@ -2548,7 +2579,7 @@ func (m Model) updateSearchInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, inputCmd
 }
 
-func (m *Model) applySearchQuery(query string, isRegex bool) tea.Cmd {
+func (m *Model) applySearchQuery(query string, isRegex, debounce bool) tea.Cmd {
 	compiled, err := filter.CompileSearch(query, isRegex)
 	if err != nil {
 		// Invalid input shows an error and keeps the last valid filter active.
@@ -2572,6 +2603,9 @@ func (m *Model) applySearchQuery(query string, isRegex bool) tea.Cmd {
 		m.updateEmptyText()
 		return nil
 	}
+	if debounce {
+		return m.scheduleFilterScan()
+	}
 	return m.startFilterScan()
 }
 
@@ -2584,8 +2618,9 @@ func (m *Model) cancelSearchEdit() tea.Cmd {
 	m.editCancel = nil
 	if saved == nil {
 		m.resizeTable()
+		cmd := m.flushPendingFilterDebounce()
 		m.syncFromStore()
-		return nil
+		return cmd
 	}
 
 	m.searchRegex = saved.search.Regex()
@@ -2598,9 +2633,10 @@ func (m *Model) cancelSearchEdit() tea.Cmd {
 		if !m.filterActive() {
 			m.preFilterScroll = nil
 		}
+		cmd := m.flushPendingFilterDebounce()
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return cmd
 	}
 
 	m.filter.search = saved.search
@@ -2910,14 +2946,44 @@ func (m Model) activeFilterMatcher() filter.Matcher {
 
 func (m *Model) resetFilterCache() {
 	m.filter.gen++
+	m.filter.debouncePending = false
 	m.filter.pending = false
 	m.filter.hasCachedSeqs = false
 	m.filter.seqs = nil
 	m.filter.upToSeq = 0
 }
 
+func (m *Model) scheduleFilterScan() tea.Cmd {
+	m.filter.gen++
+	if m.store == nil {
+		m.filter.debouncePending = false
+		m.filter.pending = false
+		m.filter.hasCachedSeqs = true
+		m.filter.seqs = nil
+		m.filter.upToSeq = 0
+		m.updateEmptyText()
+		return nil
+	}
+	m.filter.debouncePending = true
+	m.filter.pending = true
+	m.updateEmptyText()
+	return filterDebounceCmd(m.ctx, m.filterDebounce, m.filter.gen)
+}
+
+func (m *Model) flushPendingFilterDebounce() tea.Cmd {
+	if !m.filter.debouncePending {
+		return nil
+	}
+	if m.traceActive() || !m.filterActive() {
+		m.filter.debouncePending = false
+		return nil
+	}
+	return m.startFilterScan()
+}
+
 func (m *Model) startFilterScan() tea.Cmd {
 	m.filter.gen++
+	m.filter.debouncePending = false
 	if m.store == nil {
 		m.filter.pending = false
 		m.filter.hasCachedSeqs = true
@@ -3481,8 +3547,13 @@ func (m Model) ThemePicker() overlays.ThemePicker { return m.themePicker }
 // ErrorsOnly reports whether ERROR is currently the sole enabled level.
 func (m Model) ErrorsOnly() bool { return m.filter.levels.IsErrorsOnly() }
 
-// FilterPending reports whether an async full-buffer filter scan is in flight.
+// FilterPending reports whether an async full-buffer filter scan (or its
+// pending debounce tick) is in flight.
 func (m Model) FilterPending() bool { return m.filter.pending }
+
+// FilterDebouncePending reports whether a debounced text-input filter tick is
+// currently scheduled and waiting to trigger a full-buffer scan.
+func (m Model) FilterDebouncePending() bool { return m.filter.debouncePending }
 
 // FilterGen returns the current async filter generation counter.
 func (m Model) FilterGen() uint64 { return m.filter.gen }
@@ -3518,6 +3589,7 @@ func (m Model) initiateQuit() (tea.Model, tea.Cmd) {
 	m.batchGen++
 	m.sparklineTickPending = false
 	m.sparklineGen++
+	m.filter.debouncePending = false
 	m.filter.pending = false
 	m.filter.gen++
 	return m, tea.Quit
@@ -3739,6 +3811,22 @@ func (m Model) InspectorOpen() bool { return m.inspectorOpen }
 
 // Inspector returns a value copy of the inspector component model.
 func (m Model) Inspector() inspector.Model { return m.inspector }
+
+func filterDebounceCmd(ctx context.Context, d time.Duration, gen uint64) tea.Cmd {
+	if d <= 0 {
+		d = DefaultFilterDebounce
+	}
+	return func() tea.Msg {
+		timer := time.NewTimer(d)
+		defer timer.Stop()
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-timer.C:
+			return FilterDebounceMsg{Gen: gen}
+		}
+	}
+}
 
 func filterStoreCmd(
 	ctx context.Context,

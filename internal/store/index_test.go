@@ -388,3 +388,54 @@ func TestErrorIndexNextPrevEvictionAndClear(t *testing.T) {
 		t.Fatalf("Count after Clear = %d, want 0", idx.Count())
 	}
 }
+
+func TestStoreResolveTraceID(t *testing.T) {
+	var nilIdx *CorrelationIndex
+	if id, amb := nilIdx.MatchTraceID("abc"); id != "" || amb != nil {
+		t.Fatalf("nil MatchTraceID = (%q, %v), want empty", id, amb)
+	}
+
+	s := New(Config{MaxEntries: 4, MaxBytes: DefaultMaxBytes})
+	s.AppendBatch([]parser.Entry{
+		{TraceID: "76f3cc95746c1855ec16566f5ebff4b0", Message: "m1"},
+		{TraceID: "76f3aaaa111122223333444455556666", Message: "m2"},
+		{TraceID: "f689", Message: "m3"},
+		{TraceID: "f6891234", Message: "m4"},
+	})
+
+	// Empty query matches nothing.
+	if id, amb := s.ResolveTraceID(""); id != "" || amb != nil {
+		t.Fatalf("ResolveTraceID(\"\") = (%q, %v), want empty", id, amb)
+	}
+
+	// Exact match wins even when another trace shares the same prefix.
+	if id, amb := s.ResolveTraceID("f689"); id != "f689" || amb != nil {
+		t.Fatalf("ResolveTraceID(\"f689\") = (%q, %v), want (\"f689\", nil)", id, amb)
+	}
+
+	// Unambiguous partial prefix resolves to full trace ID.
+	if id, amb := s.ResolveTraceID("76f3cc95"); id != "76f3cc95746c1855ec16566f5ebff4b0" || amb != nil {
+		t.Fatalf("ResolveTraceID(\"76f3cc95\") = (%q, %v)", id, amb)
+	}
+
+	// Ambiguous prefix returns sorted candidates.
+	id, amb := s.ResolveTraceID("76f3")
+	wantAmb := []string{
+		"76f3aaaa111122223333444455556666",
+		"76f3cc95746c1855ec16566f5ebff4b0",
+	}
+	if id != "" || !slices.Equal(amb, wantAmb) {
+		t.Fatalf("ResolveTraceID(\"76f3\") = (%q, %v), want (\"\", %v)", id, amb, wantAmb)
+	}
+
+	// Missing trace returns empty id and nil candidates.
+	if id, amb := s.ResolveTraceID("deadbeef"); id != "" || amb != nil {
+		t.Fatalf("ResolveTraceID(\"deadbeef\") = (%q, %v), want empty", id, amb)
+	}
+
+	// After FIFO eviction of "76f3cc95...", "76f3" uniquely resolves to "76f3aaaa...".
+	s.Append(parser.Entry{TraceID: "abcd1234", Message: "m5"})
+	if id, amb := s.ResolveTraceID("76f3"); id != "76f3aaaa111122223333444455556666" || amb != nil {
+		t.Fatalf("after eviction ResolveTraceID(\"76f3\") = (%q, %v)", id, amb)
+	}
+}
