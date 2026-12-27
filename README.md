@@ -170,6 +170,10 @@ TracePipe starts zero-config with auto dark/light theme detection (`tracepipe-co
 
 TracePipe compiles with `CGO_ENABLED=0` for `linux`, `darwin`, and `windows` (`amd64` and `arm64`). Only `linux/amd64` has been executed and runtime-tested; the other five targets have been cross-compiled and vetted only. See [docs/release.md](docs/release.md) for platform status and Windows TTY notes.
 
+## Acknowledgements
+
+Built on the [Charmbracelet](https://charm.sh) Go ecosystem: [Bubble Tea v2](https://github.com/charmbracelet/bubbletea), [Bubbles v2](https://github.com/charmbracelet/bubbles), and [Lip Gloss v2](https://github.com/charmbracelet/lipgloss). The TUI chrome, dialogs, and theme roles take design inspiration from [Charmbracelet Crush](https://github.com/charmbracelet/crush). Fuzzy matching uses [sahilm/fuzzy](https://github.com/sahilm/fuzzy), and CLI dispatch uses [spf13/cobra](https://github.com/spf13/cobra).
+
 ## Community and contributing
 
 - [Contributing](CONTRIBUTING.md) — local workflow, architecture rules, checks, and commit conventions
