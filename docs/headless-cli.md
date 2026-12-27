@@ -196,8 +196,11 @@ Default output is `TIME SVC LVL TRACE DELTA MESSAGE`, styled on a TTY and plain 
 
 Print the shell completion script to `stdout` and exit `0`. Missing or unsupported shells, extra arguments, or `--json`/`--md` print usage to `stderr` and exit `2`.
 
+- **Homebrew**: `brew install aminshahid573/tracepipe/tracepipe` installs Bash, Zsh, and Fish completions automatically (Bash completion requires the `bash-completion` package to be installed and sourced; Zsh requires `compinit` after `brew shellenv`).
+- **`go install` and raw release archives**: run the one-time setup for your shell below (Bash requires `bash-completion`):
+
 ```sh
-# Bash
+# Bash (requires bash-completion)
 source <(tracepipe completion bash)
 
 # Zsh (with compinit enabled)

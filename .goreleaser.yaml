@@ -70,5 +70,6 @@ brews:
     license: MIT
     install: |
       bin.install "tracepipe"
+      generate_completions_from_executable(bin/"tracepipe", "completion")
     test: |
       assert_match "tracepipe", shell_output("#{bin}/tracepipe --version")

@@ -20,6 +20,8 @@ Verify the install:
 tracepipe --version
 ```
 
+Homebrew automatically installs Bash, Zsh, and Fish shell completions alongside the binary. Bash completion requires the `bash-completion` package to be installed and sourced in your shell profile (and Zsh requires `compinit` after `brew shellenv`).
+
 ## Prebuilt binaries (GitHub Releases)
 
 Tagged releases publish static `CGO_ENABLED=0` archives (`tar.gz` for Linux/macOS, `zip` for Windows) for `linux`, `darwin`, and `windows` (`amd64` and `arm64`), along with `checksums.txt`, on [GitHub Releases](https://github.com/aminshahid573/tracepipe/releases).
@@ -41,6 +43,8 @@ tar -xzf tracepipe_<version>_<os>_<arch>.tar.gz
 ./tracepipe --version
 ```
 
+Raw release archives do not install shell completions automatically; see [Headless CLI](headless-cli.md#tracepipe-completion-bashzshfish) for the one-time setup (Bash requires `bash-completion`).
+
 ## `go install`
 
 Requires Go `1.27.0` or newer. Installs `tracepipe` into `$(go env GOPATH)/bin` (make sure that directory is on your `PATH`):
@@ -50,7 +54,7 @@ go install github.com/aminshahid573/tracepipe/cmd/tracepipe@v1.0.0
 tracepipe --version
 ```
 
-`--version` reads the module version from Go build info and reports the installed tag (for example `tracepipe v1.0.0`).
+`--version` reads the module version from Go build info and reports the installed tag (for example `tracepipe v1.0.0`). `go install` does not install shell completions automatically; see [Headless CLI](headless-cli.md#tracepipe-completion-bashzshfish) for the one-time setup (Bash requires `bash-completion`).
 
 ## Build from source
 
