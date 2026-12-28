@@ -27,7 +27,7 @@ Homebrew automatically installs Bash, Zsh, and Fish shell completions alongside 
 Download the release install script, inspect it, then run it:
 
 ```sh
-curl -fsSL -o install.sh https://github.com/aminshahid573/tracepipe/releases/download/v1.2.0/install.sh
+curl -fsSL -o install.sh https://github.com/aminshahid573/tracepipe/releases/download/v1.3.0/install.sh
 sh install.sh
 ```
 
@@ -37,12 +37,12 @@ Environment overrides:
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `VERSION` | `v1.2.0` | Release version to install (with or without leading `v`) |
+| `VERSION` | `v1.3.0` | Release version to install (with or without leading `v`) |
 | `INSTALL_DIR` | `$HOME/.local/bin` | Destination directory for the `tracepipe` binary |
 | `FORCE` | `0` | Set `FORCE=1` to overwrite an existing binary or completion files |
 
 ```sh
-VERSION=v1.2.0 INSTALL_DIR="$HOME/.local/bin" FORCE=1 sh install.sh
+VERSION=v1.3.0 INSTALL_DIR="$HOME/.local/bin" FORCE=1 sh install.sh
 ```
 
 ## Prebuilt binaries (GitHub Releases)
@@ -77,7 +77,7 @@ go install github.com/aminshahid573/tracepipe/cmd/tracepipe@latest
 tracepipe --version
 ```
 
-`@latest` resolves to the newest tagged release; pin a specific release with `@v1.2.0` (for example `go install github.com/aminshahid573/tracepipe/cmd/tracepipe@v1.2.0`). `--version` reads the module version from Go build info and reports the installed tag (for example `tracepipe v1.2.0`). `go install` does not install shell completions automatically; see [Headless CLI](headless-cli.md#tracepipe-completion-bashzshfish) for the one-time setup (Bash requires `bash-completion`).
+`@latest` resolves to the newest tagged release; pin a specific release with `@v1.3.0` (for example `go install github.com/aminshahid573/tracepipe/cmd/tracepipe@v1.3.0`). `--version` reads the module version from Go build info and reports the installed tag (for example `tracepipe v1.3.0`). `go install` does not install shell completions automatically; see [Headless CLI](headless-cli.md#tracepipe-completion-bashzshfish) for the one-time setup (Bash requires `bash-completion`).
 
 ## Build from source
 

@@ -46,8 +46,8 @@ printf 'ok: sh -n scripts/install.sh\n'
 grep -Fq 'glob: ./scripts/install.sh' "$GORELEASER_FILE" || fail ".goreleaser.yaml missing extra_files glob ./scripts/install.sh"
 grep -Fq 'name_template: install.sh' "$GORELEASER_FILE" || fail ".goreleaser.yaml missing name_template: install.sh"
 grep -Fq 'generate_completions_from_executable(bin/"tracepipe", "completion")' "$GORELEASER_FILE" || fail ".goreleaser.yaml missing Homebrew completion helper"
-grep -Fq 'https://github.com/aminshahid573/tracepipe/releases/download/v1.2.0/install.sh' "$INSTALL_DOC" || fail "docs/installation.md missing exact v1.2.0 install.sh URL"
-printf 'ok: release.extra_files and documented v1.2.0 URL match\n'
+grep -Fq 'https://github.com/aminshahid573/tracepipe/releases/download/v1.3.0/install.sh' "$INSTALL_DOC" || fail "docs/installation.md missing exact v1.3.0 install.sh URL"
+printf 'ok: release.extra_files and documented v1.3.0 URL match\n'
 
 # Detect host OS/arch matching install.sh so we build the right fake archive name.
 case "$(uname -s)" in
@@ -105,13 +105,13 @@ EOF
 }
 
 REL_DIR="${WORK_DIR}/release"
-build_fake_release "$REL_DIR" "1.2.0" "v1"
+build_fake_release "$REL_DIR" "1.3.0" "v1"
 
-# 3. Happy path with default VERSION=v1.2.0, offline file:// URL, completions + PATH hint.
+# 3. Happy path with default VERSION=v1.3.0, offline file:// URL, completions + PATH hint.
 HOME1="${WORK_DIR}/home1"
 BIN1="${HOME1}/.local/bin"
 mkdir -p "$HOME1"
-OUT1=$(HOME="$HOME1" XDG_DATA_HOME="" XDG_CONFIG_HOME="" VERSION="v1.2.0" \
+OUT1=$(HOME="$HOME1" XDG_DATA_HOME="" XDG_CONFIG_HOME="" VERSION="v1.3.0" \
     RELEASE_BASE_URL="file://${REL_DIR}" \
     sh "$INSTALL_SCRIPT" 2>&1) || fail "happy path install failed: ${OUT1}"
 
@@ -124,7 +124,7 @@ case "$PERM" in
 esac
 
 VER_OUT=$("${BIN1}/tracepipe" --version)
-assert_contains "$VER_OUT" "tracepipe v1.2.0 (v1)" "installed binary version"
+assert_contains "$VER_OUT" "tracepipe v1.3.0 (v1)" "installed binary version"
 assert_contains "$OUT1" "Verified SHA-256 checksum" "checksum verification message"
 assert_contains "$OUT1" "bash-completion" "bash-completion note"
 assert_contains "$OUT1" "is not on your PATH" "PATH hint"
@@ -132,11 +132,11 @@ assert_contains "$OUT1" "is not on your PATH" "PATH hint"
 assert_file_contains "${HOME1}/.local/share/bash-completion/completions/tracepipe" "bash completion for tracepipe v1" "bash completion"
 assert_file_contains "${HOME1}/.local/share/zsh/site-functions/_tracepipe" "#compdef tracepipe" "zsh completion"
 assert_file_contains "${HOME1}/.config/fish/completions/tracepipe.fish" "fish completion for tracepipe v1" "fish completion"
-printf 'ok: happy path install (VERSION=v1.2.0), checksum, 0755, completions, PATH hint\n'
+printf 'ok: happy path install (VERSION=v1.3.0), checksum, 0755, completions, PATH hint\n'
 
 # 4. Refuse silent overwrite when binary already exists (FORCE=0).
 set +e
-OUT_OVERWRITE=$(HOME="$HOME1" XDG_DATA_HOME="" XDG_CONFIG_HOME="" VERSION="1.2.0" \
+OUT_OVERWRITE=$(HOME="$HOME1" XDG_DATA_HOME="" XDG_CONFIG_HOME="" VERSION="1.3.0" \
     RELEASE_BASE_URL="file://${REL_DIR}" \
     sh "$INSTALL_SCRIPT" 2>&1)
 RC_OVERWRITE=$?
@@ -146,24 +146,24 @@ assert_contains "$OUT_OVERWRITE" "already exists" "overwrite error message"
 assert_contains "$OUT_OVERWRITE" "FORCE=1" "overwrite FORCE hint"
 printf 'ok: refuses silent overwrite without FORCE=1\n'
 
-# 5. FORCE=1 overwrites binary and completion files (also exercises VERSION=1.2.0 without leading v).
+# 5. FORCE=1 overwrites binary and completion files (also exercises VERSION=1.3.0 without leading v).
 REL_DIR2="${WORK_DIR}/release2"
-build_fake_release "$REL_DIR2" "1.2.0" "v2"
-OUT_FORCE=$(HOME="$HOME1" XDG_DATA_HOME="" XDG_CONFIG_HOME="" VERSION="1.2.0" FORCE=1 \
+build_fake_release "$REL_DIR2" "1.3.0" "v2"
+OUT_FORCE=$(HOME="$HOME1" XDG_DATA_HOME="" XDG_CONFIG_HOME="" VERSION="1.3.0" FORCE=1 \
     RELEASE_BASE_URL="file://${REL_DIR2}" \
     sh "$INSTALL_SCRIPT" 2>&1) || fail "FORCE=1 install failed: ${OUT_FORCE}"
 
 VER_OUT2=$("${BIN1}/tracepipe" --version)
-assert_contains "$VER_OUT2" "tracepipe v1.2.0 (v2)" "FORCE=1 updated binary"
+assert_contains "$VER_OUT2" "tracepipe v1.3.0 (v2)" "FORCE=1 updated binary"
 assert_file_contains "${HOME1}/.local/share/bash-completion/completions/tracepipe" "v2" "FORCE=1 bash completion"
 assert_file_contains "${HOME1}/.local/share/zsh/site-functions/_tracepipe" "v2" "FORCE=1 zsh completion"
 assert_file_contains "${HOME1}/.config/fish/completions/tracepipe.fish" "v2" "FORCE=1 fish completion"
-printf 'ok: FORCE=1 overwrites binary and completions (VERSION=1.2.0)\n'
+printf 'ok: FORCE=1 overwrites binary and completions (VERSION=1.3.0)\n'
 
 # 6. Checksum mismatch fails cleanly and does not install binary.
 REL_BAD="${WORK_DIR}/release_bad"
-build_fake_release "$REL_BAD" "1.2.0" "bad"
-printf '0000000000000000000000000000000000000000000000000000000000000000  tracepipe_1.2.0_%s_%s.tar.gz\n' "$HOST_OS" "$HOST_ARCH" > "${REL_BAD}/checksums.txt"
+build_fake_release "$REL_BAD" "1.3.0" "bad"
+printf '0000000000000000000000000000000000000000000000000000000000000000  tracepipe_1.3.0_%s_%s.tar.gz\n' "$HOST_OS" "$HOST_ARCH" > "${REL_BAD}/checksums.txt"
 
 HOME_BAD="${WORK_DIR}/home_bad"
 mkdir -p "$HOME_BAD"
@@ -178,7 +178,7 @@ printf 'ok: checksum mismatch fails cleanly without installing\n'
 
 # 7. Missing archive entry in checksums.txt fails cleanly.
 REL_MISSING="${WORK_DIR}/release_missing"
-build_fake_release "$REL_MISSING" "1.2.0" "missing"
+build_fake_release "$REL_MISSING" "1.3.0" "missing"
 printf '0000000000000000000000000000000000000000000000000000000000000000  some_other_file.tar.gz\n' > "${REL_MISSING}/checksums.txt"
 
 HOME_MISSING="${WORK_DIR}/home_missing"
