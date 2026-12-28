@@ -51,6 +51,21 @@ func newHeatmapState(th theme.Theme, loc *time.Location) heatmapState {
 	}
 }
 
+// MaxHeatmapSampleTraceIDs caps the number of distinct sample trace IDs
+// returned by Model.SelectedBucket.
+const MaxHeatmapSampleTraceIDs = 10
+
+// HeatmapBucket is a read-only summary of the currently selected heatmap time
+// bucket for on-demand consumers such as M10 AI tools ("open_heatmap" and
+// "Explain Heatmap Burst").
+type HeatmapBucket struct {
+	Start           time.Time
+	End             time.Time
+	CountsByLevel   map[string]int
+	CountsByService map[string]int
+	SampleTraceIDs  []string
+}
+
 // HeatmapOpen reports whether the user has toggled the heatmap card open
 // (independent of temporary auto-hide on small terminals or WATERFALL/DIFF).
 func (m Model) HeatmapOpen() bool {
@@ -60,6 +75,185 @@ func (m Model) HeatmapOpen() bool {
 // HeatmapVisible reports whether the heatmap card is currently displayed.
 func (m Model) HeatmapVisible() bool {
 	return m.heatmapVisible()
+}
+
+// HeatmapActive reports whether the heatmap card is currently open and active
+// on screen (false when closed, hidden in WATERFALL/DIFF, or auto-hidden on a
+// small terminal).
+func (m Model) HeatmapActive() bool {
+	return m.heatmapVisible()
+}
+
+// HeatmapMode returns the active heatmap Y-axis mode ("severity" or "service").
+func (m Model) HeatmapMode() string {
+	return string(m.heatmapMode())
+}
+
+// HeatmapResolution returns the active heatmap time resolution ("60s" or "60m").
+func (m Model) HeatmapResolution() string {
+	return string(m.heatmapResolution())
+}
+
+// SelectedBucket returns a freshly allocated, read-only summary of the
+// currently scrubbed heatmap bucket, or nil when the heatmap is inactive, no
+// bucket is selected, or the current snapshot has no valid bucket range.
+//
+// SelectedBucket is strictly on-demand (for future M10 AI tools and tests) and
+// must never be invoked from View() or per-frame rendering code because it
+// scans entries in the selected bucket. Every returned map and slice is newly
+// allocated so callers cannot mutate model state.
+func (m Model) SelectedBucket() *HeatmapBucket {
+	if !m.HeatmapActive() {
+		return nil
+	}
+	idx := m.heatmap.selectedBucket
+	if idx < 0 || idx >= store.HeatmapBuckets {
+		return nil
+	}
+	snap := m.heatmap.comp.Snapshot()
+	start, end, ok := snap.BucketRange(idx)
+	if !ok {
+		return nil
+	}
+
+	res := snap.EffectiveResolution()
+	countsByLevel := make(map[string]int)
+	countsByService := make(map[string]int)
+	var sampleTraceIDs []string
+	seenTraces := make(map[string]struct{})
+
+	record := func(e store.StoredEntry) {
+		if !store.EntryInHeatmapBucket(e, res, start, end) {
+			return
+		}
+		if lvl := e.Entry.Level.String(); lvl != "" {
+			countsByLevel[lvl]++
+		}
+		if e.Entry.Service != "" {
+			countsByService[e.Entry.Service]++
+		}
+		if e.Entry.TraceID != "" && len(sampleTraceIDs) < MaxHeatmapSampleTraceIDs {
+			if _, dup := seenTraces[e.Entry.TraceID]; !dup {
+				seenTraces[e.Entry.TraceID] = struct{}{}
+				sampleTraceIDs = append(sampleTraceIDs, e.Entry.TraceID)
+			}
+		}
+	}
+
+	switch {
+	case m.contextActive():
+		for i := range m.context.entries {
+			record(m.context.entries[i])
+		}
+
+	case m.traceActive():
+		for i := range m.trace.filtered {
+			record(m.trace.filtered[i])
+		}
+
+	case m.store == nil:
+		// No backing store; return empty bucket counts.
+
+	case m.paused && m.pausedAtSeq == 0:
+		// Frozen while stream was empty.
+
+	case m.filterActive():
+		if !m.filter.pending && m.filter.hasCachedSeqs {
+			var upper uint64
+			if m.paused {
+				upper = m.pausedAtSeq
+			}
+			oldest := m.store.Stats().OldestSeq
+			liveSeqs := filterSeqBounds(m.filter.seqs, oldest, upper)
+			firstIdx, _, _, found := m.store.FindFirstInHeatmapBucketSeqs(liveSeqs, res, start, end)
+			if found {
+				for pos := firstIdx; pos < len(liveSeqs); pos += filterScanChunkSize {
+					chunkEnd := pos + filterScanChunkSize
+					if chunkEnd > len(liveSeqs) {
+						chunkEnd = len(liveSeqs)
+					}
+					chunkSeqs := liveSeqs[pos:chunkEnd]
+					_, fetched := m.store.SnapshotSeqs(func(store.Stats) []uint64 {
+						return chunkSeqs
+					})
+					for i := range fetched {
+						record(fetched[i])
+					}
+				}
+			}
+		} else {
+			scanHeatmapBucketStoreFrom(m.store, m.activeFilterMatcher(), m.paused, m.pausedAtSeq, 0, res, start, end, record)
+		}
+
+	default:
+		var maxSeq uint64
+		if m.paused {
+			maxSeq = m.pausedAtSeq
+		}
+		_, firstSeq, _, found := m.store.FindFirstInHeatmapBucket(res, start, end, maxSeq)
+		if found {
+			scanHeatmapBucketStoreFrom(m.store, nil, m.paused, m.pausedAtSeq, firstSeq, res, start, end, record)
+		}
+	}
+
+	return &HeatmapBucket{
+		Start:           start,
+		End:             end,
+		CountsByLevel:   countsByLevel,
+		CountsByService: countsByService,
+		SampleTraceIDs:  sampleTraceIDs,
+	}
+}
+
+func scanHeatmapBucketStoreFrom(
+	st *store.Store,
+	matcher filter.Matcher,
+	paused bool,
+	pausedAtSeq uint64,
+	firstSeq uint64,
+	res store.HeatmapResolution,
+	start, end time.Time,
+	visit func(store.StoredEntry),
+) {
+	if st == nil || (paused && pausedAtSeq == 0) {
+		return
+	}
+	initial := st.Stats()
+	scanEnd := initial.NewestSeq
+	if paused && pausedAtSeq < scanEnd {
+		scanEnd = pausedAtSeq
+	}
+	if scanEnd == 0 || initial.LiveEntries == 0 || initial.OldestSeq > scanEnd {
+		return
+	}
+
+	var afterSeq uint64
+	if firstSeq > 1 {
+		afterSeq = firstSeq - 1
+	}
+	for {
+		chunk, _ := st.Since(afterSeq, filterScanChunkSize)
+		if len(chunk) == 0 {
+			break
+		}
+		done := false
+		var lastSeq uint64
+		for i := range chunk {
+			e := chunk[i]
+			if e.Seq > scanEnd {
+				done = true
+				break
+			}
+			if store.EntryInHeatmapBucket(e, res, start, end) && (matcher == nil || matcher.MatchEntry(e.Entry)) {
+				visit(e)
+			}
+			lastSeq = e.Seq
+		}
+		if done || lastSeq >= scanEnd {
+			break
+		}
+		afterSeq = lastSeq
+	}
 }
 
 // HeatmapAutoHidden reports whether the heatmap is toggled open in a table

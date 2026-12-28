@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1337,5 +1338,523 @@ func TestModelHeatmapM92ASCIINoColorTransparentAndViewSafety(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestModelHeatmapReadOnlyAccessorsDefaultsAndPaletteSwitches(t *testing.T) {
+	// Zero-value Model must be safe and report closed defaults.
+	var zero Model
+	if zero.HeatmapActive() {
+		t.Fatal("zero Model HeatmapActive() = true, want false")
+	}
+	if zero.HeatmapMode() != "severity" {
+		t.Fatalf("zero Model HeatmapMode() = %q, want severity", zero.HeatmapMode())
+	}
+	if zero.HeatmapResolution() != "60s" {
+		t.Fatalf("zero Model HeatmapResolution() = %q, want 60s", zero.HeatmapResolution())
+	}
+	if zero.SelectedBucket() != nil {
+		t.Fatalf("zero Model SelectedBucket() = %+v, want nil", zero.SelectedBucket())
+	}
+
+	m, st, _, base := newHeatmapTestStoreAndModel(t, 200, 0, func(c *Config) {
+		c.TimeZone = "utc"
+	})
+	st.AppendBatch([]parser.Entry{
+		{Time: base, HasTime: true, Level: parser.LevelInfo, Service: "api", TraceID: "tr-a", SpanID: "sp-1", Duration: 25 * time.Millisecond, HasDuration: true, Message: "ok"},
+		{Time: base, HasTime: true, Level: parser.LevelError, Service: "postgres", TraceID: "tr-b", SpanID: "sp-2", Duration: 75 * time.Millisecond, HasDuration: true, Message: "err"},
+	})
+	m.syncFromStore()
+
+	// Closed-state defaults.
+	if m.HeatmapActive() {
+		t.Fatal("closed heatmap must report HeatmapActive() == false")
+	}
+	if m.HeatmapMode() != "severity" {
+		t.Fatalf("closed HeatmapMode() = %q, want severity", m.HeatmapMode())
+	}
+	if m.HeatmapResolution() != "60s" {
+		t.Fatalf("closed HeatmapResolution() = %q, want 60s", m.HeatmapResolution())
+	}
+	if m.SelectedBucket() != nil {
+		t.Fatalf("closed SelectedBucket() = %+v, want nil", m.SelectedBucket())
+	}
+
+	// Open heatmap: active, defaults preserved, SelectedBucket still nil before scrub.
+	var cmd tea.Cmd
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	m = runHeatmapCmds(t, m, cmd)
+	if !m.HeatmapActive() {
+		t.Fatal("open heatmap must report HeatmapActive() == true")
+	}
+	if m.HeatmapMode() != "severity" || m.HeatmapResolution() != "60s" {
+		t.Fatalf("open defaults = (%q, %q), want (severity, 60s)", m.HeatmapMode(), m.HeatmapResolution())
+	}
+	if m.SelectedBucket() != nil {
+		t.Fatalf("unscrubbed SelectedBucket() = %+v, want nil", m.SelectedBucket())
+	}
+
+	// Palette switch to Service mode and 60m resolution.
+	m, cmd = runPaletteQuery(m, "Switch to Service")
+	m = runHeatmapCmds(t, m, cmd)
+	if !m.HeatmapActive() || m.HeatmapMode() != "service" || m.HeatmapResolution() != "60s" {
+		t.Fatalf("after service switch = (active=%v mode=%q res=%q), want (true, service, 60s)",
+			m.HeatmapActive(), m.HeatmapMode(), m.HeatmapResolution())
+	}
+
+	m, cmd = runPaletteQuery(m, "Switch to 60m")
+	m = runHeatmapCmds(t, m, cmd)
+	if !m.HeatmapActive() || m.HeatmapMode() != "service" || m.HeatmapResolution() != "60m" {
+		t.Fatalf("after 60m switch = (active=%v mode=%q res=%q), want (true, service, 60m)",
+			m.HeatmapActive(), m.HeatmapMode(), m.HeatmapResolution())
+	}
+
+	// Switch back to Severity and 60s via palette.
+	m, cmd = runPaletteQuery(m, "Switch to Severity")
+	m = runHeatmapCmds(t, m, cmd)
+	m, cmd = runPaletteQuery(m, "Switch to 60s")
+	m = runHeatmapCmds(t, m, cmd)
+	if !m.HeatmapActive() || m.HeatmapMode() != "severity" || m.HeatmapResolution() != "60s" {
+		t.Fatalf("after restore = (active=%v mode=%q res=%q), want (true, severity, 60s)",
+			m.HeatmapActive(), m.HeatmapMode(), m.HeatmapResolution())
+	}
+
+	// Select a bucket, then verify WATERFALL, DIFF, and small-terminal auto-hide
+	// all report HeatmapActive() == false and SelectedBucket() == nil, and restore on exit.
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyLeft})
+	if m.SelectedBucket() == nil {
+		t.Fatal("expected non-nil SelectedBucket() after scrubbing")
+	}
+
+	// WATERFALL hides heatmap (and clears scrub selection); esc restores HeatmapActive().
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'w', Text: "w"})
+	if m.HeatmapActive() || m.SelectedBucket() != nil {
+		t.Fatalf("in waterfall: active=%v bucket=%+v, want false/nil", m.HeatmapActive(), m.SelectedBucket())
+	}
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = runHeatmapCmds(t, m, cmd)
+	if !m.HeatmapActive() || m.SelectedBucket() != nil {
+		t.Fatalf("after waterfall esc: active=%v bucket=%+v, want true/nil", m.HeatmapActive(), m.SelectedBucket())
+	}
+
+	// DIFF hides heatmap (and clears scrub selection); esc restores HeatmapActive().
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyLeft})
+	if m.SelectedBucket() == nil {
+		t.Fatal("expected non-nil SelectedBucket() before diff")
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'm', Text: "m"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'G', Text: "G"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'm', Text: "m"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if m.HeatmapActive() || m.SelectedBucket() != nil {
+		t.Fatalf("in diff: active=%v bucket=%+v, want false/nil", m.HeatmapActive(), m.SelectedBucket())
+	}
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = runHeatmapCmds(t, m, cmd)
+	if !m.HeatmapActive() || m.SelectedBucket() != nil {
+		t.Fatalf("after diff esc: active=%v bucket=%+v, want true/nil", m.HeatmapActive(), m.SelectedBucket())
+	}
+
+	// Small terminal (80x24) auto-hides heatmap without clearing selection;
+	// resizing back to 180x50 restores both HeatmapActive() and SelectedBucket().
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyLeft})
+	if m.SelectedBucket() == nil {
+		t.Fatal("expected non-nil SelectedBucket() before small-terminal resize")
+	}
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = next.(Model)
+	if m.HeatmapActive() || m.SelectedBucket() != nil {
+		t.Fatalf("at 80x24 auto-hide: active=%v bucket=%+v, want false/nil", m.HeatmapActive(), m.SelectedBucket())
+	}
+	next, rCmd := m.Update(tea.WindowSizeMsg{Width: 180, Height: 50})
+	m = runHeatmapCmds(t, next.(Model), rCmd)
+	if !m.HeatmapActive() || m.SelectedBucket() == nil {
+		t.Fatalf("restored at 180x50: active=%v bucket=%+v, want true/non-nil", m.HeatmapActive(), m.SelectedBucket())
+	}
+}
+
+func TestModelHeatmapSelectedBucketScrubCountsSampleTracesAndEscClear(t *testing.T) {
+	m, st, nowUnix, base := newHeatmapTestStoreAndModel(t, 200, 0, func(c *Config) {
+		c.TimeZone = "utc"
+	})
+
+	// Populate bucket t+0s with 5 distinct services (>4 rendered service rows),
+	// all 4 severity levels plus LevelUnknown, duplicate trace IDs, and an empty trace ID.
+	st.AppendBatch([]parser.Entry{
+		{Time: base, HasTime: true, Level: parser.LevelError, Service: "postgres", TraceID: "tr-1", Message: "db-1"},
+		{Time: base, HasTime: true, Level: parser.LevelError, Service: "postgres", TraceID: "tr-1", Message: "db-2"},
+		{Time: base, HasTime: true, Level: parser.LevelWarn, Service: "payment", TraceID: "tr-2", Message: "pay-1"},
+		{Time: base, HasTime: true, Level: parser.LevelInfo, Service: "orders", TraceID: "tr-3", Message: "ord-1"},
+		{Time: base, HasTime: true, Level: parser.LevelDebug, Service: "auth", TraceID: "", Message: "auth-no-trace"},
+		{Time: base, HasTime: true, Level: parser.LevelInfo, Service: "gateway", TraceID: "tr-4", Message: "gw-1"},
+		{Time: base, HasTime: true, Level: parser.LevelUnknown, Service: "gateway", TraceID: "tr-5", Message: "raw-gw"},
+	})
+
+	// Populate bucket t+10s (now) with 12 distinct trace IDs to verify MaxHeatmapSampleTraceIDs cap.
+	nowUnix.Store(base.Add(10 * time.Second).Unix())
+	for i := 0; i < 12; i++ {
+		st.Append(parser.Entry{
+			Time:    base.Add(10 * time.Second),
+			HasTime: true,
+			Level:   parser.LevelInfo,
+			Service: "api",
+			TraceID: fmt.Sprintf("tr-cap-%02d", i),
+			Message: "cap-entry",
+		})
+	}
+	m.syncFromStore()
+
+	// Open heatmap at windowEnd = t+10s -> bucket 59 is t+10s, bucket 49 is t+0s, bucket 55 is empty.
+	var cmd tea.Cmd
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	m = runHeatmapCmds(t, m, cmd)
+
+	// Scrub left once -> bucket 59 (t+10s). Verify cap on SampleTraceIDs.
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyLeft})
+	bNow := m.SelectedBucket()
+	if bNow == nil {
+		t.Fatal("SelectedBucket() at bucket 59 is nil")
+	}
+	if !bNow.Start.Equal(base.Add(10*time.Second)) || !bNow.End.Equal(base.Add(11*time.Second)) {
+		t.Fatalf("bucket 59 range = [%v, %v), want [%v, %v)", bNow.Start, bNow.End, base.Add(10*time.Second), base.Add(11*time.Second))
+	}
+	if !reflect.DeepEqual(bNow.CountsByLevel, map[string]int{"INFO": 12}) {
+		t.Fatalf("bucket 59 CountsByLevel = %v, want {INFO:12}", bNow.CountsByLevel)
+	}
+	if !reflect.DeepEqual(bNow.CountsByService, map[string]int{"api": 12}) {
+		t.Fatalf("bucket 59 CountsByService = %v, want {api:12}", bNow.CountsByService)
+	}
+	if len(bNow.SampleTraceIDs) != MaxHeatmapSampleTraceIDs {
+		t.Fatalf("bucket 59 SampleTraceIDs len = %d, want %d", len(bNow.SampleTraceIDs), MaxHeatmapSampleTraceIDs)
+	}
+	if bNow.SampleTraceIDs[0] != "tr-cap-00" || bNow.SampleTraceIDs[MaxHeatmapSampleTraceIDs-1] != "tr-cap-09" {
+		t.Fatalf("bucket 59 SampleTraceIDs = %v", bNow.SampleTraceIDs)
+	}
+
+	// Scrub 10 more steps left -> bucket 49 (t+0s).
+	for i := 0; i < 10; i++ {
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyLeft})
+	}
+	bBurst := m.SelectedBucket()
+	if bBurst == nil {
+		t.Fatal("SelectedBucket() at bucket 49 is nil")
+	}
+	if !bBurst.Start.Equal(base) || !bBurst.End.Equal(base.Add(time.Second)) {
+		t.Fatalf("bucket 49 range = [%v, %v), want [%v, %v)", bBurst.Start, bBurst.End, base, base.Add(time.Second))
+	}
+	wantLevels := map[string]int{"ERROR": 2, "WARN": 1, "INFO": 2, "DEBUG": 1}
+	if !reflect.DeepEqual(bBurst.CountsByLevel, wantLevels) {
+		t.Fatalf("bucket 49 CountsByLevel = %v, want %v", bBurst.CountsByLevel, wantLevels)
+	}
+	wantServices := map[string]int{"postgres": 2, "payment": 1, "orders": 1, "auth": 1, "gateway": 2}
+	if !reflect.DeepEqual(bBurst.CountsByService, wantServices) {
+		t.Fatalf("bucket 49 CountsByService = %v, want %v", bBurst.CountsByService, wantServices)
+	}
+	wantTraces := []string{"tr-1", "tr-2", "tr-3", "tr-4", "tr-5"}
+	if !reflect.DeepEqual(bBurst.SampleTraceIDs, wantTraces) {
+		t.Fatalf("bucket 49 SampleTraceIDs = %v, want %v", bBurst.SampleTraceIDs, wantTraces)
+	}
+
+	// Scrub to an empty bucket (bucket 55): non-nil struct with valid range and empty counts/traces.
+	m.selectHeatmapBucket(55)
+	bEmpty := m.SelectedBucket()
+	if bEmpty == nil {
+		t.Fatal("empty selected bucket should return non-nil *HeatmapBucket")
+	}
+	if !bEmpty.Start.Equal(base.Add(6*time.Second)) || !bEmpty.End.Equal(base.Add(7*time.Second)) {
+		t.Fatalf("bucket 55 range = [%v, %v)", bEmpty.Start, bEmpty.End)
+	}
+	if len(bEmpty.CountsByLevel) != 0 || len(bEmpty.CountsByService) != 0 || len(bEmpty.SampleTraceIDs) != 0 {
+		t.Fatalf("empty bucket counts/traces not empty: %+v", bEmpty)
+	}
+
+	// First esc clears selection while keeping heatmap active; second esc closes heatmap.
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if !m.HeatmapActive() || m.SelectedBucket() != nil {
+		t.Fatalf("after esc #1: active=%v bucket=%+v, want true/nil", m.HeatmapActive(), m.SelectedBucket())
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.HeatmapActive() || m.SelectedBucket() != nil {
+		t.Fatalf("after esc #2: active=%v bucket=%+v, want false/nil", m.HeatmapActive(), m.SelectedBucket())
+	}
+}
+
+func TestModelHeatmapSelectedBucket60mLogTimeResolution(t *testing.T) {
+	m, st, _, _ := newHeatmapTestStoreAndModel(t, 200, 0, func(c *Config) {
+		c.TimeZone = "utc"
+	})
+	logBase := time.Date(2026, 12, 25, 10, 0, 0, 0, time.UTC)
+	st.AppendBatch([]parser.Entry{
+		{Time: logBase.Add(15 * time.Second), HasTime: true, Level: parser.LevelError, Service: "postgres", TraceID: "tr-m0-a", Message: "m0-1"},
+		{Time: logBase.Add(45 * time.Second), HasTime: true, Level: parser.LevelWarn, Service: "payment", TraceID: "tr-m0-b", Message: "m0-2"},
+		{Time: logBase.Add(20*time.Minute + 5*time.Second), HasTime: true, Level: parser.LevelInfo, Service: "api", TraceID: "tr-m20", Message: "m20"},
+	})
+	m.syncFromStore()
+
+	// Switch to 60m log-time mode (anchors WindowEnd to 10:20 -> bucket 59 is 10:20, bucket 39 is 10:00).
+	var cmd tea.Cmd
+	m, cmd = runPaletteQuery(m, "Switch to 60m")
+	m = runHeatmapCmds(t, m, cmd)
+	if !m.HeatmapActive() || m.HeatmapResolution() != "60m" {
+		t.Fatalf("60m state = (active=%v res=%q), want (true, 60m)", m.HeatmapActive(), m.HeatmapResolution())
+	}
+
+	m.selectHeatmapBucket(39)
+	b := m.SelectedBucket()
+	if b == nil {
+		t.Fatal("60m bucket 39 SelectedBucket() is nil")
+	}
+	if !b.Start.Equal(logBase) || !b.End.Equal(logBase.Add(time.Minute)) {
+		t.Fatalf("60m bucket 39 range = [%v, %v), want [%v, %v)", b.Start, b.End, logBase, logBase.Add(time.Minute))
+	}
+	if !reflect.DeepEqual(b.CountsByLevel, map[string]int{"ERROR": 1, "WARN": 1}) {
+		t.Fatalf("60m bucket 39 CountsByLevel = %v", b.CountsByLevel)
+	}
+	if !reflect.DeepEqual(b.CountsByService, map[string]int{"postgres": 1, "payment": 1}) {
+		t.Fatalf("60m bucket 39 CountsByService = %v", b.CountsByService)
+	}
+	if !reflect.DeepEqual(b.SampleTraceIDs, []string{"tr-m0-a", "tr-m0-b"}) {
+		t.Fatalf("60m bucket 39 SampleTraceIDs = %v", b.SampleTraceIDs)
+	}
+}
+
+func TestModelHeatmapSelectedBucketFiltersTracePauseAndEvictionAccuracy(t *testing.T) {
+	t.Run("active filters and trace pivot", func(t *testing.T) {
+		m, st, _, base := newHeatmapTestStoreAndModel(t, 200, 0, func(c *Config) {
+			c.TimeZone = "utc"
+		})
+		st.AppendBatch([]parser.Entry{
+			{Time: base, HasTime: true, Level: parser.LevelError, Service: "postgres", TraceID: "tr-1", Message: "db timeout"},
+			{Time: base, HasTime: true, Level: parser.LevelError, Service: "payment", TraceID: "tr-2", Message: "card declined"},
+			{Time: base, HasTime: true, Level: parser.LevelWarn, Service: "payment", TraceID: "tr-2", Message: "retry slow"},
+			{Time: base, HasTime: true, Level: parser.LevelInfo, Service: "api", TraceID: "tr-1", Message: "checkout start"},
+		})
+		m.syncFromStore()
+
+		var cmd tea.Cmd
+		m, cmd = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+		m = runHeatmapCmds(t, m, cmd)
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyLeft}) // bucket 59
+
+		// Unfiltered baseline.
+		b := m.SelectedBucket()
+		if b == nil || !reflect.DeepEqual(b.CountsByLevel, map[string]int{"ERROR": 2, "WARN": 1, "INFO": 1}) {
+			t.Fatalf("unfiltered SelectedBucket = %+v", b)
+		}
+
+		// Errors-only ('e'): only postgres + payment errors remain.
+		m, cmd = pressKey(m, tea.KeyPressMsg{Code: 'e', Text: "e"})
+		m = runHeatmapCmds(t, m, cmd)
+		b = m.SelectedBucket()
+		if b == nil ||
+			!reflect.DeepEqual(b.CountsByLevel, map[string]int{"ERROR": 2}) ||
+			!reflect.DeepEqual(b.CountsByService, map[string]int{"postgres": 1, "payment": 1}) ||
+			!reflect.DeepEqual(b.SampleTraceIDs, []string{"tr-1", "tr-2"}) {
+			t.Fatalf("errors-only SelectedBucket = %+v", b)
+		}
+
+		// Clear errors-only, then apply structured expr `service:payment` and verify cached + pending fallback.
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape}) // clears bucket selection
+		m, cmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+		m = runHeatmapCmds(t, m, cmd)
+
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: 'f', Text: "f"})
+		for _, r := range "service:payment" {
+			m, _ = pressKey(m, tea.KeyPressMsg{Code: r, Text: string(r)})
+		}
+		m, cmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+		// Before draining FilterResultMsg (pending fallback path), SelectedBucket still stays filter-accurate!
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyLeft})
+		bPending := m.SelectedBucket()
+		if bPending == nil ||
+			!reflect.DeepEqual(bPending.CountsByLevel, map[string]int{"ERROR": 1, "WARN": 1}) ||
+			!reflect.DeepEqual(bPending.CountsByService, map[string]int{"payment": 2}) ||
+			!reflect.DeepEqual(bPending.SampleTraceIDs, []string{"tr-2"}) {
+			t.Fatalf("pending-filter SelectedBucket = %+v", bPending)
+		}
+		// After FilterResultMsg resolves (cached seqs path), counts match identically.
+		m = runHeatmapCmds(t, m, cmd)
+		bCached := m.SelectedBucket()
+		if bCached == nil ||
+			!reflect.DeepEqual(bCached.CountsByLevel, map[string]int{"ERROR": 1, "WARN": 1}) ||
+			!reflect.DeepEqual(bCached.CountsByService, map[string]int{"payment": 2}) ||
+			!reflect.DeepEqual(bCached.SampleTraceIDs, []string{"tr-2"}) {
+			t.Fatalf("cached-filter SelectedBucket = %+v", bCached)
+		}
+
+		// Clear selection & filter, then pivot to trace tr-1 ('t').
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+		m, cmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+		m = runHeatmapCmds(t, m, cmd)
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: 'g', Text: "g"})
+		m, cmd = pressKey(m, tea.KeyPressMsg{Code: 't', Text: "t"})
+		m = runHeatmapCmds(t, m, cmd)
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyLeft})
+		bTrace := m.SelectedBucket()
+		if bTrace == nil ||
+			!reflect.DeepEqual(bTrace.CountsByLevel, map[string]int{"ERROR": 1, "INFO": 1}) ||
+			!reflect.DeepEqual(bTrace.CountsByService, map[string]int{"postgres": 1, "api": 1}) ||
+			!reflect.DeepEqual(bTrace.SampleTraceIDs, []string{"tr-1"}) {
+			t.Fatalf("trace-pivot SelectedBucket = %+v", bTrace)
+		}
+	})
+
+	t.Run("pause freeze and pause at empty", func(t *testing.T) {
+		m, st, _, base := newHeatmapTestStoreAndModel(t, 200, 0, func(c *Config) {
+			c.TimeZone = "utc"
+		})
+		// Open heatmap on empty store, pause immediately (pausedAtSeq == 0), scrub bucket 59.
+		var cmd tea.Cmd
+		m, cmd = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+		m = runHeatmapCmds(t, m, cmd)
+		next, pCmd := m.Update(spaceKeyMsg())
+		m = runHeatmapCmds(t, next.(Model), pCmd)
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyLeft})
+
+		// Ingest while paused at empty -> must not leak into SelectedBucket().
+		st.Append(parser.Entry{Time: base, HasTime: true, Level: parser.LevelError, Service: "pay", TraceID: "tr-leak", Message: "paused-zero"})
+		bEmpty := m.SelectedBucket()
+		if bEmpty == nil || len(bEmpty.CountsByLevel) != 0 || len(bEmpty.CountsByService) != 0 || len(bEmpty.SampleTraceIDs) != 0 {
+			t.Fatalf("paused-at-empty SelectedBucket leaked data: %+v", bEmpty)
+		}
+
+		// Unpause -> picks up tr-leak; pause again -> subsequent entries do not leak.
+		next, unpCmd := m.Update(spaceKeyMsg())
+		m = runHeatmapCmds(t, next.(Model), unpCmd)
+		bLive := m.SelectedBucket()
+		if bLive == nil || !reflect.DeepEqual(bLive.CountsByLevel, map[string]int{"ERROR": 1}) ||
+			!reflect.DeepEqual(bLive.SampleTraceIDs, []string{"tr-leak"}) {
+			t.Fatalf("unpaused SelectedBucket = %+v", bLive)
+		}
+
+		next, pCmd = m.Update(spaceKeyMsg())
+		m = runHeatmapCmds(t, next.(Model), pCmd)
+		st.Append(parser.Entry{Time: base, HasTime: true, Level: parser.LevelWarn, Service: "auth", TraceID: "tr-post-pause", Message: "should-freeze"})
+		bFrozen := m.SelectedBucket()
+		if bFrozen == nil ||
+			!reflect.DeepEqual(bFrozen.CountsByLevel, map[string]int{"ERROR": 1}) ||
+			!reflect.DeepEqual(bFrozen.CountsByService, map[string]int{"pay": 1}) ||
+			!reflect.DeepEqual(bFrozen.SampleTraceIDs, []string{"tr-leak"}) {
+			t.Fatalf("frozen paused SelectedBucket leaked post-pause entry: %+v", bFrozen)
+		}
+	})
+
+	t.Run("bounded-ring eviction by count and bytes", func(t *testing.T) {
+		// Eviction by entry count (MaxEntries=4).
+		m, st, _, base := newHeatmapTestStoreAndModel(t, 4, 0, func(c *Config) {
+			c.TimeZone = "utc"
+		})
+		st.AppendBatch([]parser.Entry{
+			{Time: base, HasTime: true, Level: parser.LevelError, Service: "postgres", TraceID: "tr-evict-1", Message: "e1"},
+			{Time: base, HasTime: true, Level: parser.LevelError, Service: "postgres", TraceID: "tr-evict-2", Message: "e2"},
+		})
+		m.syncFromStore()
+
+		var cmd tea.Cmd
+		m, cmd = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+		m = runHeatmapCmds(t, m, cmd)
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyLeft}) // bucket 59
+		b := m.SelectedBucket()
+		if b == nil || b.CountsByLevel["ERROR"] != 2 || b.CountsByService["postgres"] != 2 {
+			t.Fatalf("pre-eviction SelectedBucket = %+v", b)
+		}
+
+		// Push 4 INFO entries -> evicts both ERROR entries.
+		for i := 0; i < 4; i++ {
+			st.Append(parser.Entry{Time: base, HasTime: true, Level: parser.LevelInfo, Service: "api", TraceID: "tr-live", Message: "ok"})
+		}
+		m.batchPending = true
+		m.batchGen++
+		next, bCmd := m.Update(BatchTickMsg{Gen: m.batchGen})
+		m = runHeatmapCmds(t, next.(Model), bCmd)
+
+		b = m.SelectedBucket()
+		if b == nil ||
+			!reflect.DeepEqual(b.CountsByLevel, map[string]int{"INFO": 4}) ||
+			!reflect.DeepEqual(b.CountsByService, map[string]int{"api": 4}) ||
+			!reflect.DeepEqual(b.SampleTraceIDs, []string{"tr-live"}) {
+			t.Fatalf("post-count-eviction SelectedBucket = %+v", b)
+		}
+
+		// Eviction by byte cap (MaxBytes=2048).
+		mb, stb, _, baseb := newHeatmapTestStoreAndModel(t, 100, 2048, func(c *Config) {
+			c.TimeZone = "utc"
+		})
+		stb.Append(parser.Entry{Time: baseb, HasTime: true, Level: parser.LevelError, Service: "pay", TraceID: "tr-byte-old", Message: strings.Repeat("E", 600)})
+		mb.syncFromStore()
+		mb, cmd = pressKey(mb, tea.KeyPressMsg{Code: 'h', Text: "h"})
+		mb = runHeatmapCmds(t, mb, cmd)
+		mb, _ = pressKey(mb, tea.KeyPressMsg{Code: tea.KeyLeft})
+
+		for i := 0; i < 3; i++ {
+			stb.Append(parser.Entry{Time: baseb, HasTime: true, Level: parser.LevelWarn, Service: "gateway", TraceID: "tr-byte-new", Message: strings.Repeat("W", 700)})
+		}
+		mb.batchPending = true
+		mb.batchGen++
+		next, bCmd = mb.Update(BatchTickMsg{Gen: mb.batchGen})
+		mb = runHeatmapCmds(t, next.(Model), bCmd)
+
+		bb := mb.SelectedBucket()
+		if bb == nil || bb.CountsByLevel["ERROR"] != 0 || bb.CountsByLevel["WARN"] == 0 ||
+			bb.CountsByService["pay"] != 0 || bb.CountsByService["gateway"] == 0 ||
+			!reflect.DeepEqual(bb.SampleTraceIDs, []string{"tr-byte-new"}) {
+			t.Fatalf("post-byte-eviction SelectedBucket = %+v", bb)
+		}
+	})
+}
+
+func TestModelHeatmapSelectedBucketDefensiveCopyIsolation(t *testing.T) {
+	m, st, _, base := newHeatmapTestStoreAndModel(t, 100, 0, func(c *Config) {
+		c.TimeZone = "utc"
+	})
+	st.AppendBatch([]parser.Entry{
+		{Time: base, HasTime: true, Level: parser.LevelError, Service: "postgres", TraceID: "tr-orig-1", Message: "err"},
+		{Time: base, HasTime: true, Level: parser.LevelWarn, Service: "payment", TraceID: "tr-orig-2", Message: "warn"},
+	})
+	m.syncFromStore()
+
+	var cmd tea.Cmd
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	m = runHeatmapCmds(t, m, cmd)
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyLeft})
+
+	snapBefore := m.Heatmap().Snapshot()
+	b1 := m.SelectedBucket()
+	if b1 == nil {
+		t.Fatal("b1 is nil")
+	}
+
+	// Mutate every field, map, and slice element of b1 aggressively.
+	b1.Start = time.Time{}
+	b1.End = time.Time{}
+	b1.CountsByLevel["ERROR"] = 999
+	b1.CountsByLevel["INJECTED"] = 42
+	delete(b1.CountsByLevel, "WARN")
+	b1.CountsByService["postgres"] = 999
+	b1.CountsByService["evil"] = 7
+	delete(b1.CountsByService, "payment")
+	b1.SampleTraceIDs[0] = "mutated-trace"
+	b1.SampleTraceIDs = append(b1.SampleTraceIDs, "extra-trace")
+
+	// Subsequent call must be completely isolated and match original state.
+	b2 := m.SelectedBucket()
+	if b2 == nil {
+		t.Fatal("b2 is nil")
+	}
+	if !b2.Start.Equal(base) || !b2.End.Equal(base.Add(time.Second)) {
+		t.Fatalf("b2 range mutated: [%v, %v)", b2.Start, b2.End)
+	}
+	if !reflect.DeepEqual(b2.CountsByLevel, map[string]int{"ERROR": 1, "WARN": 1}) {
+		t.Fatalf("b2 CountsByLevel mutated: %v", b2.CountsByLevel)
+	}
+	if !reflect.DeepEqual(b2.CountsByService, map[string]int{"postgres": 1, "payment": 1}) {
+		t.Fatalf("b2 CountsByService mutated: %v", b2.CountsByService)
+	}
+	if !reflect.DeepEqual(b2.SampleTraceIDs, []string{"tr-orig-1", "tr-orig-2"}) {
+		t.Fatalf("b2 SampleTraceIDs mutated: %v", b2.SampleTraceIDs)
+	}
+	if m.Heatmap().Snapshot() != snapBefore {
+		t.Fatal("SelectedBucket() or caller mutations altered Model heatmap snapshot")
 	}
 }
