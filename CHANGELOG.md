@@ -2,6 +2,17 @@
 
 All notable changes to TracePipe are documented in this file.
 
+## [1.2.0] - 2026-12-28
+
+### Added
+
+- `--follow` flag for opt-in file tailing after the initial chronological merge, with partial-line assembly, in-place truncation handling, and rename/replace rotation detection. `EOF` stays false while following and Ctrl+C exits cleanly with the terminal restored.
+- Glob expansion (`*`, `?`, `[`) for `--file` and positional file arguments across the TUI and all headless subcommands, with deterministic sorting and deduplication.
+
+### Notes
+
+- `--follow` is not supported with `--no-tui` (stdin streaming already covers live headless pipes), `--demo`, or when no input files are given.
+
 ## [1.1.0] - 2026-12-27
 
 ### Added

@@ -4,7 +4,7 @@ TracePipe runs non-interactively for scripts, CI, and piping. These commands sha
 
 ## Global rules
 
-- **Input**: optional `[file...]` positional args (plus repeatable `--file`). Multiple files merge chronologically and ignore stdin. Omit files to read stdin, including live streams.
+- **Input**: optional `[file...]` positional args (plus repeatable `--file`). Glob patterns (`*`, `?`, `[`) expand to sorted, deduplicated files. Multiple files merge chronologically and ignore stdin. Omit files to read stdin, including live streams.
 - **Streams**: primary output goes to `stdout`; errors and warnings go to `stderr`. Untrusted log text is stripped of ANSI and control sequences before rendering or copying.
 - **Formats**:
   - TTY `stdout`: Lip Gloss styled output using the active palette, `--ascii` / locale-detected ASCII icons.
