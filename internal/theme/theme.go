@@ -33,104 +33,113 @@ const (
 // waterfalls, inspectors, and overlays. UnicodeIcons is the default;
 // ASCIIIcons provides pure 7-bit printable ASCII fallbacks.
 type Icons struct {
-	Border       lipgloss.Border
-	HeaderDiag   string
-	HeaderRule   string
-	TitleRule    string
-	SectionRule  string
-	ScrollThumb  string
-	ScrollTrack  string
-	Sep          string
-	Ellipsis     string
-	CompactEllip string
-	SingleEllip  string
-	BarNormal    string
-	BarCrit      string
-	BarErr       string
-	Point        string
-	TrackTick    string
-	TreeBranch   string
-	TreeLast     string
-	TreeVert     string
-	EmDash       string
-	PlusMinus    string
-	Half         string
-	ArrowUp      string
-	ArrowDown    string
-	ArrowLeft    string
-	ArrowRight   string
-	Arrow        string
-	SparkEmpty   string
-	SparkLevels  [8]string
+	Border        lipgloss.Border
+	HeaderDiag    string
+	HeaderRule    string
+	TitleRule     string
+	SectionRule   string
+	ScrollThumb   string
+	ScrollTrack   string
+	Sep           string
+	Ellipsis      string
+	CompactEllip  string
+	SingleEllip   string
+	BarNormal     string
+	BarCrit       string
+	BarErr        string
+	Point         string
+	TrackTick     string
+	TreeBranch    string
+	TreeLast      string
+	TreeVert      string
+	EmDash        string
+	PlusMinus     string
+	Half          string
+	ArrowUp       string
+	ArrowDown     string
+	ArrowLeft     string
+	ArrowRight    string
+	Arrow         string
+	SparkEmpty    string
+	SparkLevels   [8]string
+	HeatmapEmpty  string
+	HeatmapLevels [4]string
+	HeatmapCursor string
 }
 
 // UnicodeIcons returns the default Unicode glyph set and rounded dialog border.
 func UnicodeIcons() Icons {
 	return Icons{
-		Border:       lipgloss.RoundedBorder(),
-		HeaderDiag:   "╱",
-		HeaderRule:   "─",
-		TitleRule:    "╱",
-		SectionRule:  "─",
-		ScrollThumb:  "┃",
-		ScrollTrack:  "│",
-		Sep:          " • ",
-		Ellipsis:     "…",
-		CompactEllip: "…",
-		SingleEllip:  "…",
-		BarNormal:    "━",
-		BarCrit:      "█",
-		BarErr:       "▓",
-		Point:        "◆",
-		TrackTick:    "·",
-		TreeBranch:   "├─ ",
-		TreeLast:     "└─ ",
-		TreeVert:     "│  ",
-		EmDash:       "—",
-		PlusMinus:    "±",
-		Half:         "½",
-		ArrowUp:      "↑",
-		ArrowDown:    "↓",
-		ArrowLeft:    "←",
-		ArrowRight:   "→",
-		Arrow:        "→",
-		SparkEmpty:   "·",
-		SparkLevels:  [8]string{"▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"},
+		Border:        lipgloss.RoundedBorder(),
+		HeaderDiag:    "╱",
+		HeaderRule:    "─",
+		TitleRule:     "╱",
+		SectionRule:   "─",
+		ScrollThumb:   "┃",
+		ScrollTrack:   "│",
+		Sep:           " • ",
+		Ellipsis:      "…",
+		CompactEllip:  "…",
+		SingleEllip:   "…",
+		BarNormal:     "━",
+		BarCrit:       "█",
+		BarErr:        "▓",
+		Point:         "◆",
+		TrackTick:     "·",
+		TreeBranch:    "├─ ",
+		TreeLast:      "└─ ",
+		TreeVert:      "│  ",
+		EmDash:        "—",
+		PlusMinus:     "±",
+		Half:          "½",
+		ArrowUp:       "↑",
+		ArrowDown:     "↓",
+		ArrowLeft:     "←",
+		ArrowRight:    "→",
+		Arrow:         "→",
+		SparkEmpty:    "·",
+		SparkLevels:   [8]string{"▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"},
+		HeatmapEmpty:  "·",
+		HeatmapLevels: [4]string{"░", "▒", "▓", "█"},
+		HeatmapCursor: "▼",
 	}
 }
 
 // ASCIIIcons returns the pure 7-bit ASCII glyph set and ASCII dialog border.
 func ASCIIIcons() Icons {
 	return Icons{
-		Border:       lipgloss.ASCIIBorder(),
-		HeaderDiag:   "/",
-		HeaderRule:   "-",
-		TitleRule:    "/",
-		SectionRule:  "-",
-		ScrollThumb:  "#",
-		ScrollTrack:  "|",
-		Sep:          " | ",
-		Ellipsis:     "...",
-		CompactEllip: "..",
-		SingleEllip:  ".",
-		BarNormal:    "=",
-		BarCrit:      "#",
-		BarErr:       "!",
-		Point:        "*",
-		TrackTick:    ".",
-		TreeBranch:   "|- ",
-		TreeLast:     "`- ",
-		TreeVert:     "|  ",
-		EmDash:       "-",
-		PlusMinus:    "+/-",
-		Half:         "1/2",
-		ArrowUp:      "up",
-		ArrowDown:    "dn",
-		ArrowLeft:    "left",
-		ArrowRight:   "right",
-		Arrow:        "->",
-		SparkEmpty:   ".",
-		SparkLevels:  [8]string{"_", "-", "~", "=", "+", "*", "#", "@"},
+		Border:        lipgloss.ASCIIBorder(),
+		HeaderDiag:    "/",
+		HeaderRule:    "-",
+		TitleRule:     "/",
+		SectionRule:   "-",
+		ScrollThumb:   "#",
+		ScrollTrack:   "|",
+		Sep:           " | ",
+		Ellipsis:      "...",
+		CompactEllip:  "..",
+		SingleEllip:   ".",
+		BarNormal:     "=",
+		BarCrit:       "#",
+		BarErr:        "!",
+		Point:         "*",
+		TrackTick:     ".",
+		TreeBranch:    "|- ",
+		TreeLast:      "`- ",
+		TreeVert:      "|  ",
+		EmDash:        "-",
+		PlusMinus:     "+/-",
+		Half:          "1/2",
+		ArrowUp:       "up",
+		ArrowDown:     "dn",
+		ArrowLeft:     "left",
+		ArrowRight:    "right",
+		Arrow:         "->",
+		SparkEmpty:    ".",
+		SparkLevels:   [8]string{"_", "-", "~", "=", "+", "*", "#", "@"},
+		HeatmapEmpty:  "-",
+		HeatmapLevels: [4]string{".", ":", "+", "#"},
+		HeatmapCursor: "v",
 	}
 }
 

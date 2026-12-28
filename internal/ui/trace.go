@@ -127,16 +127,17 @@ func (m Model) waterfallActive() bool {
 	return m.trace != nil && m.trace.waterfall && m.context == nil
 }
 
-func (m *Model) pivotToSelectedTrace() {
+func (m *Model) pivotToSelectedTrace() tea.Cmd {
 	entry, ok := m.table.SelectedEntry()
 	if !ok || entry.Entry.TraceID == "" {
 		m.notice = "No correlation ID on selected line"
-		return
+		return nil
 	}
 	if m.traceActive() && m.trace.id == entry.Entry.TraceID {
-		return
+		return nil
 	}
 	m.enterTrace(entry, false)
+	return m.startHeatmapScan()
 }
 
 func (m *Model) openWaterfall() {
@@ -163,6 +164,7 @@ func (m *Model) openWaterfall() {
 		m.servicePicker.Close()
 
 		m.trace.waterfall = true
+		m.invalidateHeatmap()
 		m.resizeTable()
 		tr := trace.Build(m.trace.id, m.trace.entries)
 		if m.store != nil {
@@ -242,6 +244,10 @@ func (m *Model) enterTrace(entry store.StoredEntry, asWaterfall bool) {
 		waterfall:           asWaterfall,
 		enteredViaWaterfall: asWaterfall,
 	}
+	m.clearHeatmapSelection(false)
+	if asWaterfall {
+		m.invalidateHeatmap()
+	}
 	m.resizeTable()
 
 	// Anchor selection on the pivoted entry, centered vertically when the trace
@@ -256,9 +262,9 @@ func (m *Model) enterTrace(entry store.StoredEntry, asWaterfall bool) {
 	}
 }
 
-func (m *Model) exitWaterfallToTrace() {
+func (m *Model) exitWaterfallToTrace() tea.Cmd {
 	if !m.waterfallActive() {
-		return
+		return nil
 	}
 	anchorSeq := m.waterfall.SelectedSeq()
 	m.trace.waterfall = false
@@ -271,6 +277,7 @@ func (m *Model) exitWaterfallToTrace() {
 	}
 	m.syncFromStore()
 	m.updateEmptyText()
+	return m.startHeatmapScan()
 }
 
 func (m *Model) exitTraceView() tea.Cmd {
@@ -280,6 +287,7 @@ func (m *Model) exitTraceView() tea.Cmd {
 	saved := m.trace.saved
 	m.waterfall.Clear()
 	m.trace = nil
+	m.clearHeatmapSelection(false)
 	m.clearNotice()
 
 	m.searchOpen = false
@@ -314,7 +322,7 @@ func (m *Model) exitTraceView() tea.Cmd {
 		m.resetFilterCache()
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 
 	// Reuse the saved filter cache when it was complete and already covers the
@@ -329,11 +337,11 @@ func (m *Model) exitTraceView() tea.Cmd {
 		m.filter.upToSeq = saved.upToSeq
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 
 	m.resetFilterCache()
-	return m.startFilterScan()
+	return batchCmds(m.startFilterScan(), m.startHeatmapScan())
 }
 
 func (m *Model) syncTraceStore() bool {

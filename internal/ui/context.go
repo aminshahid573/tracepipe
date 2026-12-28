@@ -159,15 +159,16 @@ func (m *Model) clearActiveFiltersForMode() {
 	m.applyExprInputStyles()
 }
 
-func (m *Model) openContext() {
+func (m *Model) openContext() tea.Cmd {
 	entry, ok := m.table.SelectedEntry()
 	if !ok {
 		m.notice = "No entry selected"
-		return
+		return nil
 	}
 	fromTrace := m.trace != nil && !m.trace.waterfall
 	snap := m.captureViewSnapshot()
 	m.clearActiveFiltersForMode()
+	m.clearHeatmapSelection(false)
 
 	scope, val := resolveContextScope(entry.Entry)
 	if fromTrace && m.trace != nil {
@@ -187,13 +188,14 @@ func (m *Model) openContext() {
 	m.table.RestorePosition(false, entry.Seq, m.table.BodyHeight()/2, 0)
 	m.syncFromStore()
 	m.updateEmptyText()
+	return m.startHeatmapScan()
 }
 
-func (m *Model) openContextFromWaterfall() {
+func (m *Model) openContextFromWaterfall() tea.Cmd {
 	entry, ok := m.waterfall.SelectedEntry()
 	if !ok {
 		m.notice = "No entry selected"
-		return
+		return nil
 	}
 	scope, val := resolveContextScope(entry.Entry)
 	if m.trace != nil {
@@ -212,13 +214,14 @@ func (m *Model) openContextFromWaterfall() {
 	m.table.RestorePosition(false, entry.Seq, m.table.BodyHeight()/2, 0)
 	m.syncFromStore()
 	m.updateEmptyText()
+	return m.startHeatmapScan()
 }
 
 // recenterContext moves the active context window to entry while preserving
 // the original saved restore snapshot so repeated c presses never nest.
-func (m *Model) recenterContext(entry store.StoredEntry) {
+func (m *Model) recenterContext(entry store.StoredEntry) tea.Cmd {
 	if m.context == nil {
-		return
+		return nil
 	}
 	scope, val := resolveContextScope(entry.Entry)
 	if (m.context.fromTrace || m.context.fromWaterfall) && m.trace != nil {
@@ -232,6 +235,7 @@ func (m *Model) recenterContext(entry store.StoredEntry) {
 	m.table.RestorePosition(false, entry.Seq, m.table.BodyHeight()/2, 0)
 	m.syncFromStore()
 	m.updateEmptyText()
+	return m.startHeatmapScan()
 }
 
 func (m *Model) exitContextView() tea.Cmd {
@@ -245,6 +249,7 @@ func (m *Model) exitContextView() tea.Cmd {
 
 	if ctx.fromWaterfall && m.trace != nil {
 		m.trace.waterfall = true
+		m.invalidateHeatmap()
 		m.resizeTable()
 		m.syncFromStore()
 		m.updateWaterfallEmptyText()
@@ -284,14 +289,14 @@ func (m *Model) exitContextView() tea.Cmd {
 		m.resetFilterCache()
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 
 	if !m.filterActive() {
 		m.resetFilterCache()
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 
 	canReuseCache := saved.hasCachedSeqs && !saved.pending &&
@@ -304,21 +309,21 @@ func (m *Model) exitContextView() tea.Cmd {
 		m.filter.upToSeq = saved.upToSeq
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 
 	m.resetFilterCache()
-	return m.startFilterScan()
+	return batchCmds(m.startFilterScan(), m.startHeatmapScan())
 }
 
-func (m *Model) pivotFromContext(asWaterfall bool) {
+func (m *Model) pivotFromContext(asWaterfall bool) tea.Cmd {
 	if m.context == nil {
-		return
+		return nil
 	}
 	entry, ok := m.table.SelectedEntry()
 	if !ok || entry.Entry.TraceID == "" {
 		m.notice = "No correlation ID on selected line"
-		return
+		return nil
 	}
 
 	ctx := m.context
@@ -343,6 +348,9 @@ func (m *Model) pivotFromContext(asWaterfall bool) {
 		waterfall:           asWaterfall,
 		enteredViaWaterfall: enteredViaWF,
 	}
+	if asWaterfall {
+		m.invalidateHeatmap()
+	}
 	m.resizeTable()
 	m.table.RestorePosition(false, entry.Seq, m.table.BodyHeight()/2, 0)
 	m.syncFromStore()
@@ -350,9 +358,10 @@ func (m *Model) pivotFromContext(asWaterfall bool) {
 		m.trace.tree = trace.Build(m.trace.id, m.trace.entries)
 		m.waterfall.SetTraceWithAnchor(m.trace.tree, entry.Seq)
 		m.updateWaterfallEmptyText()
-	} else {
-		m.updateEmptyText()
+		return nil
 	}
+	m.updateEmptyText()
+	return m.startHeatmapScan()
 }
 
 func (m Model) updateContextKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -384,19 +393,16 @@ func (m Model) updateContextKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				cmd := m.exitContextView()
 				return m, cmd
 			}
-			m.recenterContext(entry)
-			return m, nil
+			return m, m.recenterContext(entry)
 		}
 		cmd := m.exitContextView()
 		return m, cmd
 
 	case key.Matches(msg, m.keys.TracePivot):
-		m.pivotFromContext(false)
-		return m, nil
+		return m, m.pivotFromContext(false)
 
 	case key.Matches(msg, m.keys.Waterfall):
-		m.pivotFromContext(true)
-		return m, nil
+		return m, m.pivotFromContext(true)
 
 	case key.Matches(msg, m.keys.CopyLine):
 		return m, m.copySelectedLine()
@@ -425,8 +431,7 @@ func (m Model) updateContextKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case key.Matches(msg, m.keys.Pause):
-		m.togglePause()
-		return m, nil
+		return m, m.togglePause()
 	}
 
 	if m.handleNavKey(msg) {

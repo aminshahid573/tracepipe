@@ -35,6 +35,9 @@ type KeyMap struct {
 	ServicePicker   key.Binding
 	TracePivot      key.Binding
 	Waterfall       key.Binding
+	ToggleHeatmap   key.Binding
+	ScrubLeft       key.Binding
+	ScrubRight      key.Binding
 	Context         key.Binding
 	CopyLine        key.Binding
 	CopyTrace       key.Binding
@@ -153,6 +156,18 @@ func DefaultKeyMap() KeyMap {
 		Waterfall: key.NewBinding(
 			key.WithKeys("w"),
 			key.WithHelp("w", "waterfall"),
+		),
+		ToggleHeatmap: key.NewBinding(
+			key.WithKeys("h"),
+			key.WithHelp("h", "heatmap"),
+		),
+		ScrubLeft: key.NewBinding(
+			key.WithKeys("left"),
+			key.WithHelp("←", "scrub left"),
+		),
+		ScrubRight: key.NewBinding(
+			key.WithKeys("right"),
+			key.WithHelp("→", "scrub right"),
 		),
 		Context: key.NewBinding(
 			key.WithKeys("c"),
@@ -297,6 +312,9 @@ func (k KeyMap) HelpSectionsForIcons(ic theme.Icons) []overlays.HelpSection {
 				k.ErrorsOnly,
 				k.TracePivot,
 				k.Waterfall,
+				k.ToggleHeatmap,
+				k.ScrubLeft,
+				k.ScrubRight,
 				k.FilterExpr,
 				k.Context,
 				k.ServicePicker,

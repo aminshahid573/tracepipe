@@ -162,13 +162,13 @@ func (m *Model) applyExprQuery(raw string, debounce bool) tea.Cmd {
 		m.resetFilterCache()
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 	if !m.filterActive() {
 		m.resetFilterCache()
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 	if debounce {
 		return m.scheduleFilterScan()
@@ -214,14 +214,14 @@ func (m *Model) cancelExprEdit() tea.Cmd {
 		}
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 	if !m.filterActive() {
 		m.resetFilterCache()
 		m.preFilterScroll = nil
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 	return m.startFilterScan()
 }

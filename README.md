@@ -93,6 +93,7 @@ See [docs/installation.md](docs/installation.md) for checksum verification, buil
 - Isolates correlated requests (`t`), reconstructs parent-child span waterfalls with critical path (`w`), and flags traces exceeding rolling p95 (`SLOW`).
 - Plain and regex search (`/`), structured filter expressions (`f`), level toggles (`1`-`4`, `e`), service picker (`s`), and pinned JSON columns (`p`).
 - Floating JSON/raw inspector (`enter`), surrounding context (`c`), two-trace diff (`m`, `d`), OSC 52 copy (`y`, `Y`, and **Copy Trace as Markdown**), and safe JSONL export (`x`).
+- Live severity/service heatmap card (`h`) with per-row auto-scaled glyphs, a 60s/60m window, Burst Summary, and bucket scrub/jump.
 - Bounded ring buffer (`100000` entries and `128MiB` by default), works at `80x24`, supports `NO_COLOR` and ASCII fallback.
 
 ## Screenshots
@@ -105,6 +106,10 @@ See [docs/installation.md](docs/installation.md) for checksum verification, buil
 
 ![Span waterfall](docs/screenshots/03-waterfall.png)
 
+![Live severity heatmap](docs/screenshots/13-heatmap-severity.png)
+
+![Heatmap service mode](docs/screenshots/14-heatmap-service.png)
+
 ## Keys
 
 | Key | Action |
@@ -112,7 +117,9 @@ See [docs/installation.md](docs/installation.md) for checksum verification, buil
 | `j` `k`, `up` `down`, `ctrl+d` `ctrl+u`, `pgup` `pgdn`, `g` `G`, `home` `end`, mouse wheel / click | Move, scroll, select row |
 | `enter` | Open JSON inspector / apply |
 | `r`, `tab` | Toggle JSON / raw view (inspector); switch Trace A/B side (diff) |
-| `h` `l` (`left` `right`), `0` `$` | Scroll raw inspector line horizontally, start / end |
+| `h` | Toggle heatmap (main table; `ctrl+p` also works) |
+| `←` `→` | Scrub heatmap buckets (when open); `enter` jumps to bucket, `esc` clears selection then closes |
+| `h` `l` (`left` `right`), `0` `$` | Scroll raw inspector line horizontally, start / end (inspector keeps `h`/`l` for scrolling) |
 | `space` | Pause or resume stream (ingestion continues, shows `+N new`) |
 | `/` | Search; `ctrl+r` toggles regex |
 | `f` | Filter expression |

@@ -130,7 +130,7 @@ func (s *Store) AppendBatch(entries []parser.Entry) (firstSeq, lastSeq uint64) {
 }
 
 func (s *Store) appendLocked(entry parser.Entry, now time.Time) StoredEntry {
-	stored := s.ring.Push(entry, func(ev Eviction) {
+	stored := s.ring.PushAt(entry, now, func(ev Eviction) {
 		switch ev.Reason {
 		case EvictByCount:
 			s.evictedByCount++
@@ -569,6 +569,82 @@ func (s *Store) FindErrorInSeqs(seqs []uint64, cursor int, forward bool) (idx in
 	return -1, 0, false, false
 }
 
+// FindFirstInHeatmapBucket locates the first live entry (bounded by Seq <=
+// maxSeq when maxSeq > 0) falling inside [start, end) for heatmap resolution
+// res. Returns its logical index relative to OldestSeq, its Seq, the total
+// number of matching entries in that bucket, and whether any match was found.
+func (s *Store) FindFirstInHeatmapBucket(
+	res HeatmapResolution,
+	start, end time.Time,
+	maxSeq uint64,
+) (idx int, seq uint64, count int, found bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	n := s.ring.Len()
+	if n == 0 {
+		return -1, 0, 0, false
+	}
+	oldest := s.ring.OldestSeq()
+	limit := n
+	if maxSeq > 0 {
+		if maxSeq < oldest {
+			return -1, 0, 0, false
+		}
+		if maxLimit := int(maxSeq-oldest) + 1; maxLimit < limit {
+			limit = maxLimit
+		}
+	}
+	idx = -1
+	for i := 0; i < limit; i++ {
+		e, ok := s.ring.At(i)
+		if !ok {
+			continue
+		}
+		if EntryInHeatmapBucket(e, res, start, end) {
+			if !found {
+				idx = i
+				seq = e.Seq
+				found = true
+			}
+			count++
+		}
+	}
+	return idx, seq, count, found
+}
+
+// FindFirstInHeatmapBucketSeqs locates the first live entry in seqs falling
+// inside [start, end) for heatmap resolution res, returning its index in seqs,
+// its Seq, the total number of matching entries in that bucket, and found.
+func (s *Store) FindFirstInHeatmapBucketSeqs(
+	seqs []uint64,
+	res HeatmapResolution,
+	start, end time.Time,
+) (idx int, seq uint64, count int, found bool) {
+	if len(seqs) == 0 {
+		return -1, 0, 0, false
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	idx = -1
+	for i, id := range seqs {
+		e, ok := s.ring.Get(id)
+		if !ok {
+			continue
+		}
+		if EntryInHeatmapBucket(e, res, start, end) {
+			if !found {
+				idx = i
+				seq = id
+				found = true
+			}
+			count++
+		}
+	}
+	return idx, seq, count, found
+}
+
 // SnapshotContextByService atomically captures Stats and up to radius entries
 // immediately before and up to radius entries immediately after anchorSeq that
 // match service (bounded by Seq <= maxSeq when maxSeq > 0), returned in stream
@@ -684,6 +760,14 @@ func (s *Store) Services() []ServiceSummary {
 	out := s.services.Summaries()
 	s.mu.RUnlock()
 	return out
+}
+
+// Now returns the current wall-clock time from the store's configured clock.
+func (s *Store) Now() time.Time {
+	if s == nil || s.nowFn == nil {
+		return time.Now()
+	}
+	return s.nowFn()
 }
 
 // Sparkline returns a read-only point-in-time snapshot of the trailing

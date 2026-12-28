@@ -2,6 +2,13 @@
 
 All notable changes to TracePipe are documented in this file.
 
+## [1.3.0] - Unreleased
+
+### Added
+
+- Live severity/service heatmap card (`h` or `ctrl+p` **Toggle Heatmap**) above the log table with per-row auto-scaled glyphs, receive-time 60s and log-time 60m windows, Burst Summary (`PEAK`, `BURST`), bucket scrubbing (`←`/`→`, mouse click), and jump-to-bucket.
+- Read-only heatmap state accessors (`HeatmapActive`, `HeatmapMode`, `HeatmapResolution`, `SelectedBucket`) for upcoming AI burst analysis.
+
 ## [1.2.0] - 2026-12-28
 
 ### Added

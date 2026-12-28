@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"time"
 
 	"github.com/aminshahid573/tracepipe/internal/parser"
 )
@@ -30,7 +31,8 @@ const (
 )
 
 // StoredEntry wraps a normalized parser.Entry with its store-assigned
-// monotonic sequence number and estimated memory footprint in bytes.
+// monotonic sequence number, receive timestamp, and estimated memory footprint
+// in bytes.
 type StoredEntry struct {
 	// Seq is a 1-based strictly monotonic sequence ID assigned when the entry
 	// is pushed into the ring buffer. Live entries in the buffer always occupy
@@ -38,6 +40,10 @@ type StoredEntry struct {
 	Seq uint64
 	// Bytes is the estimated heap footprint of the entry computed at push time.
 	Bytes int64
+	// ReceivedAt records the wall-clock instant when the store ingested this
+	// entry (used by 60s live receive-time visualizations). Zero when pushed
+	// directly via RingBuffer.Push without a receive clock.
+	ReceivedAt time.Time
 	// Entry is the normalized log entry.
 	Entry parser.Entry
 }
@@ -114,6 +120,11 @@ func NewRingBuffer(maxEntries int, maxBytes int64) *RingBuffer {
 //
 // If onEvict is non-nil, it is called once per evicted entry in FIFO order.
 func (r *RingBuffer) Push(entry parser.Entry, onEvict func(Eviction)) StoredEntry {
+	return r.PushAt(entry, time.Time{}, onEvict)
+}
+
+// PushAt behaves identically to Push and stamps ReceivedAt on the stored entry.
+func (r *RingBuffer) PushAt(entry parser.Entry, receivedAt time.Time, onEvict func(Eviction)) StoredEntry {
 	entryBytes := EstimateEntryBytes(entry)
 
 	if r.count == r.maxEntries {
@@ -131,9 +142,10 @@ func (r *RingBuffer) Push(entry parser.Entry, onEvict func(Eviction)) StoredEntr
 	r.nextSeq++
 
 	stored := StoredEntry{
-		Seq:   seq,
-		Bytes: entryBytes,
-		Entry: entry,
+		Seq:        seq,
+		Bytes:      entryBytes,
+		ReceivedAt: receivedAt,
+		Entry:      entry,
 	}
 
 	tail := (r.head + r.count) % len(r.buf)

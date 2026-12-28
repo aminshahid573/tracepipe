@@ -148,14 +148,16 @@ func (m *Model) openDiff() tea.Cmd {
 		idA: m.markA,
 		idB: m.markB,
 	}
+	m.clearHeatmapSelection(false)
+	m.invalidateHeatmap()
 	m.resizeTable()
 	m.syncDiffStore(true)
 	return nil
 }
 
-func (m *Model) exitDiffView() {
+func (m *Model) exitDiffView() tea.Cmd {
 	if m.diff == nil {
-		return
+		return nil
 	}
 	m.diff = nil
 	m.diffView.Clear()
@@ -163,6 +165,7 @@ func (m *Model) exitDiffView() {
 	m.resizeTable()
 	m.syncFromStore()
 	m.updateEmptyText()
+	return m.startHeatmapScan()
 }
 
 func (m *Model) syncDiffStore(resetPos bool) bool {
@@ -255,8 +258,7 @@ func (m Model) updateDiffKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case key.Matches(msg, m.keys.Back):
-		m.exitDiffView()
-		return m, nil
+		return m, m.exitDiffView()
 
 	case key.Matches(msg, m.keys.Confirm):
 		if entry, _, ok := m.diffView.SelectedEntry(); ok {
@@ -285,8 +287,7 @@ func (m Model) updateDiffKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case key.Matches(msg, m.keys.Pause):
-		m.togglePause()
-		return m, nil
+		return m, m.togglePause()
 
 	case key.Matches(msg, m.keys.Down):
 		m.diffView.MoveDown(1)

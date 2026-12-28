@@ -1,28 +1,40 @@
 package ui
 
+import "github.com/aminshahid573/tracepipe/internal/ui/components/heatmap"
+
 // minFooterWidth is the minimum terminal width at which the context footer is
 // displayed. Narrower terminals hide the footer so the row returns to the table
 // instead of showing a truncated hint line.
-const minFooterWidth = 20
+const (
+	minFooterWidth      = 20
+	heatmapMinWidth     = 80
+	heatmapCardHeight   = heatmap.CardHeight
+	heatmapMinTableRows = 12
+)
 
 type screenLayout struct {
-	width          int
-	height         int
-	marginX        int
-	marginY        int
-	contentW       int
-	contentH       int
-	showHeaderRule bool
-	showTrace      bool
-	showSearch     bool
-	searchY        int
-	showExpr       bool
-	exprY          int
-	showSources    bool
-	showError      bool
-	showFooter     bool
-	tableY         int
-	tableHeight    int
+	width              int
+	height             int
+	marginX            int
+	marginY            int
+	contentW           int
+	contentH           int
+	showHeaderRule     bool
+	showHeatmap        bool
+	hideHeatmapSummary bool
+	aiSidebarOpen      bool
+	heatmapY           int
+	heatmapHeight      int
+	showTrace          bool
+	showSearch         bool
+	searchY            int
+	showExpr           bool
+	exprY              int
+	showSources        bool
+	showError          bool
+	showFooter         bool
+	tableY             int
+	tableHeight        int
 }
 
 // computeLayout insets the app by a 1-cell outer margin on all four sides
@@ -35,16 +47,27 @@ func computeLayout(width, height int, hasSearch, hasSources, hasError bool) scre
 }
 
 func computeScreenLayout(width, height int, hasTrace, hasSearch, hasExpr, hasSources, hasError bool) screenLayout {
+	return computeScreenLayoutWithHeatmap(width, height, false, hasTrace, hasSearch, hasExpr, hasSources, hasError)
+}
+
+func computeScreenLayoutWithHeatmap(width, height int, hasHeatmap, hasTrace, hasSearch, hasExpr, hasSources, hasError bool) screenLayout {
+	return computeScreenLayoutWithOptions(width, height, hasHeatmap, false, hasTrace, hasSearch, hasExpr, hasSources, hasError)
+}
+
+func computeScreenLayoutWithOptions(width, height int, hasHeatmap, aiSidebarOpen, hasTrace, hasSearch, hasExpr, hasSources, hasError bool) screenLayout {
 	if width <= 0 || height <= 0 {
 		return screenLayout{
-			width:       width,
-			height:      height,
-			showTrace:   hasTrace,
-			showSearch:  hasSearch,
-			showExpr:    hasExpr,
-			showSources: hasSources,
-			showError:   hasError,
-			showFooter:  true,
+			width:              width,
+			height:             height,
+			showHeatmap:        hasHeatmap,
+			hideHeatmapSummary: aiSidebarOpen,
+			aiSidebarOpen:      aiSidebarOpen,
+			showTrace:          hasTrace,
+			showSearch:         hasSearch,
+			showExpr:           hasExpr,
+			showSources:        hasSources,
+			showError:          hasError,
+			showFooter:         true,
 		}
 	}
 
@@ -61,18 +84,50 @@ func computeScreenLayout(width, height int, hasTrace, hasSearch, hasExpr, hasSou
 	contentH := height - 2*marginY
 
 	l := screenLayout{
-		width:    width,
-		height:   height,
-		marginX:  marginX,
-		marginY:  marginY,
-		contentW: contentW,
-		contentH: contentH,
+		width:         width,
+		height:        height,
+		marginX:       marginX,
+		marginY:       marginY,
+		contentW:      contentW,
+		contentH:      contentH,
+		aiSidebarOpen: aiSidebarOpen,
 	}
 
 	used := 1 // primary header line (always 1 line)
 	if contentH >= 3 {
 		l.showHeaderRule = true
 		used++
+	}
+	if hasHeatmap && width >= heatmapMinWidth {
+		// Reserve space for optional chrome rows + footer so showing the
+		// heatmap always leaves at least heatmapMinTableRows visible log rows
+		// plus the 1-line table header.
+		extraChrome := 0
+		if hasTrace {
+			extraChrome++
+		}
+		if hasSearch {
+			extraChrome++
+		}
+		if hasExpr {
+			extraChrome++
+		}
+		if hasError {
+			extraChrome++
+		}
+		if hasSources {
+			extraChrome++
+		}
+		if width >= minFooterWidth {
+			extraChrome++
+		}
+		if contentH-used-extraChrome-heatmapCardHeight >= heatmapMinTableRows+1 {
+			l.showHeatmap = true
+			l.hideHeatmapSummary = aiSidebarOpen
+			l.heatmapY = marginY + used
+			l.heatmapHeight = heatmapCardHeight
+			used += heatmapCardHeight
+		}
 	}
 	if hasTrace && used < contentH {
 		l.showTrace = true
