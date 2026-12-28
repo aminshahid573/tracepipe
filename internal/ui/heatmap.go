@@ -2,17 +2,18 @@ package ui
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/aminshahid573/tracepipe/internal/filter"
 	"github.com/aminshahid573/tracepipe/internal/store"
+	"github.com/aminshahid573/tracepipe/internal/theme"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/heatmap"
 )
 
-// HeatmapResultMsg delivers a computed 60-second receive-time severity heatmap
-// snapshot for generation Gen.
+// HeatmapResultMsg delivers a computed heatmap snapshot for generation Gen.
 //
 // Generation rule:
 //   - Every scan dispatch, heatmap hide/close, or quit increments heatmap.gen.
@@ -24,14 +25,30 @@ type HeatmapResultMsg struct {
 }
 
 type heatmapState struct {
-	open      bool
-	comp      heatmap.Model
-	gen       uint64
-	pending   bool
-	pausedEnd time.Time
-	hasPaused bool
-	eofEnd    time.Time
-	hasEOFEnd bool
+	open           bool
+	mode           store.HeatmapMode
+	resolution     store.HeatmapResolution
+	comp           heatmap.Model
+	gen            uint64
+	pending        bool
+	pausedEnd      time.Time
+	hasPaused      bool
+	eofEnd         time.Time
+	hasEOFEnd      bool
+	selectedBucket int
+	jumped         bool
+	preJumpScroll  *scrollSnapshot
+}
+
+func newHeatmapState(th theme.Theme, loc *time.Location) heatmapState {
+	comp := heatmap.NewWithTheme(th)
+	comp.SetLocation(loc)
+	return heatmapState{
+		mode:           store.HeatmapModeSeverity,
+		resolution:     store.HeatmapResolution60s,
+		comp:           comp,
+		selectedBucket: -1,
+	}
 }
 
 // HeatmapOpen reports whether the user has toggled the heatmap card open
@@ -67,6 +84,50 @@ func (m Model) HeatmapPending() bool {
 	return m.heatmap.pending
 }
 
+// AISidebarOpen reports whether the M10 AI sidebar layout flag is currently set.
+// Defaults to false; M10 wires the actual sidebar UI and toggle.
+func (m Model) AISidebarOpen() bool {
+	return m.aiSidebarOpen
+}
+
+// SetAISidebarOpen sets the M10 AI sidebar layout flag. When true on wide
+// terminals, the heatmap hides its right-side Burst Summary pane so the grid
+// keeps horizontal breathing room; on small terminals (< 120x32), opening the
+// AI sidebar auto-hides the heatmap.
+func (m *Model) SetAISidebarOpen(open bool) tea.Cmd {
+	if m.aiSidebarOpen == open {
+		return nil
+	}
+	wasVisible := m.heatmapVisible()
+	m.aiSidebarOpen = open
+	if open && m.heatmap.open && m.isSmallTerminalForHeatmap() {
+		m.clearHeatmapSelection(false)
+		m.heatmap.open = false
+		m.invalidateHeatmap()
+	}
+	m.resizeTable()
+	nowVisible := m.heatmapVisible()
+	if !wasVisible && nowVisible {
+		return m.startHeatmapScan()
+	}
+	if wasVisible && !nowVisible {
+		m.invalidateHeatmap()
+	}
+	return nil
+}
+
+func (m Model) isSmallTerminalForHeatmap() bool {
+	return m.width > 0 && m.height > 0 && (m.width < heatmapMinWidth || m.height < heatmapMinHeight)
+}
+
+func (m Model) heatmapMode() store.HeatmapMode {
+	return m.heatmap.mode.Normalize()
+}
+
+func (m Model) heatmapResolution() store.HeatmapResolution {
+	return m.heatmap.resolution.Normalize()
+}
+
 func (m Model) heatmapDesired() bool {
 	return m.heatmap.open && !m.waterfallActive() && !m.diffActive()
 }
@@ -79,6 +140,13 @@ func (m Model) heatmapVisible() bool {
 		return true
 	}
 	return m.currentLayout().showHeatmap
+}
+
+// heatmapCanInteract reports whether the heatmap is visible in the main table
+// context (never active when modals, inline inputs, inspector, waterfall,
+// context, or diff views own interaction).
+func (m Model) heatmapCanInteract() bool {
+	return m.heatmapVisible() && !m.waterfallActive() && !m.diffActive() && !m.contextActive()
 }
 
 func (m Model) heatmapNow() time.Time {
@@ -103,6 +171,175 @@ func (m *Model) invalidateHeatmap() {
 	m.heatmap.pending = false
 }
 
+func (m *Model) clearHeatmapSelection(restoreScroll bool) {
+	m.heatmap.selectedBucket = -1
+	m.heatmap.jumped = false
+	m.heatmap.comp.ClearSelection()
+	if restoreScroll && m.heatmap.preJumpScroll != nil {
+		s := *m.heatmap.preJumpScroll
+		m.heatmap.preJumpScroll = nil
+		m.table.RestorePosition(s.follow, s.selectedSeq, s.cursor, s.offset)
+		m.syncFromStore()
+	} else {
+		m.heatmap.preJumpScroll = nil
+	}
+}
+
+func (m *Model) closeHeatmap() {
+	m.clearHeatmapSelection(false)
+	m.heatmap.open = false
+	m.invalidateHeatmap()
+	m.resizeTable()
+}
+
+func (m *Model) scrubHeatmapLeft() {
+	if m.heatmap.selectedBucket < 0 {
+		m.heatmap.selectedBucket = store.HeatmapBuckets - 1
+	} else if m.heatmap.selectedBucket > 0 {
+		m.heatmap.selectedBucket--
+	}
+	m.heatmap.jumped = false
+	m.heatmap.comp.SetSelectedBucket(m.heatmap.selectedBucket)
+}
+
+func (m *Model) scrubHeatmapRight() {
+	if m.heatmap.selectedBucket < 0 {
+		m.heatmap.selectedBucket = 0
+	} else if m.heatmap.selectedBucket < store.HeatmapBuckets-1 {
+		m.heatmap.selectedBucket++
+	}
+	m.heatmap.jumped = false
+	m.heatmap.comp.SetSelectedBucket(m.heatmap.selectedBucket)
+}
+
+func (m *Model) selectHeatmapBucket(idx int) {
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= store.HeatmapBuckets {
+		idx = store.HeatmapBuckets - 1
+	}
+	m.heatmap.selectedBucket = idx
+	m.heatmap.jumped = false
+	m.heatmap.comp.SetSelectedBucket(idx)
+}
+
+func (m *Model) applyHeatmapResult(snap store.HeatmapSnapshot) {
+	prev := m.heatmap.comp.Snapshot()
+	if m.heatmap.selectedBucket >= 0 &&
+		!m.paused &&
+		prev.EffectiveResolution() == store.HeatmapResolution60s &&
+		snap.EffectiveResolution() == store.HeatmapResolution60s &&
+		prev.WindowEndUnix > 0 &&
+		snap.WindowEndUnix > prev.WindowEndUnix {
+		delta := snap.WindowEndUnix - prev.WindowEndUnix
+		nextIdx := m.heatmap.selectedBucket - int(delta)
+		if nextIdx < 0 {
+			m.clearHeatmapSelection(false)
+		} else {
+			m.heatmap.selectedBucket = nextIdx
+			m.heatmap.comp.SetSelectedBucket(nextIdx)
+		}
+	}
+	m.heatmap.pending = false
+	m.heatmap.comp.SetSnapshot(snap)
+}
+
+func (m *Model) jumpToSelectedHeatmapBucket() tea.Cmd {
+	if !m.heatmapCanInteract() || m.heatmap.selectedBucket < 0 {
+		return nil
+	}
+	snap := m.heatmap.comp.Snapshot()
+	start, end, ok := snap.BucketRange(m.heatmap.selectedBucket)
+	if !ok {
+		return m.setTimedNotice("Selected heatmap bucket has no timestamp")
+	}
+
+	res := snap.EffectiveResolution()
+	loc := m.TimeZone().Location()
+	tsFmt := "15:04:05"
+	if res == store.HeatmapResolution60m {
+		tsFmt = "15:04"
+	}
+	tsLabel := start.In(loc).Format(tsFmt)
+
+	var (
+		idx   int
+		seq   uint64
+		count int
+		found bool
+	)
+
+	switch {
+	case m.traceActive():
+		idx, seq, count, found = findFirstInHeatmapBucketSlice(m.trace.filtered, res, start, end)
+
+	case m.store == nil:
+		found = false
+
+	case m.filterActive():
+		if m.filter.pending && !m.filter.hasCachedSeqs {
+			return m.setTimedNotice("Filtering in progress...")
+		}
+		var upper uint64
+		if m.paused {
+			if m.pausedAtSeq == 0 {
+				return m.setTimedNotice(fmt.Sprintf("No entries in bucket %s", tsLabel))
+			}
+			upper = m.pausedAtSeq
+		}
+		liveSeqs := filterSeqBounds(m.filter.seqs, m.stats.OldestSeq, upper)
+		idx, seq, count, found = m.store.FindFirstInHeatmapBucketSeqs(liveSeqs, res, start, end)
+
+	default:
+		var maxSeq uint64
+		if m.paused {
+			if m.pausedAtSeq == 0 {
+				return m.setTimedNotice(fmt.Sprintf("No entries in bucket %s", tsLabel))
+			}
+			maxSeq = m.pausedAtSeq
+		}
+		idx, seq, count, found = m.store.FindFirstInHeatmapBucket(res, start, end, maxSeq)
+	}
+
+	if !found {
+		return m.setTimedNotice(fmt.Sprintf("No entries in bucket %s", tsLabel))
+	}
+
+	if m.heatmap.preJumpScroll == nil {
+		saved := m.captureScroll()
+		m.heatmap.preJumpScroll = &saved
+	}
+	m.table.JumpTo(idx, seq)
+	m.heatmap.jumped = true
+	m.syncFromStore()
+
+	word := "entries"
+	if count == 1 {
+		word = "entry"
+	}
+	return m.setTimedNotice(fmt.Sprintf("Jumped to %s (%d %s; esc to restore)", tsLabel, count, word))
+}
+
+func findFirstInHeatmapBucketSlice(
+	entries []store.StoredEntry,
+	res store.HeatmapResolution,
+	start, end time.Time,
+) (idx int, seq uint64, count int, found bool) {
+	idx = -1
+	for i := range entries {
+		if store.EntryInHeatmapBucket(entries[i], res, start, end) {
+			if !found {
+				idx = i
+				seq = entries[i].Seq
+				found = true
+			}
+			count++
+		}
+	}
+	return idx, seq, count, found
+}
+
 func (m *Model) toggleHeatmap() tea.Cmd {
 	if m.waterfallActive() {
 		return m.setTimedNotice("Heatmap is hidden in waterfall view")
@@ -112,14 +349,74 @@ func (m *Model) toggleHeatmap() tea.Cmd {
 	}
 
 	m.heatmap.open = !m.heatmap.open
-	m.resizeTable()
 	if !m.heatmap.open {
+		m.clearHeatmapSelection(false)
+		m.resizeTable()
 		m.invalidateHeatmap()
 		return nil
 	}
+	if m.aiSidebarOpen && m.isSmallTerminalForHeatmap() {
+		m.aiSidebarOpen = false
+	}
+	m.resizeTable()
 	if !m.heatmapVisible() {
 		m.invalidateHeatmap()
 		return m.setTimedNotice("Heatmap auto-hidden on small terminal (requires >= 120x32)")
+	}
+	return m.startHeatmapScan()
+}
+
+func (m *Model) toggleHeatmapMode() tea.Cmd {
+	if m.waterfallActive() {
+		return m.setTimedNotice("Heatmap is hidden in waterfall view")
+	}
+	if m.diffActive() {
+		return m.setTimedNotice("Heatmap is hidden in diff view")
+	}
+
+	if m.heatmapMode() == store.HeatmapModeSeverity {
+		m.heatmap.mode = store.HeatmapModeService
+	} else {
+		m.heatmap.mode = store.HeatmapModeSeverity
+	}
+	if !m.heatmap.open {
+		m.heatmap.open = true
+		if m.aiSidebarOpen && m.isSmallTerminalForHeatmap() {
+			m.aiSidebarOpen = false
+		}
+		m.resizeTable()
+		if !m.heatmapVisible() {
+			m.invalidateHeatmap()
+			return m.setTimedNotice("Heatmap auto-hidden on small terminal (requires >= 120x32)")
+		}
+	}
+	return m.startHeatmapScan()
+}
+
+func (m *Model) toggleHeatmapResolution() tea.Cmd {
+	if m.waterfallActive() {
+		return m.setTimedNotice("Heatmap is hidden in waterfall view")
+	}
+	if m.diffActive() {
+		return m.setTimedNotice("Heatmap is hidden in diff view")
+	}
+
+	if m.heatmapResolution() == store.HeatmapResolution60s {
+		m.heatmap.resolution = store.HeatmapResolution60m
+	} else {
+		m.heatmap.resolution = store.HeatmapResolution60s
+	}
+	m.clearHeatmapSelection(false)
+	if !m.heatmap.open {
+		m.heatmap.open = true
+		if m.aiSidebarOpen && m.isSmallTerminalForHeatmap() {
+			m.aiSidebarOpen = false
+		}
+		m.resizeTable()
+		if !m.heatmapVisible() {
+			m.invalidateHeatmap()
+			return m.setTimedNotice("Heatmap auto-hidden on small terminal (requires >= 120x32)")
+		}
 	}
 	return m.startHeatmapScan()
 }
@@ -132,32 +429,44 @@ func (m *Model) startHeatmapScan() tea.Cmd {
 
 	m.heatmap.gen++
 	gen := m.heatmap.gen
-	windowEnd := m.heatmapWindowEnd()
+	mode := m.heatmapMode()
+	res := m.heatmapResolution()
+	fallbackEnd := m.heatmapWindowEnd()
+	scanCfg := store.HeatmapConfig{
+		Mode:       mode,
+		Resolution: res,
+		WindowEnd:  fallbackEnd,
+	}
+	if res == store.HeatmapResolution60m {
+		// Auto-anchor to the newest log timestamp in the filtered visible sequence.
+		scanCfg.WindowEnd = time.Time{}
+	}
 	m.heatmap.comp.SetPaused(m.paused)
 
 	if m.contextActive() {
 		entries := make([]store.StoredEntry, len(m.context.entries))
 		copy(entries, m.context.entries)
 		m.heatmap.pending = true
-		return heatmapScanEntriesCmd(m.ctx, entries, windowEnd, gen)
+		return heatmapScanEntriesCmd(m.ctx, entries, scanCfg, fallbackEnd, gen)
 	}
 
 	if m.traceActive() {
 		entries := make([]store.StoredEntry, len(m.trace.filtered))
 		copy(entries, m.trace.filtered)
 		m.heatmap.pending = true
-		return heatmapScanEntriesCmd(m.ctx, entries, windowEnd, gen)
+		return heatmapScanEntriesCmd(m.ctx, entries, scanCfg, fallbackEnd, gen)
 	}
 
 	if m.store == nil {
 		m.heatmap.pending = false
-		m.heatmap.comp.SetSnapshot(store.NewHeatmapSnapshot(windowEnd))
+		emptyCfg := store.HeatmapConfig{Mode: mode, Resolution: res, WindowEnd: fallbackEnd}
+		m.heatmap.comp.SetSnapshot(store.NewHeatmapSnapshotWithConfig(emptyCfg))
 		return nil
 	}
 
 	if m.paused && m.pausedAtSeq == 0 {
 		m.heatmap.pending = true
-		return heatmapScanEntriesCmd(m.ctx, nil, windowEnd, gen)
+		return heatmapScanEntriesCmd(m.ctx, nil, scanCfg, fallbackEnd, gen)
 	}
 
 	if m.filterActive() {
@@ -170,14 +479,26 @@ func (m *Model) startHeatmapScan() tea.Cmd {
 			copied := make([]uint64, len(liveSeqs))
 			copy(copied, liveSeqs)
 			m.heatmap.pending = true
-			return heatmapScanSeqsCmd(m.ctx, m.store, copied, windowEnd, gen)
+			return heatmapScanSeqsCmd(m.ctx, m.store, copied, scanCfg, fallbackEnd, gen)
 		}
 		m.heatmap.pending = true
-		return heatmapScanStoreCmd(m.ctx, m.store, m.activeFilterMatcher(), m.paused, m.pausedAtSeq, windowEnd, gen)
+		return heatmapScanStoreCmd(m.ctx, m.store, m.activeFilterMatcher(), m.paused, m.pausedAtSeq, scanCfg, fallbackEnd, gen)
 	}
 
 	m.heatmap.pending = true
-	return heatmapScanStoreCmd(m.ctx, m.store, nil, m.paused, m.pausedAtSeq, windowEnd, gen)
+	return heatmapScanStoreCmd(m.ctx, m.store, nil, m.paused, m.pausedAtSeq, scanCfg, fallbackEnd, gen)
+}
+
+func finalizeScannedSnapshot(snap store.HeatmapSnapshot, cfg store.HeatmapConfig, fallbackEnd time.Time) store.HeatmapSnapshot {
+	if snap.WindowEndUnix == 0 && !fallbackEnd.IsZero() {
+		empty := store.NewHeatmapSnapshotWithConfig(store.HeatmapConfig{
+			Mode:       cfg.Mode,
+			Resolution: cfg.Resolution,
+			WindowEnd:  fallbackEnd,
+		})
+		snap.WindowEndUnix = empty.WindowEndUnix
+	}
+	return snap
 }
 
 func batchCmds(a, b tea.Cmd) tea.Cmd {
@@ -193,14 +514,15 @@ func batchCmds(a, b tea.Cmd) tea.Cmd {
 func heatmapScanEntriesCmd(
 	ctx context.Context,
 	entries []store.StoredEntry,
-	windowEnd time.Time,
+	cfg store.HeatmapConfig,
+	fallbackEnd time.Time,
 	gen uint64,
 ) tea.Cmd {
 	return func() tea.Msg {
 		if ctx.Err() != nil {
 			return nil
 		}
-		acc := store.NewHeatmapAccumulator(windowEnd)
+		acc := store.NewHeatmapAccumulatorWithConfig(cfg)
 		for start := 0; start < len(entries); start += filterScanChunkSize {
 			if ctx.Err() != nil {
 				return nil
@@ -213,7 +535,7 @@ func heatmapScanEntriesCmd(
 		}
 		return HeatmapResultMsg{
 			Gen:      gen,
-			Snapshot: acc.Snapshot(),
+			Snapshot: finalizeScannedSnapshot(acc.Snapshot(), cfg, fallbackEnd),
 		}
 	}
 }
@@ -222,14 +544,15 @@ func heatmapScanSeqsCmd(
 	ctx context.Context,
 	st *store.Store,
 	seqs []uint64,
-	windowEnd time.Time,
+	cfg store.HeatmapConfig,
+	fallbackEnd time.Time,
 	gen uint64,
 ) tea.Cmd {
 	return func() tea.Msg {
 		if ctx.Err() != nil {
 			return nil
 		}
-		acc := store.NewHeatmapAccumulator(windowEnd)
+		acc := store.NewHeatmapAccumulatorWithConfig(cfg)
 		for start := 0; start < len(seqs); start += filterScanChunkSize {
 			if ctx.Err() != nil {
 				return nil
@@ -246,7 +569,7 @@ func heatmapScanSeqsCmd(
 		}
 		return HeatmapResultMsg{
 			Gen:      gen,
-			Snapshot: acc.Snapshot(),
+			Snapshot: finalizeScannedSnapshot(acc.Snapshot(), cfg, fallbackEnd),
 		}
 	}
 }
@@ -257,16 +580,17 @@ func heatmapScanStoreCmd(
 	matcher filter.Matcher,
 	paused bool,
 	pausedAtSeq uint64,
-	windowEnd time.Time,
+	cfg store.HeatmapConfig,
+	fallbackEnd time.Time,
 	gen uint64,
 ) tea.Cmd {
 	return func() tea.Msg {
 		if ctx.Err() != nil {
 			return nil
 		}
-		acc := store.NewHeatmapAccumulator(windowEnd)
+		acc := store.NewHeatmapAccumulatorWithConfig(cfg)
 		if paused && pausedAtSeq == 0 {
-			return HeatmapResultMsg{Gen: gen, Snapshot: acc.Snapshot()}
+			return HeatmapResultMsg{Gen: gen, Snapshot: finalizeScannedSnapshot(acc.Snapshot(), cfg, fallbackEnd)}
 		}
 
 		initial := st.Stats()
@@ -275,7 +599,7 @@ func heatmapScanStoreCmd(
 			scanEnd = pausedAtSeq
 		}
 		if scanEnd == 0 || initial.LiveEntries == 0 || initial.OldestSeq > scanEnd {
-			return HeatmapResultMsg{Gen: gen, Snapshot: acc.Snapshot()}
+			return HeatmapResultMsg{Gen: gen, Snapshot: finalizeScannedSnapshot(acc.Snapshot(), cfg, fallbackEnd)}
 		}
 
 		afterSeq := uint64(0)
@@ -308,7 +632,7 @@ func heatmapScanStoreCmd(
 
 		return HeatmapResultMsg{
 			Gen:      gen,
-			Snapshot: acc.Snapshot(),
+			Snapshot: finalizeScannedSnapshot(acc.Snapshot(), cfg, fallbackEnd),
 		}
 	}
 }

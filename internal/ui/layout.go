@@ -14,26 +14,28 @@ const (
 )
 
 type screenLayout struct {
-	width          int
-	height         int
-	marginX        int
-	marginY        int
-	contentW       int
-	contentH       int
-	showHeaderRule bool
-	showHeatmap    bool
-	heatmapY       int
-	heatmapHeight  int
-	showTrace      bool
-	showSearch     bool
-	searchY        int
-	showExpr       bool
-	exprY          int
-	showSources    bool
-	showError      bool
-	showFooter     bool
-	tableY         int
-	tableHeight    int
+	width              int
+	height             int
+	marginX            int
+	marginY            int
+	contentW           int
+	contentH           int
+	showHeaderRule     bool
+	showHeatmap        bool
+	hideHeatmapSummary bool
+	aiSidebarOpen      bool
+	heatmapY           int
+	heatmapHeight      int
+	showTrace          bool
+	showSearch         bool
+	searchY            int
+	showExpr           bool
+	exprY              int
+	showSources        bool
+	showError          bool
+	showFooter         bool
+	tableY             int
+	tableHeight        int
 }
 
 // computeLayout insets the app by a 1-cell outer margin on all four sides
@@ -50,17 +52,23 @@ func computeScreenLayout(width, height int, hasTrace, hasSearch, hasExpr, hasSou
 }
 
 func computeScreenLayoutWithHeatmap(width, height int, hasHeatmap, hasTrace, hasSearch, hasExpr, hasSources, hasError bool) screenLayout {
+	return computeScreenLayoutWithOptions(width, height, hasHeatmap, false, hasTrace, hasSearch, hasExpr, hasSources, hasError)
+}
+
+func computeScreenLayoutWithOptions(width, height int, hasHeatmap, aiSidebarOpen, hasTrace, hasSearch, hasExpr, hasSources, hasError bool) screenLayout {
 	if width <= 0 || height <= 0 {
 		return screenLayout{
-			width:       width,
-			height:      height,
-			showHeatmap: hasHeatmap,
-			showTrace:   hasTrace,
-			showSearch:  hasSearch,
-			showExpr:    hasExpr,
-			showSources: hasSources,
-			showError:   hasError,
-			showFooter:  true,
+			width:              width,
+			height:             height,
+			showHeatmap:        hasHeatmap,
+			hideHeatmapSummary: aiSidebarOpen,
+			aiSidebarOpen:      aiSidebarOpen,
+			showTrace:          hasTrace,
+			showSearch:         hasSearch,
+			showExpr:           hasExpr,
+			showSources:        hasSources,
+			showError:          hasError,
+			showFooter:         true,
 		}
 	}
 
@@ -77,12 +85,13 @@ func computeScreenLayoutWithHeatmap(width, height int, hasHeatmap, hasTrace, has
 	contentH := height - 2*marginY
 
 	l := screenLayout{
-		width:    width,
-		height:   height,
-		marginX:  marginX,
-		marginY:  marginY,
-		contentW: contentW,
-		contentH: contentH,
+		width:         width,
+		height:        height,
+		marginX:       marginX,
+		marginY:       marginY,
+		contentW:      contentW,
+		contentH:      contentH,
+		aiSidebarOpen: aiSidebarOpen,
 	}
 
 	used := 1 // primary header line (always 1 line)
@@ -115,6 +124,7 @@ func computeScreenLayoutWithHeatmap(width, height int, hasHeatmap, hasTrace, has
 		}
 		if contentH-used-extraChrome-heatmapCardHeight >= heatmapMinTableRows+1 {
 			l.showHeatmap = true
+			l.hideHeatmapSummary = aiSidebarOpen
 			l.heatmapY = marginY + used
 			l.heatmapHeight = heatmapCardHeight
 			used += heatmapCardHeight

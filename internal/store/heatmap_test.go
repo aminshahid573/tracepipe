@@ -170,6 +170,201 @@ func TestStoreReceivedAtAndEvictionReflectInHeatmapAccumulator(t *testing.T) {
 	}
 }
 
+func TestHeatmapServiceRankingPerRowScalingAndBurstSummary(t *testing.T) {
+	base := time.Date(2026, 12, 28, 15, 0, 59, 0, time.UTC)
+	acc := NewHeatmapAccumulatorWithConfig(HeatmapConfig{
+		Mode:       HeatmapModeService,
+		Resolution: HeatmapResolution60s,
+		WindowEnd:  base,
+	})
+
+	add := func(offSec int, svc string, lvl logparser.Level, n int) {
+		ts := base.Add(time.Duration(offSec) * time.Second)
+		for i := 0; i < n; i++ {
+			acc.Add(StoredEntry{
+				ReceivedAt: ts,
+				Entry:      logparser.Entry{Service: svc, Level: lvl},
+			})
+		}
+	}
+
+	// 5 services to verify ranking: errors desc -> volume desc -> name asc.
+	// 1. postgres: 4 errors, 5 total
+	add(-5, "postgres", logparser.LevelError, 4)
+	add(-4, "postgres", logparser.LevelInfo, 1)
+	// 2. payment: 2 errors, 3 total
+	add(-10, "payment", logparser.LevelError, 2)
+	add(-10, "payment", logparser.LevelWarn, 1)
+	// 3. auth: 0 errors, 20 total (beats api-gateway on tie-break by name after volume)
+	add(0, "auth", logparser.LevelInfo, 20)
+	// 4. orders: 0 errors, 20 total (tied with auth on 0 err / 20 vol -> auth < orders)
+	add(0, "orders", logparser.LevelInfo, 20)
+	// 5. worker: 0 errors, 10 total (5th place -> truncated out of top 4)
+	add(-1, "worker", logparser.LevelInfo, 10)
+	// Untagged entry (empty service) must not create a blank service row.
+	add(0, "", logparser.LevelInfo, 3)
+	// LevelUnknown with a service is counted in service mode.
+	add(-20, "postgres", logparser.LevelUnknown, 1)
+
+	snap := acc.Snapshot()
+	if snap.EffectiveMode() != HeatmapModeService {
+		t.Fatalf("EffectiveMode() = %q, want service", snap.EffectiveMode())
+	}
+	if snap.ServiceRowCount != HeatmapMaxServiceRows {
+		t.Fatalf("ServiceRowCount = %d, want %d", snap.ServiceRowCount, HeatmapMaxServiceRows)
+	}
+	wantOrder := []string{"postgres", "payment", "auth", "orders"}
+	for i, want := range wantOrder {
+		if snap.ServiceRows[i].Label != want {
+			t.Errorf("ServiceRows[%d].Label = %q, want %q", i, snap.ServiceRows[i].Label, want)
+		}
+	}
+	if snap.ServiceRows[0].ErrorCount != 4 || snap.ServiceRows[0].Total != 6 {
+		t.Errorf("postgres err/total = %d/%d, want 4/6", snap.ServiceRows[0].ErrorCount, snap.ServiceRows[0].Total)
+	}
+	// Per-row auto-scaling: payment peak=3 reaches intensity 4 despite auth having 20.
+	if got := snap.ServiceRows[1].Intensity(59 - 10); got != 4 {
+		t.Errorf("payment peak bucket intensity = %d, want 4", got)
+	}
+	// Burst Summary picks top ranked service with error count when errors > 0.
+	if snap.BurstService != "postgres" || snap.BurstServiceCount != 4 || !snap.BurstIsError {
+		t.Fatalf("Burst = (%q, %d, isErr=%v), want (postgres, 4, true)",
+			snap.BurstService, snap.BurstServiceCount, snap.BurstIsError)
+	}
+
+	// On an error-free stream, Burst Summary falls back to volume count.
+	accNoErr := NewHeatmapAccumulatorWithConfig(HeatmapConfig{
+		Mode:       HeatmapModeSeverity,
+		Resolution: HeatmapResolution60s,
+		WindowEnd:  base,
+	})
+	for i := 0; i < 7; i++ {
+		accNoErr.Add(StoredEntry{ReceivedAt: base, Entry: logparser.Entry{Service: "gateway", Level: logparser.LevelInfo}})
+	}
+	for i := 0; i < 3; i++ {
+		accNoErr.Add(StoredEntry{ReceivedAt: base, Entry: logparser.Entry{Service: "auth", Level: logparser.LevelInfo}})
+	}
+	noErrSnap := accNoErr.Snapshot()
+	if noErrSnap.BurstService != "gateway" || noErrSnap.BurstServiceCount != 7 || noErrSnap.BurstIsError {
+		t.Fatalf("error-free Burst = (%q, %d, isErr=%v), want (gateway, 7, false)",
+			noErrSnap.BurstService, noErrSnap.BurstServiceCount, noErrSnap.BurstIsError)
+	}
+}
+
+func TestHeatmap60mLogTimeBucketsExplicitAndAutoAnchor(t *testing.T) {
+	// Historical static file timestamps from a previous day.
+	newest := time.Date(2026, 12, 20, 10, 59, 42, 0, time.UTC)
+	recvNow := time.Date(2026, 12, 28, 22, 0, 0, 0, time.UTC)
+
+	// 1. Auto-anchor (zero WindowEnd) anchors to newest log minute (10:59).
+	autoAcc := NewHeatmapAccumulatorWithConfig(HeatmapConfig{
+		Mode:       HeatmapModeSeverity,
+		Resolution: HeatmapResolution60m,
+	})
+	// Missing log time is ignored in 60m mode.
+	if autoAcc.Add(StoredEntry{ReceivedAt: recvNow, Entry: logparser.Entry{HasTime: false, Level: logparser.LevelError, Service: "db"}}) {
+		t.Fatal("entry without HasTime should be ignored in 60m mode")
+	}
+	// Out-of-order entries across a multi-hour span (>256 minutes to exercise pruning).
+	for h := 0; h < 6; h++ {
+		for m := 0; m < 60; m++ {
+			ts := newest.Add(-time.Duration(h)*time.Hour - time.Duration(m)*time.Minute)
+			autoAcc.Add(StoredEntry{
+				ReceivedAt: recvNow,
+				Entry:      logparser.Entry{Time: ts, HasTime: true, Level: logparser.LevelInfo, Service: "api"},
+			})
+		}
+	}
+	// Add 3 errors at newest-15m (10:44) and 2 warns at newest (10:59).
+	for i := 0; i < 3; i++ {
+		autoAcc.Add(StoredEntry{
+			ReceivedAt: recvNow,
+			Entry:      logparser.Entry{Time: newest.Add(-15 * time.Minute), HasTime: true, Level: logparser.LevelError, Service: "postgres"},
+		})
+	}
+	for i := 0; i < 2; i++ {
+		autoAcc.Add(StoredEntry{
+			ReceivedAt: recvNow,
+			Entry:      logparser.Entry{Time: newest, HasTime: true, Level: logparser.LevelWarn, Service: "payment"},
+		})
+	}
+
+	snap := autoAcc.Snapshot()
+	wantEnd := time.Date(2026, 12, 20, 10, 59, 0, 0, time.UTC)
+	if !snap.WindowEnd().Equal(wantEnd) {
+		t.Fatalf("auto-anchor WindowEnd = %v, want %v", snap.WindowEnd(), wantEnd)
+	}
+	if snap.EffectiveResolution() != HeatmapResolution60m || snap.BucketDuration() != time.Minute {
+		t.Fatalf("resolution/duration = %q/%v, want 60m/1m", snap.EffectiveResolution(), snap.BucketDuration())
+	}
+	// Exactly 60 INFO (1 per minute in trailing 60m) + 3 ERR + 2 WRN = 65.
+	if snap.Total != 65 {
+		t.Fatalf("60m auto-anchor Total = %d, want 65", snap.Total)
+	}
+	if snap.Rows[HeatmapRowError].Counts[59-15] != 3 {
+		t.Fatalf("ERR[44] = %d, want 3", snap.Rows[HeatmapRowError].Counts[59-15])
+	}
+	if snap.Rows[HeatmapRowWarn].Counts[59] != 2 {
+		t.Fatalf("WRN[59] = %d, want 2", snap.Rows[HeatmapRowWarn].Counts[59])
+	}
+	bStart, bEnd, ok := snap.BucketRange(59 - 15)
+	if !ok || !bStart.Equal(time.Date(2026, 12, 20, 10, 44, 0, 0, time.UTC)) || !bEnd.Equal(bStart.Add(time.Minute)) {
+		t.Fatalf("BucketRange(44) = (%v, %v, %v)", bStart, bEnd, ok)
+	}
+
+	// 2. Explicit WindowEnd pins the 60m window strictly.
+	fixedAcc := NewHeatmapAccumulatorWithConfig(HeatmapConfig{
+		Mode:       HeatmapModeSeverity,
+		Resolution: HeatmapResolution60m,
+		WindowEnd:  newest,
+	})
+	if fixedAcc.Add(StoredEntry{Entry: logparser.Entry{Time: newest.Add(-60 * time.Minute), HasTime: true, Level: logparser.LevelError}}) {
+		t.Fatal("entry 60m behind explicit WindowEnd should be excluded")
+	}
+	if !fixedAcc.Add(StoredEntry{Entry: logparser.Entry{Time: newest.Add(-59 * time.Minute), HasTime: true, Level: logparser.LevelError}}) {
+		t.Fatal("entry 59m behind explicit WindowEnd should be included in bucket 0")
+	}
+	fixedSnap := fixedAcc.Snapshot()
+	if fixedSnap.Rows[HeatmapRowError].Counts[0] != 1 {
+		t.Fatalf("fixed 60m bucket 0 ERR = %d, want 1", fixedSnap.Rows[HeatmapRowError].Counts[0])
+	}
+}
+
+func TestStoreFindFirstInHeatmapBucketAndSeqs(t *testing.T) {
+	var nowUnix atomic.Int64
+	base := time.Date(2026, 12, 28, 16, 0, 0, 0, time.UTC)
+	nowUnix.Store(base.Unix())
+
+	st := New(Config{
+		MaxEntries: 20,
+		Now:        func() time.Time { return time.Unix(nowUnix.Load(), 0).UTC() },
+	})
+
+	st.Append(logparser.Entry{Time: base.Add(-10 * time.Minute), HasTime: true, Level: logparser.LevelInfo, Service: "api", Message: "m1"})
+	nowUnix.Store(base.Add(5 * time.Second).Unix())
+	e2 := st.Append(logparser.Entry{Time: base.Add(-5 * time.Minute), HasTime: true, Level: logparser.LevelError, Service: "db", Message: "m2"})
+	e3 := st.Append(logparser.Entry{Time: base.Add(-5*time.Minute + 20*time.Second), HasTime: true, Level: logparser.LevelWarn, Service: "db", Message: "m3"})
+	nowUnix.Store(base.Add(10 * time.Second).Unix())
+	e4 := st.Append(logparser.Entry{Time: base, HasTime: true, Level: logparser.LevelInfo, Service: "api", Message: "m4"})
+
+	// 60s receive-time lookup at base+5s finds e2 (index 1) with count 2.
+	idx, seq, cnt, found := st.FindFirstInHeatmapBucket(HeatmapResolution60s, base.Add(5*time.Second), base.Add(6*time.Second), 0)
+	if !found || idx != 1 || seq != e2.Seq || cnt != 2 {
+		t.Fatalf("60s lookup = (idx=%d seq=%d cnt=%d found=%v), want (1, %d, 2, true)", idx, seq, cnt, found, e2.Seq)
+	}
+	// Pause maxSeq cap excludes e4 at base+10s.
+	if _, _, _, found := st.FindFirstInHeatmapBucket(HeatmapResolution60s, base.Add(10*time.Second), base.Add(11*time.Second), e3.Seq); found {
+		t.Fatal("maxSeq cap should exclude e4")
+	}
+
+	// 60m log-time lookup in filtered seqs [e3.Seq, e4.Seq] at minute -5m finds e3 at index 0.
+	minStart := time.Date(2026, 12, 28, 15, 55, 0, 0, time.UTC)
+	idx, seq, cnt, found = st.FindFirstInHeatmapBucketSeqs([]uint64{e3.Seq, e4.Seq}, HeatmapResolution60m, minStart, minStart.Add(time.Minute))
+	if !found || idx != 0 || seq != e3.Seq || cnt != 1 {
+		t.Fatalf("60m seq lookup = (idx=%d seq=%d cnt=%d found=%v), want (0, %d, 1, true)", idx, seq, cnt, found, e3.Seq)
+	}
+}
+
 func TestDomainPackagesNeverImportUICLIFrameworks(t *testing.T) {
 	domainDirs := []string{
 		"../ingest",

@@ -1,32 +1,45 @@
-// Package heatmap renders TracePipe's compact 7-line 60-second live severity
-// heatmap card from a precomputed store.HeatmapSnapshot. All binning and
-// styled string assembly happens on state updates so View() only returns
-// cached state.
+// Package heatmap renders TracePipe's compact 7-line severity/service activity
+// heatmap card from a precomputed store.HeatmapSnapshot. All binning, Burst
+// Summary layout, scrub hairline/badge placement, and styled string assembly
+// happen on state updates so View() only returns cached state.
 package heatmap
 
 import (
+	"time"
+
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/theme"
 )
 
 // CardHeight is the fixed outer row height of the compact rounded heatmap card
-// (top border + 4 severity rows + time axis row + bottom border).
+// (top border + 4 activity rows + time axis row + bottom border).
 const CardHeight = 7
 
-// Model is a standalone, cached 60-second severity heatmap card component.
+// Model is a standalone, cached heatmap card component supporting severity and
+// service modes, 60s and 60m resolutions, Burst Summary, and bucket scrubbing.
 //
-// All glyph scaling and styled string assembly happens inside SetSnapshot,
-// SetWidth, SetPaused, and SetTheme so View() is deterministic and performs
-// zero I/O or heavy computation.
+// All glyph scaling and styled string assembly happen inside setters so View()
+// is deterministic and performs zero I/O or heavy computation.
 type Model struct {
-	snapshot   store.HeatmapSnapshot
-	width      int
-	paused     bool
-	theme      theme.Theme
-	styles     *Styles
-	rendered   string
-	plain      string
-	cacheValid bool
+	snapshot       store.HeatmapSnapshot
+	width          int
+	paused         bool
+	hideSummary    bool
+	selectedBucket int
+	loc            *time.Location
+	theme          theme.Theme
+	styles         *Styles
+	rendered       string
+	plain          string
+	cacheValid     bool
+
+	// Cached card-local geometry updated on rebuild for O(1) mouse hit-testing.
+	gridStartX     int
+	gridBucketCols int
+	gridColW       int
+	gridStartY     int
+	gridEndY       int
+	showSummary    bool
 }
 
 // New creates a heatmap Model using the default light or dark theme.
@@ -38,9 +51,11 @@ func New(isDark bool) Model {
 func NewWithTheme(t theme.Theme) Model {
 	st := StylesFromTheme(t)
 	return Model{
-		snapshot: store.NewHeatmapSnapshot(store.HeatmapSnapshot{}.WindowEnd()),
-		theme:    t,
-		styles:   &st,
+		snapshot:       store.NewHeatmapSnapshot(store.HeatmapSnapshot{}.WindowEnd()),
+		selectedBucket: -1,
+		loc:            time.Local,
+		theme:          t,
+		styles:         &st,
 	}
 }
 
@@ -56,6 +71,19 @@ func (m *Model) SetTheme(t theme.Theme) {
 // ASCII and transparent modes.
 func (m *Model) SetDark(isDark bool) {
 	m.SetTheme(theme.Default(isDark).WithASCII(m.theme.IsASCII()).WithTransparent(m.theme.IsTransparent()))
+}
+
+// SetLocation sets the display time zone used by the top scrub cursor badge.
+// Passing nil falls back to time.Local.
+func (m *Model) SetLocation(loc *time.Location) {
+	if loc == nil {
+		loc = time.Local
+	}
+	if m.cacheValid && m.loc == loc {
+		return
+	}
+	m.loc = loc
+	m.rebuild()
 }
 
 // SetWidth sets the outer card width in terminal cells (<= 0 clears output)
@@ -81,8 +109,79 @@ func (m *Model) SetPaused(paused bool) {
 	m.rebuild()
 }
 
-// SetSnapshot updates the cached 60-second severity snapshot and rebuilds
-// rendered output only when the snapshot changed or the cache is uninitialized.
+// SetHideSummary controls whether the right-side Burst Summary pane is hidden
+// (for example, when the AI sidebar is open in M10).
+func (m *Model) SetHideSummary(hide bool) {
+	if m.cacheValid && m.hideSummary == hide {
+		return
+	}
+	m.hideSummary = hide
+	m.rebuild()
+}
+
+// HideSummary reports whether the right-side Burst Summary pane is suppressed.
+func (m Model) HideSummary() bool {
+	return m.hideSummary
+}
+
+// ShowingSummary reports whether the right-side Burst Summary pane is currently
+// rendered at the configured width and hide flag.
+func (m Model) ShowingSummary() bool {
+	return m.showSummary
+}
+
+// SetSelectedBucket selects a 0-based bucket column (0..59) for scrubbing, or
+// clears selection when idx < 0. Values >= 60 clamp to 59.
+func (m *Model) SetSelectedBucket(idx int) {
+	if idx < 0 {
+		idx = -1
+	} else if idx >= store.HeatmapBuckets {
+		idx = store.HeatmapBuckets - 1
+	}
+	if m.cacheValid && m.selectedBucket == idx {
+		return
+	}
+	m.selectedBucket = idx
+	m.rebuild()
+}
+
+// ClearSelection clears any active scrub bucket selection.
+func (m *Model) ClearSelection() {
+	m.SetSelectedBucket(-1)
+}
+
+// SelectedBucket returns the active scrub bucket index (0..59), or -1 if none.
+func (m Model) SelectedBucket() int {
+	return m.selectedBucket
+}
+
+// BucketAt maps card-local coordinates (localX, localY) to the corresponding
+// bucket index (0..59), returning ok=false when outside the time-series grid.
+func (m Model) BucketAt(localX, localY int) (int, bool) {
+	if !m.cacheValid || m.gridBucketCols <= 0 || m.gridColW <= 0 {
+		return -1, false
+	}
+	if localY < m.gridStartY || localY > m.gridEndY {
+		return -1, false
+	}
+	relX := localX - m.gridStartX
+	gridW := m.gridBucketCols * m.gridColW
+	if relX < 0 || relX >= gridW {
+		return -1, false
+	}
+	col := relX / m.gridColW
+	if m.gridBucketCols == store.HeatmapBuckets {
+		return col, true
+	}
+	idx := (col * store.HeatmapBuckets) / m.gridBucketCols
+	if idx >= store.HeatmapBuckets {
+		idx = store.HeatmapBuckets - 1
+	}
+	return idx, true
+}
+
+// SetSnapshot updates the cached heatmap snapshot and rebuilds rendered output
+// only when the snapshot changed or the cache is uninitialized.
 func (m *Model) SetSnapshot(snap store.HeatmapSnapshot) {
 	if m.cacheValid && m.snapshot == snap {
 		return
@@ -91,13 +190,12 @@ func (m *Model) SetSnapshot(snap store.HeatmapSnapshot) {
 	m.rebuild()
 }
 
-// Snapshot returns the currently cached 60-second heatmap snapshot.
+// Snapshot returns the currently cached heatmap snapshot.
 func (m Model) Snapshot() store.HeatmapSnapshot {
 	return m.snapshot
 }
 
-// HasActivity reports whether the cached 60-second window contains at least
-// one severity-bucketed entry.
+// HasActivity reports whether the cached window contains at least one entry.
 func (m Model) HasActivity() bool {
 	return m.snapshot.HasActivity()
 }
@@ -128,4 +226,11 @@ func (m Model) View() string {
 // PlainText returns the pre-rendered ANSI-free text representation of View().
 func (m Model) PlainText() string {
 	return m.plain
+}
+
+func (m Model) location() *time.Location {
+	if m.loc != nil {
+		return m.loc
+	}
+	return time.Local
 }

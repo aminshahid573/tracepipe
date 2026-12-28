@@ -2,7 +2,7 @@
 Trace-first terminal explorer for piped JSON logs. Go, Bubble Tea v2, single binary.
 
 ## Current work
-- Milestone: docs/milestones/M1.md  (the human updates this line)
+- Milestone: docs/milestones/M9.md  (the human updates this line)
 - Do the first unchecked task only. One task per session.
 
 ## Read when needed

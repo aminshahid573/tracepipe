@@ -148,6 +148,7 @@ func (m *Model) openDiff() tea.Cmd {
 		idA: m.markA,
 		idB: m.markB,
 	}
+	m.clearHeatmapSelection(false)
 	m.invalidateHeatmap()
 	m.resizeTable()
 	m.syncDiffStore(true)

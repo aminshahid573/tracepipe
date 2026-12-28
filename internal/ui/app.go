@@ -19,7 +19,6 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/theme"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/diff"
-	"github.com/aminshahid573/tracepipe/internal/ui/components/heatmap"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/inspector"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/sparkline"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/table"
@@ -255,6 +254,7 @@ type Model struct {
 	diffView             diff.Model
 	sparkline            sparkline.Model
 	heatmap              heatmapState
+	aiSidebarOpen        bool
 	batchInterval        time.Duration
 	batchPending         bool
 	batchGen             uint64
@@ -452,7 +452,7 @@ func NewModel(cfg Config) Model {
 		waterfall:         waterfall.NewWithTheme(th),
 		diffView:          diff.NewWithTheme(th),
 		sparkline:         sparkline.NewWithTheme(th),
-		heatmap:           heatmapState{comp: heatmap.NewWithTheme(th)},
+		heatmap:           newHeatmapState(th, tz.Location()),
 		batchInterval:     batchInterval,
 		sparklineInterval: sparklineInterval,
 		noticeDuration:    noticeDuration,
@@ -574,6 +574,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if key.Matches(msg, m.keys.Confirm) {
+			if m.heatmapCanInteract() && m.heatmap.selectedBucket >= 0 && !m.heatmap.jumped {
+				return m, m.jumpToSelectedHeatmapBucket()
+			}
 			if entry, ok := m.table.SelectedEntry(); ok {
 				m.inspectorOpen = true
 				m.inspector.SetSize(m.width, m.height)
@@ -630,6 +633,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		if key.Matches(msg, m.keys.Back) {
+			if m.heatmapCanInteract() && m.heatmap.selectedBucket >= 0 {
+				m.clearHeatmapSelection(true)
+				return m, nil
+			}
 			if m.filterActive() {
 				return m, m.clearFiltersAndRestore()
 			}
@@ -637,7 +644,23 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				cmd := m.exitTraceView()
 				return m, cmd
 			}
+			if m.heatmapCanInteract() {
+				m.closeHeatmap()
+				return m, nil
+			}
 			return m, nil
+		}
+		if key.Matches(msg, m.keys.ScrollLeft) {
+			if m.heatmapCanInteract() {
+				m.scrubHeatmapLeft()
+				return m, nil
+			}
+		}
+		if key.Matches(msg, m.keys.ScrollRight) {
+			if m.heatmapCanInteract() {
+				m.scrubHeatmapRight()
+				return m, nil
+			}
 		}
 		if cmd, handled := m.handleLevelKey(msg); handled {
 			return m, cmd
@@ -837,6 +860,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		lay := m.currentLayout()
+		if lay.showHeatmap && m.heatmapCanInteract() && !m.searchOpen && !m.exprOpen &&
+			msg.X >= lay.marginX && msg.X < lay.marginX+lay.contentW &&
+			msg.Y >= lay.heatmapY && msg.Y < lay.heatmapY+lay.heatmapHeight {
+			if idx, ok := m.heatmap.comp.BucketAt(msg.X-lay.marginX, msg.Y-lay.heatmapY); ok {
+				m.selectHeatmapBucket(idx)
+			}
+			return m, nil
+		}
 		if lay.tableHeight > 0 &&
 			msg.X >= lay.marginX && msg.X < lay.marginX+lay.contentW &&
 			msg.Y >= lay.tableY && msg.Y < lay.tableY+lay.tableHeight {
@@ -926,8 +957,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.quitting || !m.heatmapVisible() || msg.Gen != m.heatmap.gen {
 			return m, nil
 		}
-		m.heatmap.pending = false
-		m.heatmap.comp.SetSnapshot(msg.Snapshot)
+		m.applyHeatmapResult(msg.Snapshot)
 		return m, nil
 
 	case StoreUpdatedMsg:
@@ -968,7 +998,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.eof {
 			return m, hmCmd
 		}
-		decayActive := m.sparkline.HasActivity() || (m.heatmapVisible() && !m.paused && m.heatmap.comp.HasActivity())
+		decayActive := m.sparkline.HasActivity() || (m.heatmapVisible() && !m.paused && m.heatmapResolution() == store.HeatmapResolution60s && m.heatmap.comp.HasActivity())
 		m.sparklineTickPending = decayActive
 		m.sparklineGen++
 		return m, batchCmds(waitStoreOrSparklineCmd(m.ctx, m.store.Notify(), m.sparklineInterval, m.sparklineGen, decayActive), hmCmd)
@@ -979,10 +1009,10 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.syncSparkline()
 		var hmCmd tea.Cmd
-		if m.heatmapVisible() && !m.paused {
+		if m.heatmapVisible() && !m.paused && m.heatmapResolution() == store.HeatmapResolution60s {
 			hmCmd = m.startHeatmapScan()
 		}
-		decayActive := m.sparkline.HasActivity() || (m.heatmapVisible() && !m.paused && m.heatmap.comp.HasActivity())
+		decayActive := m.sparkline.HasActivity() || (m.heatmapVisible() && !m.paused && m.heatmapResolution() == store.HeatmapResolution60s && m.heatmap.comp.HasActivity())
 		m.sparklineTickPending = decayActive
 		m.sparklineGen++
 		return m, batchCmds(waitStoreOrSparklineCmd(m.ctx, m.store.Notify(), m.sparklineInterval, m.sparklineGen, decayActive), hmCmd)
@@ -1598,6 +1628,22 @@ func (m Model) footerHints() []footerHint {
 	pauseDesc := "pause"
 	if m.paused {
 		pauseDesc = "resume"
+	}
+
+	if m.heatmapCanInteract() && m.heatmap.selectedBucket >= 0 {
+		enterDesc := "jump"
+		if m.heatmap.jumped {
+			enterDesc = "inspect"
+		}
+		return []footerHint{
+			{key: ic.ArrowLeft + "/" + ic.ArrowRight, desc: "scrub"},
+			{key: m.keys.Confirm.Help().Key, desc: enterDesc},
+			{key: m.keys.Back.Help().Key, desc: "clear bucket"},
+			{key: "j/k", desc: "move"},
+			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
+			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
+			{key: "q", desc: "quit"},
+		}
 	}
 
 	if m.diffActive() {
@@ -3071,11 +3117,12 @@ func (m Model) currentLayout() screenLayout {
 	showBanner := m.diffActive() || m.contextActive() || m.traceActive()
 	showSearchBar := !m.diffActive() && !m.waterfallActive() && !m.contextActive() && (m.searchOpen || m.filter.search.Active())
 	showExprBar := !m.diffActive() && !m.waterfallActive() && !m.contextActive() && (m.exprOpen || m.filter.expr.Active())
-	return computeScreenLayoutWithHeatmap(m.width, m.height, m.heatmapDesired(), showBanner, showSearchBar, showExprBar, hasSources, hasErr)
+	return computeScreenLayoutWithOptions(m.width, m.height, m.heatmapDesired(), m.aiSidebarOpen, showBanner, showSearchBar, showExprBar, hasSources, hasErr)
 }
 
 func (m *Model) resizeTable() {
 	lay := m.currentLayout()
+	m.heatmap.comp.SetHideSummary(lay.hideHeatmapSummary)
 	m.heatmap.comp.SetWidth(lay.contentW)
 	m.table.SetSize(lay.contentW, lay.tableHeight)
 	m.waterfall.SetSize(lay.contentW, lay.tableHeight)

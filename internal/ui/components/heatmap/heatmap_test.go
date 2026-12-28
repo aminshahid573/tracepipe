@@ -203,6 +203,249 @@ func TestHeatmapComponentThemesNoColorAndTransparent(t *testing.T) {
 	}
 }
 
+func sampleServiceHeatmapSnapshot() store.HeatmapSnapshot {
+	base := time.Date(2026, 12, 28, 22, 1, 51, 0, time.UTC)
+	acc := store.NewHeatmapAccumulatorWithConfig(store.HeatmapConfig{
+		Mode:       store.HeatmapModeService,
+		Resolution: store.HeatmapResolution60s,
+		WindowEnd:  base,
+	})
+	add := func(offSec int, svc string, lvl logparser.Level, n int) {
+		ts := base.Add(time.Duration(offSec) * time.Second)
+		for i := 0; i < n; i++ {
+			acc.Add(store.StoredEntry{
+				ReceivedAt: ts,
+				Entry:      logparser.Entry{Service: svc, Level: lvl},
+			})
+		}
+	}
+	add(0, "postgres", logparser.LevelError, 3)
+	add(0, "payment", logparser.LevelWarn, 2)
+	add(-15, "orders", logparser.LevelInfo, 10)
+	add(-30, "api-gateway", logparser.LevelDebug, 4)
+	add(-45, "worker", logparser.LevelInfo, 1)
+	return acc.Snapshot()
+}
+
+func fgRGBSeq(c color.Color) string {
+	r, g, b, _ := c.RGBA()
+	return fmt.Sprintf("38;2;%d;%d;%d", r>>8, g>>8, b>>8)
+}
+
+func TestHeatmapComponentServiceModeStableColorsAndPerRowScaling(t *testing.T) {
+	th := theme.Default(true)
+	snap := sampleServiceHeatmapSnapshot()
+
+	m := NewWithTheme(th)
+	m.SetWidth(178)
+	m.SetSnapshot(snap)
+
+	lines := strings.Split(m.View(), "\n")
+	if len(lines) != CardHeight {
+		t.Fatalf("rendered %d lines, want %d", len(lines), CardHeight)
+	}
+	for i, line := range lines {
+		if w := lipgloss.Width(line); w != 178 {
+			t.Errorf("service mode line[%d] width = %d, want 178", i, w)
+		}
+	}
+
+	plain := m.PlainText()
+	// Top 4 services visible (worker 5th excluded), ranked by errors then volume.
+	for _, want := range []string{"postgres", "orders", "api-gateway", "payment", "PEAK 10/s", "BURST postgres (3)", "explain burst", "service · 60s"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("service heatmap missing %q:\n%s", want, plain)
+		}
+	}
+	if strings.Contains(plain, "worker") {
+		t.Errorf("5th-ranked service 'worker' should not appear in 4-row card:\n%s", plain)
+	}
+	// Stable service colors from theme.ServicePalette() appear in ANSI output.
+	for _, svc := range []string{"postgres", "orders", "api-gateway", "payment"} {
+		wantFG := fgRGBSeq(th.ServiceColor(svc))
+		if !strings.Contains(m.View(), wantFG) {
+			t.Errorf("service %q missing stable ServicePalette color %s", svc, wantFG)
+		}
+	}
+
+	// Empty service mode snapshot still renders cleanly at CardHeight with no panic.
+	emptySnap := store.NewHeatmapSnapshotWithConfig(store.HeatmapConfig{
+		Mode:       store.HeatmapModeService,
+		Resolution: store.HeatmapResolution60s,
+		WindowEnd:  snap.WindowEnd(),
+	})
+	m.SetSnapshot(emptySnap)
+	if len(strings.Split(m.View(), "\n")) != CardHeight {
+		t.Fatalf("empty service mode line count != %d", CardHeight)
+	}
+	if !strings.Contains(m.PlainText(), "no services") {
+		t.Errorf("empty service mode missing placeholder:\n%s", m.PlainText())
+	}
+}
+
+func TestHeatmapComponent60mModeBurstSummaryAndHideSummary(t *testing.T) {
+	end := time.Date(2026, 12, 28, 18, 45, 0, 0, time.UTC)
+	acc := store.NewHeatmapAccumulatorWithConfig(store.HeatmapConfig{
+		Mode:       store.HeatmapModeSeverity,
+		Resolution: store.HeatmapResolution60m,
+		WindowEnd:  end,
+	})
+	for i := 0; i < 6; i++ {
+		acc.Add(store.StoredEntry{
+			Entry: logparser.Entry{Time: end.Add(-10 * time.Minute), HasTime: true, Level: logparser.LevelError, Service: "postgres"},
+		})
+	}
+	snap := acc.Snapshot()
+
+	m := NewWithTheme(theme.Default(true))
+	m.SetWidth(118)
+	m.SetSnapshot(snap)
+
+	if !m.ShowingSummary() {
+		t.Fatal("expected ShowingSummary() == true at width 118 when hideSummary is false")
+	}
+	plain := m.PlainText()
+	for _, want := range []string{"60m", "-60m", "-45m", "-30m", "-15m", "now", "PEAK 6/m", "BURST postgres (6)", "explain burst", "│"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("60m heatmap missing %q:\n%s", want, plain)
+		}
+	}
+
+	// Hiding Burst Summary (AI sidebar open) removes the right box and divider.
+	m.SetHideSummary(true)
+	if !m.HideSummary() || m.ShowingSummary() {
+		t.Fatalf("after SetHideSummary(true): HideSummary=%v ShowingSummary=%v", m.HideSummary(), m.ShowingSummary())
+	}
+	hiddenPlain := m.PlainText()
+	for _, forbidden := range []string{"PEAK 6/m", "BURST postgres", "explain burst"} {
+		if strings.Contains(hiddenPlain, forbidden) {
+			t.Errorf("hidden Burst Summary should not contain %q:\n%s", forbidden, hiddenPlain)
+		}
+	}
+	for i, line := range strings.Split(m.View(), "\n") {
+		if w := lipgloss.Width(line); w != 118 {
+			t.Errorf("hidden-summary line[%d] width = %d, want 118", i, w)
+		}
+	}
+}
+
+func TestHeatmapComponentScrubHairlineBadgeAlignmentAndBucketAt(t *testing.T) {
+	snap := sampleServiceHeatmapSnapshot() // WindowEnd = 22:01:51 UTC; bucket 59 has 3 ERR, 2 WRN.
+	m := NewWithTheme(theme.Default(true))
+	m.SetLocation(time.UTC)
+	m.SetWidth(178)
+	m.SetSnapshot(snap)
+
+	// Select bucket 59 (now = 22:01:51 UTC).
+	m.SetSelectedBucket(59)
+	if m.SelectedBucket() != 59 {
+		t.Fatalf("SelectedBucket() = %d, want 59", m.SelectedBucket())
+	}
+	lines := strings.Split(m.View(), "\n")
+	if len(lines) != CardHeight {
+		t.Fatalf("scrub rendered %d lines, want %d", len(lines), CardHeight)
+	}
+	for i, line := range lines {
+		if w := lipgloss.Width(line); w != 178 {
+			t.Errorf("scrub line[%d] width = %d, want 178", i, w)
+		}
+	}
+	plainLines := strings.Split(m.PlainText(), "\n")
+	if !strings.Contains(plainLines[0], "▼ 22:01:51 · 3 ERR · 2 WRN") {
+		t.Errorf("top cursor badge = %q, want '▼ 22:01:51 · 3 ERR · 2 WRN'", plainLines[0])
+	}
+	// Empty rows at column 59 must show vertical hairline '│'.
+	if !strings.Contains(plainLines[2], "│") {
+		t.Errorf("expected vertical hairline on scrubbed column:\n%s", m.PlainText())
+	}
+
+	// BucketAt hit-testing maps every column 0..59 accurately and rejects border/summary clicks.
+	if _, ok := m.BucketAt(0, 1); ok {
+		t.Fatal("left border click should not select a bucket")
+	}
+	if _, ok := m.BucketAt(170, 2); ok {
+		t.Fatal("Burst Summary click should not select a bucket")
+	}
+	if _, ok := m.BucketAt(m.gridStartX, 0); ok {
+		t.Fatal("top border click should not select a bucket")
+	}
+	for col := 0; col < store.HeatmapBuckets; col++ {
+		got, ok := m.BucketAt(m.gridStartX+col*m.gridColW, 2)
+		if !ok || got != col {
+			t.Fatalf("BucketAt(col %d) = (%d, %v), want (%d, true)", col, got, ok, col)
+		}
+	}
+
+	// ClearSelection removes top cursor badge.
+	m.ClearSelection()
+	if m.SelectedBucket() != -1 {
+		t.Fatalf("SelectedBucket() after clear = %d, want -1", m.SelectedBucket())
+	}
+	if strings.Contains(strings.Split(m.PlainText(), "\n")[0], "▼") {
+		t.Errorf("cleared selection still rendered cursor badge:\n%s", m.PlainText())
+	}
+}
+
+func TestHeatmapComponentM92ASCIINoColorAndTransparentThemes(t *testing.T) {
+	snap := sampleServiceHeatmapSnapshot()
+
+	// ASCII + scrub + Burst Summary: pure 7-bit ASCII.
+	mASCII := NewWithTheme(theme.Default(true).WithASCII(true))
+	mASCII.SetLocation(time.UTC)
+	mASCII.SetWidth(178)
+	mASCII.SetSnapshot(snap)
+	mASCII.SetSelectedBucket(59)
+	asciiPlain := mASCII.PlainText()
+	for i := 0; i < len(asciiPlain); i++ {
+		if asciiPlain[i] > 0x7e {
+			t.Fatalf("ASCII M9.2 heatmap emitted non-ASCII byte 0x%02x:\n%s", asciiPlain[i], asciiPlain)
+		}
+	}
+	for _, want := range []string{"v 22:01:51 . 3 ERR . 2 WRN", "PEAK 10/s", "BURST postgres (3)", "explain burst", "|"} {
+		if !strings.Contains(asciiPlain, want) {
+			t.Errorf("ASCII M9.2 heatmap missing %q:\n%s", want, asciiPlain)
+		}
+	}
+
+	// NO_COLOR: zero ANSI escapes.
+	mNC := NewWithTheme(theme.NoColor())
+	mNC.SetLocation(time.UTC)
+	mNC.SetWidth(178)
+	mNC.SetSnapshot(snap)
+	mNC.SetSelectedBucket(59)
+	if strings.Contains(mNC.View(), "\x1b") {
+		t.Fatalf("NO_COLOR M9.2 heatmap emitted ANSI escapes: %q", mNC.View())
+	}
+
+	// Every built-in theme: solid emits BgBase, transparent emits ZERO background SGR ("48;").
+	for _, name := range theme.BuiltinNames() {
+		th, err := theme.ByName(name)
+		if err != nil {
+			t.Fatalf("ByName(%q): %v", name, err)
+		}
+		solid := NewWithTheme(th)
+		solid.SetLocation(time.UTC)
+		solid.SetWidth(178)
+		solid.SetSnapshot(snap)
+		solid.SetSelectedBucket(59)
+		if !strings.Contains(solid.View(), bgRGBSeq(th.Palette.BgBase)) {
+			t.Errorf("solid %s missing BgBase", name)
+		}
+
+		trans := NewWithTheme(th.WithTransparent(true))
+		trans.SetLocation(time.UTC)
+		trans.SetWidth(178)
+		trans.SetSnapshot(snap)
+		trans.SetSelectedBucket(59)
+		if strings.Contains(trans.View(), "[48;") || strings.Contains(trans.View(), ";48;") {
+			t.Errorf("transparent %s leaked background SGR: %q", name, trans.View())
+		}
+		if ingest.StripControl(trans.View()) != ingest.StripControl(solid.View()) {
+			t.Errorf("transparent %s text content differs from solid", name)
+		}
+	}
+}
+
 func TestHeatmapComponentDoesNotImportRootUI(t *testing.T) {
 	fset := token.NewFileSet()
 	entries, err := os.ReadDir(".")

@@ -168,6 +168,7 @@ func (m *Model) openContext() tea.Cmd {
 	fromTrace := m.trace != nil && !m.trace.waterfall
 	snap := m.captureViewSnapshot()
 	m.clearActiveFiltersForMode()
+	m.clearHeatmapSelection(false)
 
 	scope, val := resolveContextScope(entry.Entry)
 	if fromTrace && m.trace != nil {

@@ -115,7 +115,9 @@ func (m *Model) setTimeZone(tz config.TimeZone) {
 		parsed = config.TimeZoneLocal
 	}
 	m.timeZone = parsed
-	m.table.SetLocation(parsed.Location())
+	loc := parsed.Location()
+	m.table.SetLocation(loc)
+	m.heatmap.comp.SetLocation(loc)
 }
 
 func (m *Model) refreshContextHelpBinding() {

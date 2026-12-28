@@ -20,6 +20,8 @@ const (
 	paletteCmdTracePivot        = "trace_pivot"
 	paletteCmdWaterfall         = "waterfall"
 	paletteCmdToggleHeatmap     = "toggle_heatmap"
+	paletteCmdHeatmapMode       = "heatmap_mode"
+	paletteCmdHeatmapResolution = "heatmap_resolution"
 	paletteCmdInspect           = "inspect"
 	paletteCmdPause             = "pause"
 	paletteCmdCopyLine          = "copy_line"
@@ -54,6 +56,14 @@ func (m Model) paletteCommands() []overlays.PaletteCommand {
 	if m.transparent {
 		bgName = "Enable Background Color"
 	}
+	hmModeName := "Heatmap Mode: Switch to Service"
+	if m.heatmapMode() == store.HeatmapModeService {
+		hmModeName = "Heatmap Mode: Switch to Severity"
+	}
+	hmResName := "Heatmap Resolution: Switch to 60m (Log Time)"
+	if m.heatmapResolution() == store.HeatmapResolution60m {
+		hmResName = "Heatmap Resolution: Switch to 60s (Live)"
+	}
 	return []overlays.PaletteCommand{
 		{ID: paletteCmdSearch, Name: "Search Logs", Shortcut: "/"},
 		{ID: paletteCmdFilterExpr, Name: "Filter Expression", Shortcut: "f"},
@@ -66,6 +76,8 @@ func (m Model) paletteCommands() []overlays.PaletteCommand {
 		{ID: paletteCmdTracePivot, Name: "Isolate Trace", Shortcut: "t"},
 		{ID: paletteCmdWaterfall, Name: "Span Waterfall", Shortcut: "w"},
 		{ID: paletteCmdToggleHeatmap, Name: "Toggle Heatmap"},
+		{ID: paletteCmdHeatmapMode, Name: hmModeName},
+		{ID: paletteCmdHeatmapResolution, Name: hmResName},
 		{ID: paletteCmdInspect, Name: "Inspect Entry", Shortcut: "enter"},
 		{ID: paletteCmdPause, Name: "Pause / Resume", Shortcut: "space"},
 		{ID: paletteCmdCopyLine, Name: "Copy Line", Shortcut: "y"},
@@ -244,6 +256,14 @@ func (m Model) executePaletteCommand(id string) (tea.Model, tea.Cmd) {
 	case paletteCmdToggleHeatmap:
 		m.inspectorOpen = false
 		return m, m.toggleHeatmap()
+
+	case paletteCmdHeatmapMode:
+		m.inspectorOpen = false
+		return m, m.toggleHeatmapMode()
+
+	case paletteCmdHeatmapResolution:
+		m.inspectorOpen = false
+		return m, m.toggleHeatmapResolution()
 
 	case paletteCmdInspect:
 		if m.inspectorOpen {

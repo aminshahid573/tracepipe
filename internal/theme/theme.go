@@ -64,6 +64,7 @@ type Icons struct {
 	SparkLevels   [8]string
 	HeatmapEmpty  string
 	HeatmapLevels [4]string
+	HeatmapCursor string
 }
 
 // UnicodeIcons returns the default Unicode glyph set and rounded dialog border.
@@ -100,6 +101,7 @@ func UnicodeIcons() Icons {
 		SparkLevels:   [8]string{"▁", "▂", "▃", "▄", "▅", "▆", "▇", "█"},
 		HeatmapEmpty:  "·",
 		HeatmapLevels: [4]string{"░", "▒", "▓", "█"},
+		HeatmapCursor: "▼",
 	}
 }
 
@@ -137,6 +139,7 @@ func ASCIIIcons() Icons {
 		SparkLevels:   [8]string{"_", "-", "~", "=", "+", "*", "#", "@"},
 		HeatmapEmpty:  "-",
 		HeatmapLevels: [4]string{".", ":", "+", "#"},
+		HeatmapCursor: "v",
 	}
 }
 

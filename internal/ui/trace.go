@@ -244,6 +244,7 @@ func (m *Model) enterTrace(entry store.StoredEntry, asWaterfall bool) {
 		waterfall:           asWaterfall,
 		enteredViaWaterfall: asWaterfall,
 	}
+	m.clearHeatmapSelection(false)
 	if asWaterfall {
 		m.invalidateHeatmap()
 	}
@@ -286,6 +287,7 @@ func (m *Model) exitTraceView() tea.Cmd {
 	saved := m.trace.saved
 	m.waterfall.Clear()
 	m.trace = nil
+	m.clearHeatmapSelection(false)
 	m.clearNotice()
 
 	m.searchOpen = false
