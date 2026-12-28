@@ -12,6 +12,7 @@ import (
 var allExpectedCLIFlags = []string{
 	"--demo",
 	"--file <path>",
+	"--follow",
 	"--buffer <N>",
 	"--max-bytes <size>",
 	"--theme <name>",

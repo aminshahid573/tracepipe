@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -106,6 +108,7 @@ type cliConfig struct {
 	Files       []string
 	Demo        bool
 	NoTUI       bool
+	Follow      bool
 	Buffer      int
 	MaxBytes    int64
 	Theme       *theme.Theme
@@ -216,16 +219,35 @@ func newRootCommand(deps runtimeDeps, customThemes []theme.Theme, themesDir stri
 				if state.cfg.Demo {
 					return usageError(errors.New("--demo cannot be combined with --no-tui"))
 				}
-				files := resolveInputFiles(state.flagFiles, posArgs)
+				if state.cfg.Follow {
+					return usageError(errors.New("--follow cannot be combined with --no-tui"))
+				}
+				files, err := resolveInputFiles(state.flagFiles, posArgs)
+				if err != nil {
+					return usageError(err)
+				}
 				return runFilterStream(cmd.Context(), state.cfg, filterSpec{}, files, deps, customThemes)
 			}
 			if state.cfg.JSON || state.cfg.Markdown {
 				return usageError(errors.New("--json and --md require a headless subcommand or --no-tui"))
 			}
 
-			state.cfg.Files = resolveInputFiles(state.flagFiles, posArgs)
-			if state.cfg.Demo && len(state.cfg.Files) > 0 {
-				return usageError(errors.New("--demo cannot be combined with input files"))
+			if state.cfg.Demo {
+				if state.cfg.Follow {
+					return usageError(errors.New("--demo cannot be combined with --follow"))
+				}
+				if len(state.flagFiles) > 0 || len(posArgs) > 0 {
+					return usageError(errors.New("--demo cannot be combined with input files"))
+				}
+			}
+
+			files, err := resolveInputFiles(state.flagFiles, posArgs)
+			if err != nil {
+				return usageError(err)
+			}
+			state.cfg.Files = files
+			if state.cfg.Follow && len(state.cfg.Files) == 0 {
+				return usageError(errors.New("--follow requires at least one input file"))
 			}
 
 			return runTUI(state.cfg, deps, customThemes, themesDir)
@@ -235,7 +257,7 @@ func newRootCommand(deps runtimeDeps, customThemes []theme.Theme, themesDir stri
 	rootCmd.CompletionOptions.DisableDefaultCmd = true
 
 	pf := rootCmd.PersistentFlags()
-	pf.Var(&state.flagFiles, "file", "input log file (repeatable)")
+	pf.Var(&state.flagFiles, "file", "input log file or glob pattern (repeatable)")
 	pf.IntVar(&state.cfg.Buffer, "buffer", store.DefaultMaxEntries, "maximum buffered log entries")
 	pf.Var(&state.maxBytes, "max-bytes", "maximum ring buffer memory (e.g. 128MiB, 67108864)")
 	pf.Var(&state.themeFlag, "theme", "color theme name")
@@ -250,6 +272,7 @@ func newRootCommand(deps runtimeDeps, customThemes []theme.Theme, themesDir stri
 	lf := rootCmd.Flags()
 	lf.BoolVar(&state.cfg.Demo, "demo", false, "stream realistic built-in demo logs")
 	lf.BoolVar(&state.cfg.NoTUI, "no-tui", false, "stream filtered logs to stdout without launching the TUI")
+	lf.BoolVar(&state.cfg.Follow, "follow", false, "keep tailing input files for appended lines after EOF")
 	lf.BoolVar(&state.cfg.ShowVersion, "version", false, "print version and exit")
 
 	rootCmd.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
@@ -371,27 +394,91 @@ func parseFlagsWithCustom(args []string, customThemes []theme.Theme) (cliConfig,
 		return state.cfg, err
 	}
 
-	state.cfg.Files = resolveInputFiles(state.flagFiles, rootCmd.Flags().Args())
 	if state.cfg.Demo && state.cfg.NoTUI {
 		return state.cfg, errors.New("--demo cannot be combined with --no-tui")
 	}
-	if state.cfg.Demo && len(state.cfg.Files) > 0 {
+	if state.cfg.NoTUI && state.cfg.Follow {
+		return state.cfg, errors.New("--follow cannot be combined with --no-tui")
+	}
+	if state.cfg.Demo && state.cfg.Follow {
+		return state.cfg, errors.New("--demo cannot be combined with --follow")
+	}
+	posArgs := rootCmd.Flags().Args()
+	if state.cfg.Demo && (len(state.flagFiles) > 0 || len(posArgs) > 0) {
 		return state.cfg, errors.New("--demo cannot be combined with input files")
+	}
+
+	files, err := resolveInputFiles(state.flagFiles, posArgs)
+	if err != nil {
+		return state.cfg, err
+	}
+	state.cfg.Files = files
+	if state.cfg.Follow && len(state.cfg.Files) == 0 {
+		return state.cfg, errors.New("--follow requires at least one input file")
 	}
 
 	return state.cfg, nil
 }
 
-// resolveInputFiles orders repeatable --file paths first (in flag order),
-// followed by positional file arguments (in argument order).
-func resolveInputFiles(flagFiles, posFiles []string) []string {
-	if len(flagFiles) == 0 && len(posFiles) == 0 {
-		return nil
+func hasGlobMeta(path string) bool {
+	return strings.ContainsAny(path, "*?[")
+}
+
+func dedupFileKey(path string) string {
+	cleaned := filepath.Clean(path)
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		return abs
 	}
-	files := make([]string, 0, len(flagFiles)+len(posFiles))
-	files = append(files, flagFiles...)
-	files = append(files, posFiles...)
-	return files
+	return cleaned
+}
+
+// resolveInputFiles expands glob patterns in repeatable --file paths (in flag
+// order) followed by positional file arguments (in argument order), sorts
+// matches deterministically, and deduplicates while preserving first-seen
+// --file-before-positional order.
+//
+// Non-glob paths are kept verbatim so missing literal files preserve the
+// existing open error. Invalid or unmatched glob patterns return an error.
+func resolveInputFiles(flagFiles, posFiles []string) ([]string, error) {
+	if len(flagFiles) == 0 && len(posFiles) == 0 {
+		return nil, nil
+	}
+
+	raw := make([]string, 0, len(flagFiles)+len(posFiles))
+	raw = append(raw, flagFiles...)
+	raw = append(raw, posFiles...)
+
+	files := make([]string, 0, len(raw))
+	seen := make(map[string]struct{}, len(raw))
+
+	add := func(p string) {
+		key := dedupFileKey(p)
+		if _, dup := seen[key]; dup {
+			return
+		}
+		seen[key] = struct{}{}
+		files = append(files, p)
+	}
+
+	for _, arg := range raw {
+		if !hasGlobMeta(arg) {
+			add(arg)
+			continue
+		}
+		matches, err := filepath.Glob(arg)
+		if err != nil {
+			return nil, fmt.Errorf("invalid file pattern %q: %w", render.SanitizeInline(arg), err)
+		}
+		if len(matches) == 0 {
+			return nil, fmt.Errorf("no files matched pattern %q", render.SanitizeInline(arg))
+		}
+		sort.Strings(matches)
+		for _, m := range matches {
+			add(m)
+		}
+	}
+
+	return files, nil
 }
 
 // streamHeadlessEntries reads entries from files (merging chronologically via

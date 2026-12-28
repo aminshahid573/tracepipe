@@ -2,18 +2,20 @@
 
 ## Stdin and files
 
-TracePipe accepts piped stdin, positional file paths, or repeatable `--file` flags:
+TracePipe accepts piped stdin, positional file paths, or repeatable `--file` flags (including quoted glob patterns):
 
 ```sh
 docker compose logs -f | tracepipe
 tracepipe api.log worker.json
 tracepipe --file api.log --file worker.json
+tracepipe "/var/log/app/*.log"
+tracepipe --follow "/var/log/app/*.log"
 ```
 
 - Multiple files merge chronologically. Entries without a timestamp stay after the preceding entry from the same file.
-- When both `--file` and positional arguments are given, `--file` paths break timestamp ties ahead of positional paths.
-- If any file is given, stdin is ignored. `--demo` cannot be combined with input files.
-- Files are read to EOF (v1 does not tail files).
+- Glob patterns in positional arguments and `--file` are expanded deterministically in sorted order and deduplicated, preserving `--file` paths ahead of positional paths when breaking timestamp ties. An unmatched or invalid glob prints an error and exits `2`; a missing literal file keeps the runtime open error (`1`).
+- If any file is given, stdin is ignored. `--demo` cannot be combined with input files or `--follow`.
+- By default (`--follow` off), files are read to EOF and the UI stays open. Pass `--follow` to keep tailing all supplied files after the initial chronological merge (handling appended lines, in-place truncation, and rename/replace rotation while keeping the stream `LIVE`). `--follow` requires at least one input file and cannot be combined with `--no-tui`.
 
 ## Pause and EOF
 
@@ -112,7 +114,7 @@ tracepipe filter --expr 'level:error status>=500 duration>=500ms' app.log worker
 tracepipe --no-tui --md app.log
 ```
 
-- All positional arguments are files (merged chronologically, ignoring stdin); omit files to stream stdin live.
+- All positional arguments (and repeatable `--file` flags) accept literal file paths or glob patterns (merged chronologically, ignoring stdin); omit files to stream stdin live.
 - TTY stdout renders styled `TIME SVC LVL TRACE DELTA MESSAGE` rows; piped stdout, `--no-color`, or `NO_COLOR=1` emit plain zero-ANSI output.
 - `--json` streams sanitized JSONL one line at a time without buffering the whole stream; `--md` emits a compact GitHub-flavored Markdown table.
 - Exit codes: `0` on success (including zero matches), `1` on I/O errors, `2` on invalid flags/expressions/regex or terminal stdin with no files.

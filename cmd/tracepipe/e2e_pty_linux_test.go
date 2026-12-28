@@ -506,3 +506,106 @@ func TestE2EPTYDemoModeRendersLiveAndQuitsCleanly(t *testing.T) {
 
 	assertTerminalRestored(t, slave, orig)
 }
+
+func TestE2EPTYFollowModeAppendsAndCtrlCRestoresTerminal(t *testing.T) {
+	master, slave := openPTY(t)
+	orig := getTermios(t, slave)
+	ptyOut := drainPTYMaster(master)
+	bin := buildTestBinary(t)
+
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "app.jsonl")
+	if err := os.WriteFile(logPath, []byte(`{"time":"2026-12-23T10:00:01Z","level":"INFO","service":"api","msg":"initial-follow-row"}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command(bin, "--follow", filepath.Join(dir, "*.jsonl"))
+	cmd.Env = ptyTestEnv(t)
+	cmd.Stdin = slave
+	cmd.Stdout = slave
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		Setsid:  true,
+		Setctty: true,
+		Ctty:    1,
+	}
+
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start failed: %v", err)
+	}
+	waitCh := make(chan error, 1)
+	go func() { waitCh <- cmd.Wait() }()
+
+	waitForRawMode(t, slave, 5*time.Second)
+
+	// Wait for the initial entry to render and confirm status is LIVE (not EOF).
+	deadline := time.Now().Add(4 * time.Second)
+	sawInitial := false
+	for time.Now().Before(deadline) {
+		out := ptyOut.String()
+		if strings.Contains(out, "initial-follow-row") && strings.Contains(out, "LIVE") {
+			sawInitial = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !sawInitial {
+		_ = cmd.Process.Kill()
+		t.Fatalf("timed out waiting for initial LIVE follow render (len=%d, stderr=%q)", len(ptyOut.String()), stderr.String())
+	}
+
+	// Append a new line after initial EOF and verify it renders live in the TUI.
+	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		_ = cmd.Process.Kill()
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(`{"time":"2026-12-23T10:00:02Z","level":"ERROR","service":"api","msg":"live-appended-row"}` + "\n"); err != nil {
+		_ = f.Close()
+		_ = cmd.Process.Kill()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	appendDeadline := time.Now().Add(4 * time.Second)
+	sawAppended := false
+	for time.Now().Before(appendDeadline) {
+		if strings.Contains(ptyOut.String(), "live-appended-row") {
+			sawAppended = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !sawAppended {
+		_ = cmd.Process.Kill()
+		t.Fatalf("timed out waiting for live-appended-row on PTY (len=%d, stderr=%q)", len(ptyOut.String()), stderr.String())
+	}
+
+	// Exit cleanly via ctrl+c ctrl+c and confirm terminal restoration.
+	if _, err := master.Write([]byte{0x03}); err != nil {
+		t.Fatalf("write first ctrl+c: %v", err)
+	}
+	confirmDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(confirmDeadline) {
+		if strings.Contains(ptyOut.String(), "Are you sure you want to quit?") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if _, err := master.Write([]byte{0x03}); err != nil {
+		t.Fatalf("write second ctrl+c: %v", err)
+	}
+
+	select {
+	case err := <-waitCh:
+		if err != nil {
+			t.Fatalf("process exited with error after ctrl+c ctrl+c: %v (stderr=%q)", err, stderr.String())
+		}
+	case <-time.After(5 * time.Second):
+		_ = cmd.Process.Kill()
+		t.Fatal("timed out waiting for --follow process to exit after ctrl+c ctrl+c")
+	}
+
+	assertTerminalRestored(t, slave, orig)
+}

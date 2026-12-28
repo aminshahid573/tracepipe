@@ -1,12 +1,14 @@
 package ingest
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -778,4 +780,312 @@ func FuzzFileMerger(f *testing.F) {
 		merged := runTaggedMerge(t, perFile)
 		checkMergeInvariants(t, perFile, merged)
 	})
+}
+
+func appendFileText(t *testing.T, path, text string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatalf("open append %s: %v", path, err)
+	}
+	if _, err := f.WriteString(text); err != nil {
+		_ = f.Close()
+		t.Fatalf("write append %s: %v", path, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close append %s: %v", path, err)
+	}
+}
+
+func waitForRecords(t *testing.T, mu *sync.Mutex, records *[]Record, want int, timeout time.Duration) []Record {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(*records)
+		if n >= want {
+			cp := append([]Record(nil), (*records)...)
+			mu.Unlock()
+			return cp
+		}
+		mu.Unlock()
+		time.Sleep(10 * time.Millisecond)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	t.Fatalf("timed out waiting for %d records; got %d (%+v)", want, len(*records), *records)
+	return nil
+}
+
+func TestFileFollowerOpenErrorsAndClose(t *testing.T) {
+	dir := t.TempDir()
+	validPath := filepath.Join(dir, "valid.log")
+	if err := os.WriteFile(validPath, []byte("hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := OpenFilesFollow[Record]([]string{validPath}, nil, FollowOptions{}); !errors.Is(err, ErrNilTransform) {
+		t.Fatalf("nil transform err = %v, want ErrNilTransform", err)
+	}
+	if _, err := OpenFilesFollow([]string{validPath, filepath.Join(dir, "missing.log")}, recordByFallbackTime, FollowOptions{}); err == nil {
+		t.Fatal("expected error for missing file")
+	}
+	if _, err := OpenFilesFollow([]string{validPath, dir}, recordByFallbackTime, FollowOptions{}); err == nil {
+		t.Fatal("expected error for directory")
+	}
+
+	ff, err := OpenFilesFollow([]string{validPath}, recordByFallbackTime, FollowOptions{})
+	if err != nil {
+		t.Fatalf("OpenFilesFollow: %v", err)
+	}
+	if err := ff.Close(); err != nil {
+		t.Fatalf("first Close: %v", err)
+	}
+	if err := ff.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+	if err := ff.Run(context.Background(), func(Record) error { return nil }); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Run after Close err = %v, want ErrClosed", err)
+	}
+}
+
+func TestFileFollowerInitialMergeAppendsPartialLineAndMultiline(t *testing.T) {
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "a.log")
+	f2 := filepath.Join(dir, "b.log")
+
+	if err := os.WriteFile(f1, []byte(strings.Join([]string{
+		"2026-12-23T10:00:02Z a-init-2",
+		"2026-12-23T10:00:04Z a-init-4",
+	}, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, []byte(strings.Join([]string{
+		"2026-12-23T10:00:01Z b-init-1",
+		"2026-12-23T10:00:03Z b-init-3",
+	}, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ff, err := OpenFilesFollow([]string{f1, f2}, recordByFallbackTime, FollowOptions{
+		PollInterval: 15 * time.Millisecond,
+		IdleFlush:    20 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("OpenFilesFollow: %v", err)
+	}
+	defer ff.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var mu sync.Mutex
+	var got []Record
+	runErrCh := make(chan error, 1)
+	go func() {
+		runErrCh <- ff.Run(ctx, func(rec Record) error {
+			mu.Lock()
+			got = append(got, rec)
+			mu.Unlock()
+			return nil
+		})
+	}()
+
+	// Verify initial chronological merge completes first.
+	initial := waitForRecords(t, &mu, &got, 4, 3*time.Second)
+	wantInit := []string{"b-init-1", "a-init-2", "b-init-3", "a-init-4"}
+	for i, w := range wantInit {
+		if initial[i].Text != w {
+			t.Fatalf("initial[%d] = %q, want %q", i, initial[i].Text, w)
+		}
+	}
+
+	// Append a partial line without newline first; verify it is NOT emitted prematurely.
+	appendFileText(t, f1, "2026-12-23T10:00:05Z a-split-")
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	countDuringPartial := len(got)
+	mu.Unlock()
+	if countDuringPartial != 4 {
+		t.Fatalf("partial line emitted prematurely: got %d records, want 4", countDuringPartial)
+	}
+
+	// Finish the partial line and append a multiline panic on f2.
+	appendFileText(t, f1, "complete\n")
+	appendFileText(t, f2, strings.Join([]string{
+		"2026-12-23T10:00:06Z b-panic-parent",
+		"panic: boom",
+		"goroutine 1 [running]:",
+		"main.handle()",
+		"\t/app/main.go:42 +0x10",
+	}, "\n")+"\n")
+
+	all := waitForRecords(t, &mu, &got, 6, 3*time.Second)
+	if all[4].Text != "a-split-complete" || all[4].Source != f1 {
+		t.Errorf("record[4] = (%q, %q), want (%q, %q)", all[4].Text, all[4].Source, "a-split-complete", f1)
+	}
+	if all[5].Text != "b-panic-parent" || !strings.Contains(all[5].Stack, "panic: boom") || !strings.Contains(all[5].Stack, "/app/main.go:42") {
+		t.Errorf("record[5] = (text=%q stack=%q), want b-panic-parent with grouped Go panic stack", all[5].Text, all[5].Stack)
+	}
+
+	cancel()
+	select {
+	case err := <-runErrCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Run exit err = %v, want context.Canceled", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for FileFollower.Run to exit on cancel")
+	}
+}
+
+func TestFileFollowerTruncationHandling(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "app.log")
+	if err := os.WriteFile(path, []byte(
+		"2026-12-23T10:00:01Z initial-long-line-padding-0000000000000000000000\n"+
+			"2026-12-23T10:00:02Z initial-second-line-padding-00000000000000000000\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ff, err := OpenFilesFollow([]string{path}, recordByFallbackTime, FollowOptions{
+		PollInterval: 15 * time.Millisecond,
+		IdleFlush:    15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("OpenFilesFollow: %v", err)
+	}
+	defer ff.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var mu sync.Mutex
+	var got []Record
+	runErrCh := make(chan error, 1)
+	go func() {
+		runErrCh <- ff.Run(ctx, func(rec Record) error {
+			mu.Lock()
+			got = append(got, rec)
+			mu.Unlock()
+			return nil
+		})
+	}()
+
+	waitForRecords(t, &mu, &got, 2, 3*time.Second)
+
+	// Case 1: truncate and immediately write shorter content.
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	appendFileText(t, path, "2026-12-23T10:00:03Z after-trunc-1\n")
+
+	recs := waitForRecords(t, &mu, &got, 3, 3*time.Second)
+	if recs[2].Text != "after-trunc-1" {
+		t.Fatalf("record[2] = %q, want %q", recs[2].Text, "after-trunc-1")
+	}
+
+	// Case 2: truncate to 0, let a poll observe empty file, then write longer content.
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	appendFileText(t, path,
+		"2026-12-23T10:00:04Z after-empty-trunc-1-with-lots-of-extra-bytes-0000000000000000\n"+
+			"2026-12-23T10:00:05Z after-empty-trunc-2\n",
+	)
+
+	recs = waitForRecords(t, &mu, &got, 5, 3*time.Second)
+	if recs[3].Text != "after-empty-trunc-1-with-lots-of-extra-bytes-0000000000000000" || recs[4].Text != "after-empty-trunc-2" {
+		t.Fatalf("records[3:5] = (%q, %q), unexpected", recs[3].Text, recs[4].Text)
+	}
+
+	// Wait briefly and verify no duplicates were emitted.
+	time.Sleep(60 * time.Millisecond)
+	mu.Lock()
+	total := len(got)
+	mu.Unlock()
+	if total != 5 {
+		t.Fatalf("got %d records after idle, want 5 (no duplicates)", total)
+	}
+
+	cancel()
+	<-runErrCh
+}
+
+func TestFileFollowerRotationAndTransientMissing(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "service.log")
+	rotated := filepath.Join(dir, "service.log.1")
+
+	origWriter, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer origWriter.Close()
+	if _, err := origWriter.WriteString("2026-12-23T10:00:01Z before-rotate\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	ff, err := OpenFilesFollow([]string{path}, recordByFallbackTime, FollowOptions{
+		PollInterval: 15 * time.Millisecond,
+		IdleFlush:    15 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("OpenFilesFollow: %v", err)
+	}
+	defer ff.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var mu sync.Mutex
+	var got []Record
+	runErrCh := make(chan error, 1)
+	go func() {
+		runErrCh <- ff.Run(ctx, func(rec Record) error {
+			mu.Lock()
+			got = append(got, rec)
+			mu.Unlock()
+			return nil
+		})
+	}()
+
+	waitForRecords(t, &mu, &got, 1, 3*time.Second)
+
+	// Rename away, keep writing one final line to the old inode while path is
+	// transiently absent, then create the new file at path.
+	if err := os.Rename(path, rotated); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := origWriter.WriteString("2026-12-23T10:00:02Z final-on-rotated\n"); err != nil {
+		t.Fatal(err)
+	}
+	waitForRecords(t, &mu, &got, 2, 3*time.Second)
+
+	// Wait a couple poll ticks while path does not exist to prove follower stays alive.
+	time.Sleep(50 * time.Millisecond)
+
+	if err := os.WriteFile(path, []byte("2026-12-23T10:00:03Z first-on-new\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recs := waitForRecords(t, &mu, &got, 3, 3*time.Second)
+
+	// Append to the newly created file to confirm ongoing tailing.
+	appendFileText(t, path, "2026-12-23T10:00:04Z second-on-new\n")
+	recs = waitForRecords(t, &mu, &got, 4, 3*time.Second)
+
+	want := []string{"before-rotate", "final-on-rotated", "first-on-new", "second-on-new"}
+	if len(recs) != len(want) {
+		t.Fatalf("got %d records, want %d", len(recs), len(want))
+	}
+	for i, w := range want {
+		if recs[i].Text != w {
+			t.Errorf("record[%d] = %q, want %q", i, recs[i].Text, w)
+		}
+	}
+
+	cancel()
+	<-runErrCh
 }

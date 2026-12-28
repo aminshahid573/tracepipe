@@ -584,6 +584,11 @@ func (g *Grouper) Push(line Line) []Record {
 	return out
 }
 
+// HasPending reports whether the grouper currently holds an unflushed record.
+func (g *Grouper) HasPending() bool {
+	return g != nil && g.pending != nil
+}
+
 // Flush emits any buffered pending record and resets the grouper state.
 // Trailing buffered blank lines that did not lead into a continuation block are
 // discarded.

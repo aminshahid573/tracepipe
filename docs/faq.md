@@ -29,6 +29,11 @@ TracePipe uses OSC 52 terminal escape sequences (sanitized so untrusted log cont
 - `ctrl+p` -> **Copy Trace as Markdown** immediately copies the active or selected trace as a GitHub-flavored Markdown table (capped at `1 MiB` on whole-row boundaries, without writing config).
 - Your terminal emulator (and multiplexer such as `tmux`, if used) must allow OSC 52 clipboard writes.
 
+## How do `--follow` and file globs work?
+
+- By default, TracePipe reads input files chronologically to EOF and keeps the TUI open. Pass `--follow` to keep tailing all supplied files after the initial merge: new lines stream in while the status stays `LIVE` (not `EOF`), and TracePipe detects in-place truncation (such as `copytruncate`) as well as rename/replace rotation.
+- Both positional file arguments and repeatable `--file` flags expand glob patterns (for example `tracepipe "/var/log/app/*.log"` or `tracepipe stats --file "/var/log/*.jsonl"`), even when quoted or invoked on shells that do not expand globs. Matches are sorted and deduplicated, preserving `--file`-before-positional order. Unmatched globs exit `2`.
+
 ## Why does a trace have no full waterfall?
 
 A nested span waterfall needs timestamps, span IDs (`span_id`/`spanId`), parent links (`parent_span_id`/`parentSpanId`), and durations (`duration_ms`, `duration`, etc.). When fields are absent, TracePipe still opens the waterfall view in a degraded fallback mode and shows a diagnostic banner explaining what is missing:

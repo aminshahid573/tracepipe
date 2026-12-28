@@ -17,9 +17,10 @@ tracepipe --demo
 docker compose logs -f | tracepipe
 kubectl logs -f api | tracepipe
 tracepipe app.log server.json
+tracepipe --follow "/var/log/app/*.log"
 kubectl logs -f api | tracepipe filter --lvl err --json | jq .
 tracepipe errors --group --fail-on-error app.log
-tracepipe stats app.log server.json
+tracepipe stats "/var/log/app/*.log"
 ```
 
 ### 3-second error path
@@ -139,9 +140,10 @@ TracePipe starts zero-config with auto dark/light theme detection (`tracepipe-co
 
 | Flag | Default | Description |
 |---|---|---|
-| `--demo` | `false` | Stream built-in mixed-service demo logs (cannot combine with files or `--no-tui`) |
-| `--no-tui` | `false` | Stream headless filter output to stdout instead of launching the TUI |
-| `--file <path>` | — | Read log file to EOF (repeatable; ignores stdin) |
+| `--demo` | `false` | Stream built-in mixed-service demo logs (cannot combine with files, `--follow`, or `--no-tui`) |
+| `--no-tui` | `false` | Stream headless filter output to stdout instead of launching the TUI (cannot combine with `--follow`) |
+| `--file <path>` | — | Read log file or glob pattern to EOF (repeatable; ignores stdin) |
+| `--follow` | `false` | Keep tailing input files for appended lines after initial EOF (handles truncation and rotation) |
 | `--buffer <N>` | `100000` | Maximum buffered log entries |
 | `--max-bytes <size>` | `128MiB` | Maximum ring buffer byte cap (integer or unit suffix like `64MiB`) |
 | `--theme <name>` | auto | Override color theme for this run (`no-color` disables colors) |

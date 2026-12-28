@@ -134,7 +134,11 @@ func cliFlagDocs() []cliFlagDoc {
 		},
 		{
 			spec: "--file <path>",
-			desc: "Read log file to EOF (repeatable; ignores stdin). Combined with positional files, --file paths precede positional paths when breaking chronological ties.",
+			desc: "Read log file or glob pattern to EOF (repeatable; ignores stdin). Combined with positional files, --file paths precede positional paths when breaking chronological ties.",
+		},
+		{
+			spec: "--follow",
+			desc: "Keep tailing input files for appended lines after initial EOF (handles truncation and rotation; cannot be combined with --demo or --no-tui).",
 		},
 		{
 			spec: "--buffer <N>",

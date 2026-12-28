@@ -35,7 +35,10 @@ func newTraceCommand(deps runtimeDeps, state *rootState, customThemes []theme.Th
 				return usageError(errors.New("trace ID cannot be empty"))
 			}
 
-			files := resolveInputFiles(state.flagFiles, posArgs[1:])
+			files, err := resolveInputFiles(state.flagFiles, posArgs[1:])
+			if err != nil {
+				return usageError(err)
+			}
 			st, err := loadHeadlessStore(cmd.Context(), state.cfg, files, deps)
 			if err != nil {
 				return err
