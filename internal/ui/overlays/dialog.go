@@ -34,6 +34,11 @@ type Hint struct {
 // dialog framed with a rounded Primary border and Padding(1, 1) (shedding
 // padding cleanly on cramped terminals, modeled on Crush's quit dialog frame).
 type DialogSpec struct {
+	// OmitTitle suppresses the built-in title row inside the frame (used by
+	// compact inline cards such as the 7-line heatmap card that reuse
+	// RenderDialog's rounded border and surface chrome directly).
+	OmitTitle bool
+
 	// Title is rendered in Primary on the top row, followed by a Primary->Secondary
 	// diagonal rule filling the remaining content width.
 	Title string
@@ -327,6 +332,46 @@ func computeDialogLayout(
 	}
 }
 
+// ComputeCardLayout calculates geometry for an inline full-width rounded card
+// (such as the 7-line heatmap card) reusing RenderDialog's border, horizontal
+// padding, and surface chrome without modal centering or outer-margin insets.
+func ComputeCardLayout(width, height int) DialogLayout {
+	if width <= 0 || height <= 0 {
+		return DialogLayout{}
+	}
+	if width < minBorderedDialogW || height < 3 {
+		return DialogLayout{
+			Bordered: false,
+			BoxW:     width,
+			BoxH:     height,
+			InnerW:   width,
+			ContentW: width,
+			InputW:   width,
+			BodyW:    width,
+			BodyH:    height,
+		}
+	}
+	innerW := width - 2
+	framePadX := 0
+	if innerW >= 14 {
+		framePadX = 1
+	}
+	contentW := innerW - 2*framePadX
+	bodyH := height - 2
+	return DialogLayout{
+		Bordered:  true,
+		BoxW:      width,
+		BoxH:      height,
+		InnerW:    innerW,
+		FramePadX: framePadX,
+		FramePadY: 0,
+		ContentW:  contentW,
+		InputW:    contentW,
+		BodyW:     contentW,
+		BodyH:     bodyH,
+	}
+}
+
 // RenderDialog draws a modal dialog using lay and spec with cached styles from
 // t. Every cell carries an explicit theme background (unless t.IsNoColor()).
 func RenderDialog(t theme.Theme, lay DialogLayout, spec DialogSpec) (content string, x, y int, cursor *tea.Cursor) {
@@ -346,7 +391,9 @@ func RenderDialog(t theme.Theme, lay DialogLayout, spec DialogSpec) (content str
 	// Unbordered tiny-terminal fallback.
 	if !lay.Bordered {
 		lines := make([]string, 0, lay.BoxH)
-		lines = append(lines, renderDialogTitleLine(t, spec.Title, spec.TitleInfo, lay.BoxW))
+		if !spec.OmitTitle {
+			lines = append(lines, renderDialogTitleLine(t, spec.Title, spec.TitleInfo, lay.BoxW))
+		}
 		if lay.ShowInput {
 			lines = append(lines, fitLineToSurface(spec.InputLine, lay.BoxW, ds.Surface))
 			if spec.InputCursor != nil {
@@ -374,9 +421,11 @@ func RenderDialog(t theme.Theme, lay DialogLayout, spec DialogSpec) (content str
 	}
 
 	rows := make([]string, 0, lay.BoxH-2-2*lay.FramePadY)
-	rows = append(rows, renderDialogTitleLine(t, spec.Title, spec.TitleInfo, lay.ContentW))
-	if lay.ShowTitleGap {
-		rows = append(rows, blankContent)
+	if !spec.OmitTitle {
+		rows = append(rows, renderDialogTitleLine(t, spec.Title, spec.TitleInfo, lay.ContentW))
+		if lay.ShowTitleGap {
+			rows = append(rows, blankContent)
+		}
 	}
 	if lay.ShowInput {
 		rows = append(rows, fitLineToSurface(spec.InputLine, lay.InputW, ds.Surface))

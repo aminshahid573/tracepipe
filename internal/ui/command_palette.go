@@ -19,6 +19,7 @@ const (
 	paletteCmdServices          = "services"
 	paletteCmdTracePivot        = "trace_pivot"
 	paletteCmdWaterfall         = "waterfall"
+	paletteCmdToggleHeatmap     = "toggle_heatmap"
 	paletteCmdInspect           = "inspect"
 	paletteCmdPause             = "pause"
 	paletteCmdCopyLine          = "copy_line"
@@ -64,6 +65,7 @@ func (m Model) paletteCommands() []overlays.PaletteCommand {
 		{ID: paletteCmdServices, Name: "Filter by Service", Shortcut: "s"},
 		{ID: paletteCmdTracePivot, Name: "Isolate Trace", Shortcut: "t"},
 		{ID: paletteCmdWaterfall, Name: "Span Waterfall", Shortcut: "w"},
+		{ID: paletteCmdToggleHeatmap, Name: "Toggle Heatmap"},
 		{ID: paletteCmdInspect, Name: "Inspect Entry", Shortcut: "enter"},
 		{ID: paletteCmdPause, Name: "Pause / Resume", Shortcut: "space"},
 		{ID: paletteCmdCopyLine, Name: "Copy Line", Shortcut: "y"},
@@ -216,15 +218,12 @@ func (m Model) executePaletteCommand(id string) (tea.Model, tea.Cmd) {
 		m.inspectorOpen = false
 		m.dismissInlineInputs()
 		if m.contextActive() {
-			m.pivotFromContext(false)
-			return m, nil
+			return m, m.pivotFromContext(false)
 		}
 		if m.waterfallActive() {
-			m.exitWaterfallToTrace()
-			return m, nil
+			return m, m.exitWaterfallToTrace()
 		}
-		m.pivotToSelectedTrace()
-		return m, nil
+		return m, m.pivotToSelectedTrace()
 
 	case paletteCmdWaterfall:
 		if m.diffActive() {
@@ -237,11 +236,14 @@ func (m Model) executePaletteCommand(id string) (tea.Model, tea.Cmd) {
 		m.inspectorOpen = false
 		m.dismissInlineInputs()
 		if m.contextActive() {
-			m.pivotFromContext(true)
-			return m, nil
+			return m, m.pivotFromContext(true)
 		}
 		m.openWaterfall()
 		return m, nil
+
+	case paletteCmdToggleHeatmap:
+		m.inspectorOpen = false
+		return m, m.toggleHeatmap()
 
 	case paletteCmdInspect:
 		if m.inspectorOpen {
@@ -269,8 +271,7 @@ func (m Model) executePaletteCommand(id string) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case paletteCmdPause:
-		m.togglePause()
-		return m, nil
+		return m, m.togglePause()
 
 	case paletteCmdCopyLine:
 		return m, m.copySelectedLine()
@@ -313,18 +314,15 @@ func (m Model) executePaletteCommand(id string) (tea.Model, tea.Cmd) {
 		m.inspectorOpen = false
 		m.dismissInlineInputs()
 		if m.waterfallActive() {
-			m.openContextFromWaterfall()
-			return m, nil
+			return m, m.openContextFromWaterfall()
 		}
 		if m.contextActive() {
 			if entry, ok := m.table.SelectedEntry(); ok && entry.Seq != m.context.anchorSeq {
-				m.recenterContext(entry)
-				return m, nil
+				return m, m.recenterContext(entry)
 			}
 			return m, m.exitContextView()
 		}
-		m.openContext()
-		return m, nil
+		return m, m.openContext()
 
 	case paletteCmdMarkTrace:
 		if m.diffActive() {

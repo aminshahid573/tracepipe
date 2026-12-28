@@ -130,7 +130,7 @@ func (s *Store) AppendBatch(entries []parser.Entry) (firstSeq, lastSeq uint64) {
 }
 
 func (s *Store) appendLocked(entry parser.Entry, now time.Time) StoredEntry {
-	stored := s.ring.Push(entry, func(ev Eviction) {
+	stored := s.ring.PushAt(entry, now, func(ev Eviction) {
 		switch ev.Reason {
 		case EvictByCount:
 			s.evictedByCount++
@@ -684,6 +684,14 @@ func (s *Store) Services() []ServiceSummary {
 	out := s.services.Summaries()
 	s.mu.RUnlock()
 	return out
+}
+
+// Now returns the current wall-clock time from the store's configured clock.
+func (s *Store) Now() time.Time {
+	if s == nil || s.nowFn == nil {
+		return time.Now()
+	}
+	return s.nowFn()
 }
 
 // Sparkline returns a read-only point-in-time snapshot of the trailing

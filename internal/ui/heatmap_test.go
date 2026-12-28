@@ -1,0 +1,658 @@
+package ui
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/aminshahid573/tracepipe/internal/ingest"
+	"github.com/aminshahid573/tracepipe/internal/parser"
+	"github.com/aminshahid573/tracepipe/internal/store"
+	"github.com/aminshahid573/tracepipe/internal/theme"
+	"github.com/aminshahid573/tracepipe/internal/ui/components/heatmap"
+)
+
+// drainHeatmapAndFilterCmds executes FilterResultMsg and HeatmapResultMsg
+// commands synchronously (including nested tea.BatchMsg) without running timer
+// commands like BatchTickMsg or NoticeClearMsg.
+func runHeatmapCmds(t *testing.T, m Model, cmd tea.Cmd) Model {
+	t.Helper()
+	if cmd == nil {
+		return m
+	}
+	var dispatch func(tea.Cmd)
+	dispatch = func(c tea.Cmd) {
+		if c == nil {
+			return
+		}
+		msg := c()
+		if msg == nil {
+			return
+		}
+		switch v := msg.(type) {
+		case tea.BatchMsg:
+			for _, sub := range v {
+				dispatch(sub)
+			}
+		case FilterResultMsg, HeatmapResultMsg:
+			next, follow := m.Update(v)
+			m = next.(Model)
+			if follow != nil {
+				dispatch(follow)
+			}
+		}
+	}
+	dispatch(cmd)
+	return m
+}
+
+func toggleHeatmapViaPalette(t *testing.T, m Model) (Model, tea.Cmd) {
+	t.Helper()
+	return runPaletteQuery(m, "Toggle Heatmap")
+}
+
+func newHeatmapTestStoreAndModel(t *testing.T, maxEntries int, maxBytes int64, overrides ...func(*Config)) (Model, *store.Store, *atomic.Int64, time.Time) {
+	t.Helper()
+	t.Setenv("NO_COLOR", "")
+
+	var nowUnix atomic.Int64
+	base := time.Date(2026, 12, 28, 14, 0, 0, 0, time.UTC)
+	nowUnix.Store(base.Unix())
+
+	st := store.New(store.Config{
+		MaxEntries: maxEntries,
+		MaxBytes:   maxBytes,
+		Now:        func() time.Time { return time.Unix(nowUnix.Load(), 0).UTC() },
+	})
+
+	cfg := Config{
+		Ctx:               context.Background(),
+		Store:             st,
+		Mode:              ModeStdin,
+		BatchInterval:     time.Millisecond,
+		SparklineInterval: 5 * time.Millisecond,
+	}
+	for _, fn := range overrides {
+		fn(&cfg)
+	}
+	m := NewModel(cfg)
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 180, Height: 50})
+	return next.(Model), st, &nowUnix, base
+}
+
+func TestModelHeatmapPaletteToggleAndNoGlobalKeybinding(t *testing.T) {
+	m, st, _, _ := newHeatmapTestStoreAndModel(t, 100, 0)
+	st.Append(parser.Entry{Level: parser.LevelInfo, Service: "api", Message: "hello"})
+
+	// Closed by default.
+	if m.HeatmapOpen() || m.HeatmapVisible() {
+		t.Fatal("heatmap should start closed")
+	}
+
+	// Pressing candidate letters (h/H) must NOT toggle heatmap globally.
+	for _, k := range []tea.KeyPressMsg{
+		{Code: 'h', Text: "h"},
+		{Code: 'H', Text: "H"},
+	} {
+		m, _ = pressKey(m, k)
+		if m.HeatmapOpen() {
+			t.Fatalf("key %v must not toggle heatmap globally", k)
+		}
+	}
+
+	// Verify command palette lists "Toggle Heatmap" with empty shortcut.
+	m = openPalette(m)
+	found := false
+	for i := 0; i < m.CommandPalette().VisibleCount(); i++ {
+		c, _ := m.CommandPalette().VisibleCommand(i)
+		if c.ID == paletteCmdToggleHeatmap && c.Name == "Toggle Heatmap" && c.Shortcut == "" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatal(`command palette missing "Toggle Heatmap" with no global shortcut`)
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+
+	// Toggle open via ctrl+p -> "Toggle Heatmap".
+	var cmd tea.Cmd
+	m, cmd = toggleHeatmapViaPalette(t, m)
+	if !m.HeatmapOpen() || !m.HeatmapVisible() {
+		t.Fatalf("after toggle open: open=%v visible=%v", m.HeatmapOpen(), m.HeatmapVisible())
+	}
+	m = runHeatmapCmds(t, m, cmd)
+	if m.Heatmap().Snapshot().Rows[store.HeatmapRowInfo].Total != 1 {
+		t.Fatalf("INF total = %d, want 1", m.Heatmap().Snapshot().Rows[store.HeatmapRowInfo].Total)
+	}
+
+	// Toggle closed via ctrl+p -> "Toggle Heatmap".
+	m, cmd = toggleHeatmapViaPalette(t, m)
+	if m.HeatmapOpen() || m.HeatmapVisible() || cmd != nil {
+		t.Fatalf("after toggle close: open=%v visible=%v cmd=%v", m.HeatmapOpen(), m.HeatmapVisible(), cmd != nil)
+	}
+}
+
+func TestModelHeatmapLiveIngestShiftPauseAndEmptyPauseFreeze(t *testing.T) {
+	m, st, nowUnix, base := newHeatmapTestStoreAndModel(t, 200, 0)
+
+	// Open heatmap while empty and pause immediately (pausedAtSeq == 0).
+	var cmd tea.Cmd
+	m, cmd = toggleHeatmapViaPalette(t, m)
+	m = runHeatmapCmds(t, m, cmd)
+
+	next, pCmd := m.Update(spaceKeyMsg())
+	m = runHeatmapCmds(t, next.(Model), pCmd)
+	if !m.Paused() {
+		t.Fatal("expected Paused() == true")
+	}
+
+	// Ingest entries while paused at seq 0 -> must NOT leak into heatmap!
+	st.Append(parser.Entry{Level: parser.LevelError, Service: "pay", Message: "paused-zero-leak"})
+	next, uCmd := m.Update(StoreUpdatedMsg{})
+	m = next.(Model)
+	if m.Heatmap().Snapshot().Total != 0 {
+		t.Fatalf("paused-at-0 heatmap leaked %d entries", m.Heatmap().Snapshot().Total)
+	}
+	_ = uCmd
+
+	// Unpause -> immediately catches up and counts the error at bucket 59 (now).
+	next, unpCmd := m.Update(spaceKeyMsg())
+	m = runHeatmapCmds(t, next.(Model), unpCmd)
+	if m.Paused() {
+		t.Fatal("expected Paused() == false")
+	}
+	snap := m.Heatmap().Snapshot()
+	if snap.Rows[store.HeatmapRowError].Counts[59] != 1 {
+		t.Fatalf("after unpause ERR[59] = %d, want 1", snap.Rows[store.HeatmapRowError].Counts[59])
+	}
+
+	// Advance clock by 10s, ingest 2 WRN entries, fire BatchTickMsg -> old ERR shifts left to 49, new WRN at 59.
+	nowUnix.Store(base.Add(10 * time.Second).Unix())
+	st.AppendBatch([]parser.Entry{
+		{Level: parser.LevelWarn, Service: "auth", Message: "w1"},
+		{Level: parser.LevelWarn, Service: "auth", Message: "w2"},
+	})
+	m.batchPending = true
+	m.batchGen++
+	next, batchCmd := m.Update(BatchTickMsg{Gen: m.batchGen})
+	m = runHeatmapCmds(t, next.(Model), batchCmd)
+	snap = m.Heatmap().Snapshot()
+	if snap.Rows[store.HeatmapRowError].Counts[49] != 1 || snap.Rows[store.HeatmapRowError].Counts[59] != 0 {
+		t.Fatalf("t+10s ERR did not shift left: b[49]=%d b[59]=%d",
+			snap.Rows[store.HeatmapRowError].Counts[49], snap.Rows[store.HeatmapRowError].Counts[59])
+	}
+	if snap.Rows[store.HeatmapRowWarn].Counts[59] != 2 {
+		t.Fatalf("t+10s WRN[59] = %d, want 2", snap.Rows[store.HeatmapRowWarn].Counts[59])
+	}
+
+	// Pause at t+10s: freeze immediately! Advance clock by 20s and ingest 5 DBG entries.
+	next, pCmd = m.Update(spaceKeyMsg())
+	m = runHeatmapCmds(t, next.(Model), pCmd)
+	frozenSnap := m.Heatmap().Snapshot()
+
+	nowUnix.Store(base.Add(30 * time.Second).Unix())
+	for i := 0; i < 5; i++ {
+		st.Append(parser.Entry{Level: parser.LevelDebug, Service: "api", Message: "while-paused"})
+	}
+	m.batchPending = true
+	m.batchGen++
+	next, _ = m.Update(BatchTickMsg{Gen: m.batchGen})
+	m = next.(Model)
+	// Also fire an idle SparklineTickMsg while paused: must NOT shift columns!
+	m.batchPending = false
+	m.sparklineGen++
+	next, _ = m.Update(SparklineTickMsg{Gen: m.sparklineGen})
+	m = next.(Model)
+
+	if m.Heatmap().Snapshot() != frozenSnap {
+		t.Fatalf("paused heatmap mutated or shifted: got %+v, want %+v", m.Heatmap().Snapshot(), frozenSnap)
+	}
+	if !m.Heatmap().Paused() {
+		t.Fatal("expected heatmap component Paused() == true while paused")
+	}
+
+	// Unpause at t+30s -> now shifts forward and includes the 5 DBG entries at bucket 59.
+	next, unpCmd = m.Update(spaceKeyMsg())
+	m = runHeatmapCmds(t, next.(Model), unpCmd)
+	snap = m.Heatmap().Snapshot()
+	if snap.Rows[store.HeatmapRowDebug].Counts[59] != 5 {
+		t.Fatalf("after resume DBG[59] = %d, want 5", snap.Rows[store.HeatmapRowDebug].Counts[59])
+	}
+	if snap.Rows[store.HeatmapRowError].Counts[29] != 1 {
+		t.Fatalf("after resume ERR[29] = %d, want 1", snap.Rows[store.HeatmapRowError].Counts[29])
+	}
+}
+
+func TestModelHeatmapReflectsFiltersSearchServiceExprAndTraceView(t *testing.T) {
+	m, st, _, base := newHeatmapTestStoreAndModel(t, 200, 0)
+	st.AppendBatch([]parser.Entry{
+		{Time: base, HasTime: true, Level: parser.LevelDebug, Service: "auth", TraceID: "tr-1", Message: "token debug"},
+		{Time: base, HasTime: true, Level: parser.LevelInfo, Service: "api", TraceID: "tr-1", Message: "checkout start"},
+		{Time: base, HasTime: true, Level: parser.LevelWarn, Service: "orders", TraceID: "tr-1", Message: "slow query"},
+		{Time: base, HasTime: true, Level: parser.LevelError, Service: "payment", TraceID: "tr-1", Message: "payment failed"},
+		{Time: base, HasTime: true, Level: parser.LevelError, Service: "auth", TraceID: "tr-2", Message: "auth timeout"},
+	})
+	m.syncFromStore()
+
+	var cmd tea.Cmd
+	m, cmd = toggleHeatmapViaPalette(t, m)
+	m = runHeatmapCmds(t, m, cmd)
+
+	// Unfiltered: 2 ERR, 1 WRN, 1 INF, 1 DBG.
+	snap := m.Heatmap().Snapshot()
+	if snap.Total != 5 || snap.Rows[store.HeatmapRowError].Total != 2 || snap.Rows[store.HeatmapRowWarn].Total != 1 ||
+		snap.Rows[store.HeatmapRowInfo].Total != 1 || snap.Rows[store.HeatmapRowDebug].Total != 1 {
+		t.Fatalf("unfiltered counts wrong: total=%d ERR=%d WRN=%d INF=%d DBG=%d",
+			snap.Total,
+			snap.Rows[store.HeatmapRowError].Total,
+			snap.Rows[store.HeatmapRowWarn].Total,
+			snap.Rows[store.HeatmapRowInfo].Total,
+			snap.Rows[store.HeatmapRowDebug].Total)
+	}
+
+	// 1. Errors-only ('e'): only 2 ERR remain, all other rows 0.
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: 'e', Text: "e"})
+	m = runHeatmapCmds(t, m, cmd)
+	snap = m.Heatmap().Snapshot()
+	if snap.Total != 2 || snap.Rows[store.HeatmapRowError].Total != 2 || snap.Rows[store.HeatmapRowInfo].Total != 0 {
+		t.Fatalf("errors-only counts = total:%d ERR:%d INF:%d, want 2/2/0",
+			snap.Total, snap.Rows[store.HeatmapRowError].Total, snap.Rows[store.HeatmapRowInfo].Total)
+	}
+	// Clear filters with esc -> restores all 5.
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = runHeatmapCmds(t, m, cmd)
+	if m.Heatmap().Snapshot().Total != 5 {
+		t.Fatalf("after esc clear total = %d, want 5", m.Heatmap().Snapshot().Total)
+	}
+
+	// 2. Service filter via service picker (select "auth": 1 DBG + 1 ERR).
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 's', Text: "s"})
+	// "All services" (0), "api" (1), "auth" (2).
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyDown})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyDown})
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = runHeatmapCmds(t, m, cmd)
+	snap = m.Heatmap().Snapshot()
+	if snap.Total != 2 || snap.Rows[store.HeatmapRowDebug].Total != 1 || snap.Rows[store.HeatmapRowError].Total != 1 {
+		t.Fatalf("service:auth counts = total:%d DBG:%d ERR:%d, want 2/1/1",
+			snap.Total, snap.Rows[store.HeatmapRowDebug].Total, snap.Rows[store.HeatmapRowError].Total)
+	}
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = runHeatmapCmds(t, m, cmd)
+
+	// 3. Plain search ("payment"): only 1 ERR matches.
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: '/', Text: "/"})
+	for _, r := range "payment" {
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = runHeatmapCmds(t, m, cmd)
+	snap = m.Heatmap().Snapshot()
+	if snap.Total != 1 || snap.Rows[store.HeatmapRowError].Total != 1 {
+		t.Fatalf("search 'payment' counts = total:%d ERR:%d, want 1/1",
+			snap.Total, snap.Rows[store.HeatmapRowError].Total)
+	}
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = runHeatmapCmds(t, m, cmd)
+
+	// 4. Structured filter expression ("level:warn"): only 1 WRN matches.
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'f', Text: "f"})
+	for _, r := range "level:warn" {
+		m, _ = pressKey(m, tea.KeyPressMsg{Code: r, Text: string(r)})
+	}
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = runHeatmapCmds(t, m, cmd)
+	snap = m.Heatmap().Snapshot()
+	if snap.Total != 1 || snap.Rows[store.HeatmapRowWarn].Total != 1 {
+		t.Fatalf("expr 'level:warn' counts = total:%d WRN:%d, want 1/1",
+			snap.Total, snap.Rows[store.HeatmapRowWarn].Total)
+	}
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = runHeatmapCmds(t, m, cmd)
+
+	// 5. Trace pivot ('t') on row 0 (tr-1): 4 entries (1 each of DBG, INF, WRN, ERR; excludes tr-2's ERR).
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: 't', Text: "t"})
+	m = runHeatmapCmds(t, m, cmd)
+	snap = m.Heatmap().Snapshot()
+	if !m.TraceActive() || snap.Total != 4 || snap.Rows[store.HeatmapRowError].Total != 1 {
+		t.Fatalf("trace tr-1 counts = total:%d ERR:%d, want 4/1",
+			snap.Total, snap.Rows[store.HeatmapRowError].Total)
+	}
+}
+
+func TestModelHeatmapBoundedRingEvictionCountAndBytes(t *testing.T) {
+	t.Run("eviction by entry count", func(t *testing.T) {
+		m, st, _, _ := newHeatmapTestStoreAndModel(t, 5, 0)
+		for i := 0; i < 3; i++ {
+			st.Append(parser.Entry{Level: parser.LevelError, Service: "pay", Message: "err"})
+		}
+		m.syncFromStore()
+
+		var cmd tea.Cmd
+		m, cmd = toggleHeatmapViaPalette(t, m)
+		m = runHeatmapCmds(t, m, cmd)
+		if m.Heatmap().Snapshot().Rows[store.HeatmapRowError].Total != 3 {
+			t.Fatalf("initial ERR = %d, want 3", m.Heatmap().Snapshot().Rows[store.HeatmapRowError].Total)
+		}
+
+		// Append 5 INFO entries -> evicts all 3 ERR entries from the 5-entry ring!
+		for i := 0; i < 5; i++ {
+			st.Append(parser.Entry{Level: parser.LevelInfo, Service: "api", Message: "info"})
+		}
+		m.batchPending = true
+		m.batchGen++
+		next, bCmd := m.Update(BatchTickMsg{Gen: m.batchGen})
+		m = runHeatmapCmds(t, next.(Model), bCmd)
+
+		snap := m.Heatmap().Snapshot()
+		if snap.Rows[store.HeatmapRowError].Total != 0 {
+			t.Fatalf("evicted ERR entries must drop to 0, got %d", snap.Rows[store.HeatmapRowError].Total)
+		}
+		if snap.Rows[store.HeatmapRowInfo].Total != 5 {
+			t.Fatalf("live INF entries = %d, want 5", snap.Rows[store.HeatmapRowInfo].Total)
+		}
+	})
+
+	t.Run("eviction by byte cap", func(t *testing.T) {
+		// Small byte cap (~2 KB) so pushing large payloads evicts earlier errors.
+		m, st, _, _ := newHeatmapTestStoreAndModel(t, 100, 2048)
+		st.Append(parser.Entry{Level: parser.LevelError, Service: "pay", Message: strings.Repeat("E", 600)})
+		m.syncFromStore()
+
+		var cmd tea.Cmd
+		m, cmd = toggleHeatmapViaPalette(t, m)
+		m = runHeatmapCmds(t, m, cmd)
+		if m.Heatmap().Snapshot().Rows[store.HeatmapRowError].Total != 1 {
+			t.Fatalf("initial ERR = %d, want 1", m.Heatmap().Snapshot().Rows[store.HeatmapRowError].Total)
+		}
+
+		// Push 3 large WARN entries (~1 KB each) to evict the ERR by bytes.
+		for i := 0; i < 3; i++ {
+			st.Append(parser.Entry{Level: parser.LevelWarn, Service: "api", Message: strings.Repeat("W", 700)})
+		}
+		m.batchPending = true
+		m.batchGen++
+		next, bCmd := m.Update(BatchTickMsg{Gen: m.batchGen})
+		m = runHeatmapCmds(t, next.(Model), bCmd)
+
+		snap := m.Heatmap().Snapshot()
+		if snap.Rows[store.HeatmapRowError].Total != 0 {
+			t.Fatalf("byte-evicted ERR must drop to 0, got %d", snap.Rows[store.HeatmapRowError].Total)
+		}
+		if snap.Rows[store.HeatmapRowWarn].Total == 0 {
+			t.Fatal("expected live WARN entries in heatmap after byte eviction")
+		}
+	})
+}
+
+func TestModelHeatmapStaleGenerationDiscard(t *testing.T) {
+	m, st, _, base := newHeatmapTestStoreAndModel(t, 100, 0)
+	st.Append(parser.Entry{Level: parser.LevelInfo, Service: "api", Message: "first"})
+	m.syncFromStore()
+
+	// Dispatch scan #1 (do NOT apply yet).
+	var cmd1 tea.Cmd
+	m, cmd1 = toggleHeatmapViaPalette(t, m)
+	gen1 := m.HeatmapGen()
+
+	// Ingest an error and dispatch scan #2 (higher gen).
+	st.Append(parser.Entry{Level: parser.LevelError, Service: "pay", Message: "second"})
+	m.batchPending = true
+	m.batchGen++
+	next, cmd2 := m.Update(BatchTickMsg{Gen: m.batchGen})
+	m = next.(Model)
+	gen2 := m.HeatmapGen()
+	if gen2 <= gen1 {
+		t.Fatalf("expected gen2 > gen1, got %d <= %d", gen2, gen1)
+	}
+
+	// Apply scan #2 first.
+	m = runHeatmapCmds(t, m, cmd2)
+	if m.Heatmap().Snapshot().Rows[store.HeatmapRowError].Total != 1 || m.Heatmap().Snapshot().Total != 2 {
+		t.Fatalf("after gen2 total=%d ERR=%d, want 2/1",
+			m.Heatmap().Snapshot().Total, m.Heatmap().Snapshot().Rows[store.HeatmapRowError].Total)
+	}
+
+	// Now deliver stale scan #1 (and an explicit synthetic stale HeatmapResultMsg): must be discarded!
+	m = runHeatmapCmds(t, m, cmd1)
+	staleSnap := store.NewHeatmapSnapshot(base)
+	staleSnap.Total = 999
+	next, _ = m.Update(HeatmapResultMsg{Gen: gen1, Snapshot: staleSnap})
+	m = next.(Model)
+	if m.Heatmap().Snapshot().Total != 2 || m.Heatmap().Snapshot().Rows[store.HeatmapRowError].Total != 1 {
+		t.Fatalf("stale generation overwrote current snapshot: total=%d ERR=%d",
+			m.Heatmap().Snapshot().Total, m.Heatmap().Snapshot().Rows[store.HeatmapRowError].Total)
+	}
+}
+
+func TestModelHeatmapSmallTerminalAutoHideAndLayoutAt80x24And180x50(t *testing.T) {
+	m, st, _, _ := newHeatmapTestStoreAndModel(t, 100, 0)
+	st.Append(parser.Entry{Level: parser.LevelError, Service: "pay", Message: "boom"})
+	m.syncFromStore()
+
+	// Open at 180x50: visible, 7-line card, table keeps well over 12 rows.
+	var cmd tea.Cmd
+	m, cmd = toggleHeatmapViaPalette(t, m)
+	m = runHeatmapCmds(t, m, cmd)
+	if !m.HeatmapOpen() || !m.HeatmapVisible() || m.HeatmapAutoHidden() {
+		t.Fatalf("180x50 state = (open=%v vis=%v autoHide=%v), want true/true/false",
+			m.HeatmapOpen(), m.HeatmapVisible(), m.HeatmapAutoHidden())
+	}
+	lay180 := m.currentLayout()
+	if !lay180.showHeatmap || lay180.heatmapHeight != heatmap.CardHeight || lay180.tableHeight < 13 {
+		t.Fatalf("180x50 layout = %+v", lay180)
+	}
+	v180 := m.View()
+	lines180 := strings.Split(v180.Content, "\n")
+	if len(lines180) != 50 {
+		t.Fatalf("180x50 lines = %d, want 50", len(lines180))
+	}
+	for i, line := range lines180 {
+		assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("hm-180x50[%d]", i), line, 180)
+	}
+	plain180 := ingest.StripControl(v180.Content)
+	for _, want := range []string{"ERR", "WRN", "INF", "DBG", "-60s", "-45s", "-30s", "-15s", "now"} {
+		if !strings.Contains(plain180, want) {
+			t.Errorf("180x50 view missing %q", want)
+		}
+	}
+
+	// Boundary checks: 119x32 and 120x31 auto-hide; 120x32 shows with >= 12 table rows.
+	for _, tc := range []struct {
+		w, h    int
+		wantVis bool
+	}{
+		{80, 24, false},
+		{119, 32, false},
+		{120, 31, false},
+		{120, 32, true},
+		{180, 50, true},
+	} {
+		next, rCmd := m.Update(tea.WindowSizeMsg{Width: tc.w, Height: tc.h})
+		m = runHeatmapCmds(t, next.(Model), rCmd)
+		if m.HeatmapVisible() != tc.wantVis {
+			t.Errorf("%dx%d HeatmapVisible() = %v, want %v", tc.w, tc.h, m.HeatmapVisible(), tc.wantVis)
+		}
+		if m.HeatmapAutoHidden() != !tc.wantVis {
+			t.Errorf("%dx%d HeatmapAutoHidden() = %v, want %v", tc.w, tc.h, m.HeatmapAutoHidden(), !tc.wantVis)
+		}
+		lay := m.currentLayout()
+		if tc.wantVis && lay.tableHeight < 13 {
+			t.Errorf("%dx%d tableHeight = %d, want >= 13 (1 header + 12 rows)", tc.w, tc.h, lay.tableHeight)
+		}
+		v := m.View()
+		lines := strings.Split(v.Content, "\n")
+		if len(lines) != tc.h {
+			t.Errorf("%dx%d rendered %d lines, want %d", tc.w, tc.h, len(lines), tc.h)
+		}
+		for i, line := range lines {
+			assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("hm-%dx%d[%d]", tc.w, tc.h, i), line, tc.w)
+		}
+	}
+
+	// Toggling open while on an 80x24 terminal shows auto-hidden notice and stays safe.
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	m = next.(Model)
+	m, _ = toggleHeatmapViaPalette(t, m) // close
+	m, noticeCmd := toggleHeatmapViaPalette(t, m)
+	if !m.HeatmapOpen() || m.HeatmapVisible() || !m.HeatmapAutoHidden() || noticeCmd == nil || !strings.Contains(m.Notice(), "120x32") {
+		t.Fatalf("80x24 toggle open: open=%v vis=%v autoHide=%v notice=%q",
+			m.HeatmapOpen(), m.HeatmapVisible(), m.HeatmapAutoHidden(), m.Notice())
+	}
+}
+
+func TestModelHeatmapWaterfallAndDiffHideAndRestore(t *testing.T) {
+	m, st, _, base := newHeatmapTestStoreAndModel(t, 100, 0)
+	st.AppendBatch([]parser.Entry{
+		{Time: base, HasTime: true, Level: parser.LevelInfo, Service: "api", TraceID: "tr-a", SpanID: "sp-1", Duration: 40 * time.Millisecond, HasDuration: true, Message: "a"},
+		{Time: base, HasTime: true, Level: parser.LevelError, Service: "pay", TraceID: "tr-b", SpanID: "sp-2", Duration: 80 * time.Millisecond, HasDuration: true, Message: "b"},
+	})
+	m.syncFromStore()
+
+	// 1. Open heatmap -> enter WATERFALL ('w') -> auto-hidden -> esc back -> restored!
+	var cmd tea.Cmd
+	m, cmd = toggleHeatmapViaPalette(t, m)
+	m = runHeatmapCmds(t, m, cmd)
+	if !m.HeatmapVisible() {
+		t.Fatal("expected heatmap visible before waterfall")
+	}
+
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'w', Text: "w"})
+	if !m.WaterfallActive() || m.HeatmapVisible() || !m.HeatmapOpen() {
+		t.Fatalf("in waterfall: wf=%v vis=%v open=%v, want true/false/true",
+			m.WaterfallActive(), m.HeatmapVisible(), m.HeatmapOpen())
+	}
+	if strings.Contains(ingest.StripControl(m.View().Content), "-60s") {
+		t.Fatal("heatmap time axis must not render in WATERFALL view")
+	}
+	// Toggling heatmap inside waterfall shows notice without altering saved open state.
+	m, nCmd := toggleHeatmapViaPalette(t, m)
+	if nCmd == nil || !m.HeatmapOpen() || m.HeatmapVisible() {
+		t.Fatalf("toggle in waterfall: nCmd=%v open=%v vis=%v", nCmd != nil, m.HeatmapOpen(), m.HeatmapVisible())
+	}
+
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = runHeatmapCmds(t, m, cmd)
+	if m.WaterfallActive() || !m.HeatmapVisible() || !m.HeatmapOpen() {
+		t.Fatalf("after esc from waterfall: wf=%v vis=%v open=%v, want false/true/true",
+			m.WaterfallActive(), m.HeatmapVisible(), m.HeatmapOpen())
+	}
+
+	// 2. Mark two traces -> enter DIFF ('d') -> auto-hidden -> esc back -> restored!
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'm', Text: "m"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'G', Text: "G"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'm', Text: "m"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	if !m.DiffActive() || m.HeatmapVisible() || !m.HeatmapOpen() {
+		t.Fatalf("in diff: diff=%v vis=%v open=%v, want true/false/true",
+			m.DiffActive(), m.HeatmapVisible(), m.HeatmapOpen())
+	}
+	if strings.Contains(ingest.StripControl(m.View().Content), "-60s") {
+		t.Fatal("heatmap time axis must not render in DIFF view")
+	}
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = runHeatmapCmds(t, m, cmd)
+	if m.DiffActive() || !m.HeatmapVisible() || !m.HeatmapOpen() {
+		t.Fatalf("after esc from diff: diff=%v vis=%v open=%v, want false/true/true",
+			m.DiffActive(), m.HeatmapVisible(), m.HeatmapOpen())
+	}
+
+	// 3. When heatmap is CLOSED before entering WATERFALL/DIFF, esc back keeps it CLOSED.
+	m, _ = toggleHeatmapViaPalette(t, m)
+	if m.HeatmapOpen() {
+		t.Fatal("expected heatmap closed")
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'w', Text: "w"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.HeatmapOpen() || m.HeatmapVisible() {
+		t.Fatal("closed heatmap must remain closed after WATERFALL esc")
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	if m.HeatmapOpen() || m.HeatmapVisible() {
+		t.Fatal("closed heatmap must remain closed after DIFF esc")
+	}
+}
+
+func TestModelHeatmapASCIINoColorTransparentAndNoIOInView(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		th          theme.Theme
+		ascii       bool
+		transparent bool
+		noColor     bool
+	}{
+		{"solid_dark", theme.Default(true), false, false, false},
+		{"solid_light", theme.Default(false), false, false, false},
+		{"transparent_dark", theme.Default(true), false, true, false},
+		{"ascii_dark", theme.Default(true), true, false, false},
+		{"nocolor", theme.NoColor(), false, false, true},
+		{"nocolor_ascii_transparent", theme.NoColor(), true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			th := tc.th
+			m, st, _, _ := newHeatmapTestStoreAndModel(t, 100, 0, func(c *Config) {
+				c.Theme = &th
+				c.ASCII = tc.ascii
+				c.Transparent = tc.transparent
+			})
+			st.AppendBatch([]parser.Entry{
+				{Level: parser.LevelError, Service: "pay", Message: "err"},
+				{Level: parser.LevelWarn, Service: "auth", Message: "warn"},
+				{Level: parser.LevelInfo, Service: "api", Message: "info"},
+				{Level: parser.LevelDebug, Service: "db", Message: "dbg"},
+			})
+			m.syncFromStore()
+
+			var cmd tea.Cmd
+			m, cmd = toggleHeatmapViaPalette(t, m)
+			m = runHeatmapCmds(t, m, cmd)
+
+			// View() must be pure/deterministic with zero side effects.
+			statsBefore := st.Stats()
+			v1 := m.View()
+			v2 := m.View()
+			if v1.Content != v2.Content {
+				t.Fatal("View() is not deterministic")
+			}
+			if st.Stats() != statsBefore {
+				t.Fatal("View() mutated store state")
+			}
+
+			lines := strings.Split(v1.Content, "\n")
+			if len(lines) != 50 {
+				t.Fatalf("rendered %d lines, want 50", len(lines))
+			}
+
+			switch {
+			case tc.noColor:
+				if strings.Contains(v1.Content, "\x1b") {
+					t.Fatalf("%s emitted ANSI escapes", tc.name)
+				}
+			case tc.transparent:
+				assertTransparentSurfaceSGR(t, tc.name, m.Theme(), v1.Content)
+			default:
+				for i, line := range lines {
+					assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("%s[%d]", tc.name, i), line, 180)
+				}
+			}
+
+			if tc.ascii {
+				plain := ingest.StripControl(v1.Content)
+				for i := 0; i < len(plain); i++ {
+					if plain[i] > 0x7e {
+						t.Fatalf("%s emitted non-ASCII byte 0x%02x", tc.name, plain[i])
+					}
+				}
+			}
+		})
+	}
+}

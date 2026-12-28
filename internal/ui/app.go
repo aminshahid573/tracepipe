@@ -19,6 +19,7 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/theme"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/diff"
+	"github.com/aminshahid573/tracepipe/internal/ui/components/heatmap"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/inspector"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/sparkline"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/table"
@@ -253,6 +254,7 @@ type Model struct {
 	waterfall            waterfall.Model
 	diffView             diff.Model
 	sparkline            sparkline.Model
+	heatmap              heatmapState
 	batchInterval        time.Duration
 	batchPending         bool
 	batchGen             uint64
@@ -450,6 +452,7 @@ func NewModel(cfg Config) Model {
 		waterfall:         waterfall.NewWithTheme(th),
 		diffView:          diff.NewWithTheme(th),
 		sparkline:         sparkline.NewWithTheme(th),
+		heatmap:           heatmapState{comp: heatmap.NewWithTheme(th)},
 		batchInterval:     batchInterval,
 		sparklineInterval: sparklineInterval,
 		noticeDuration:    noticeDuration,
@@ -579,16 +582,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if key.Matches(msg, m.keys.TracePivot) {
-			m.pivotToSelectedTrace()
-			return m, nil
+			return m, m.pivotToSelectedTrace()
 		}
 		if key.Matches(msg, m.keys.Waterfall) {
 			m.openWaterfall()
 			return m, nil
 		}
 		if key.Matches(msg, m.keys.Context) {
-			m.openContext()
-			return m, nil
+			return m, m.openContext()
 		}
 		if key.Matches(msg, m.keys.CopyLine) {
 			return m, m.copySelectedLine()
@@ -630,8 +631,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if key.Matches(msg, m.keys.Back) {
 			if m.filterActive() {
-				m.clearFiltersAndRestore()
-				return m, nil
+				return m, m.clearFiltersAndRestore()
 			}
 			if m.traceActive() {
 				cmd := m.exitTraceView()
@@ -643,8 +643,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		if key.Matches(msg, m.keys.Pause) {
-			m.togglePause()
-			return m, nil
+			return m, m.togglePause()
 		}
 		if m.handleNavKey(msg) {
 			m.syncFromStore()
@@ -858,6 +857,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.quitting {
 			return m, nil
 		}
+		wasHeatmapVisible := m.heatmapVisible()
 		m.width = msg.Width
 		m.height = msg.Height
 		m.quit.SetSize(m.width, m.height)
@@ -873,6 +873,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.resizeSparkline()
 		m.resizeTable()
 		m.syncFromStore()
+		nowHeatmapVisible := m.heatmapVisible()
+		if !wasHeatmapVisible && nowHeatmapVisible {
+			return m, m.startHeatmapScan()
+		}
+		if wasHeatmapVisible && !nowHeatmapVisible {
+			m.invalidateHeatmap()
+		}
 
 	case tea.BackgroundColorMsg:
 		m.isDark = msg.IsDark()
@@ -913,6 +920,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.filter.upToSeq = upTo
 		m.syncFromStore()
 		m.updateEmptyText()
+		return m, m.startHeatmapScan()
+
+	case HeatmapResultMsg:
+		if m.quitting || !m.heatmapVisible() || msg.Gen != m.heatmap.gen {
+			return m, nil
+		}
+		m.heatmap.pending = false
+		m.heatmap.comp.SetSnapshot(msg.Snapshot)
+		return m, nil
 
 	case StoreUpdatedMsg:
 		if m.quitting || m.store == nil {
@@ -924,38 +940,52 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.sparklineTickPending = false
 		m.sparklineGen++
+		prevOldest := m.stats.OldestSeq
 		m.syncFromStore()
+		var hmCmd tea.Cmd
+		if m.heatmapVisible() && (!m.paused || (m.pausedAtSeq > 0 && m.stats.OldestSeq > prevOldest && prevOldest <= m.pausedAtSeq)) {
+			hmCmd = m.startHeatmapScan()
+		}
 		m.batchPending = true
 		m.batchGen++
-		return m, batchTickCmd(m.ctx, m.batchInterval, m.batchGen)
+		return m, batchCmds(batchTickCmd(m.ctx, m.batchInterval, m.batchGen), hmCmd)
 
 	case BatchTickMsg:
 		if m.quitting || !m.batchPending || msg.Gen != m.batchGen || m.store == nil {
 			return m, nil
 		}
+		prevOldest := m.stats.OldestSeq
 		changed := m.syncFromStore()
+		var hmCmd tea.Cmd
+		if m.heatmapVisible() && (!m.paused || (m.pausedAtSeq > 0 && m.stats.OldestSeq > prevOldest && prevOldest <= m.pausedAtSeq)) {
+			hmCmd = m.startHeatmapScan()
+		}
 		if changed {
 			m.batchGen++
-			return m, batchTickCmd(m.ctx, m.batchInterval, m.batchGen)
+			return m, batchCmds(batchTickCmd(m.ctx, m.batchInterval, m.batchGen), hmCmd)
 		}
 		m.batchPending = false
 		if m.eof {
-			return m, nil
+			return m, hmCmd
 		}
-		decayActive := m.sparkline.HasActivity()
+		decayActive := m.sparkline.HasActivity() || (m.heatmapVisible() && !m.paused && m.heatmap.comp.HasActivity())
 		m.sparklineTickPending = decayActive
 		m.sparklineGen++
-		return m, waitStoreOrSparklineCmd(m.ctx, m.store.Notify(), m.sparklineInterval, m.sparklineGen, decayActive)
+		return m, batchCmds(waitStoreOrSparklineCmd(m.ctx, m.store.Notify(), m.sparklineInterval, m.sparklineGen, decayActive), hmCmd)
 
 	case SparklineTickMsg:
 		if m.quitting || m.eof || m.batchPending || m.store == nil || msg.Gen != m.sparklineGen {
 			return m, nil
 		}
 		m.syncSparkline()
-		decayActive := m.sparkline.HasActivity()
+		var hmCmd tea.Cmd
+		if m.heatmapVisible() && !m.paused {
+			hmCmd = m.startHeatmapScan()
+		}
+		decayActive := m.sparkline.HasActivity() || (m.heatmapVisible() && !m.paused && m.heatmap.comp.HasActivity())
 		m.sparklineTickPending = decayActive
 		m.sparklineGen++
-		return m, waitStoreOrSparklineCmd(m.ctx, m.store.Notify(), m.sparklineInterval, m.sparklineGen, decayActive)
+		return m, batchCmds(waitStoreOrSparklineCmd(m.ctx, m.store.Notify(), m.sparklineInterval, m.sparklineGen, decayActive), hmCmd)
 
 	case ExportResultMsg:
 		return m.handleExportResult(msg)
@@ -978,10 +1008,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.quitting {
 			return m, nil
 		}
-		// Capture the final 60 s sparkline snapshot before freezing at EOF.
+		// Capture the final 60 s sparkline snapshot and heatmap window end before freezing at EOF.
 		if m.store != nil {
 			m.syncSparkline()
 		}
+		m.heatmap.eofEnd = m.heatmapNow()
+		m.heatmap.hasEOFEnd = true
 		m.eof = true
 		m.batchPending = false
 		m.batchGen++
@@ -993,6 +1025,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.resizeTable()
 		m.syncFromStore()
 		m.updateEmptyText()
+		if m.heatmapVisible() {
+			return m, m.startHeatmapScan()
+		}
 	}
 
 	return m, nil
@@ -1207,6 +1242,10 @@ func (m Model) View() tea.View {
 	if lay.showHeaderRule {
 		sections = append(sections, frameRow(m.renderHeaderRule(lay.contentW)))
 		lineCount++
+	}
+	if lay.showHeatmap {
+		sections = append(sections, frameBlock(m.heatmap.comp.View()))
+		lineCount += lay.heatmapHeight
 	}
 	if lay.showTrace {
 		if m.diffActive() {
@@ -2305,6 +2344,7 @@ func (m *Model) setTheme(t theme.Theme) {
 	m.waterfall.SetTheme(t)
 	m.diffView.SetTheme(t)
 	m.sparkline.SetTheme(t)
+	m.heatmap.comp.SetTheme(t)
 	m.inspector.SetTheme(t)
 	m.servicePicker.SetTheme(t)
 	m.fieldPicker.SetTheme(t)
@@ -2595,13 +2635,13 @@ func (m *Model) applySearchQuery(query string, isRegex, debounce bool) tea.Cmd {
 		m.resetFilterCache()
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 	if !m.filterActive() {
 		m.resetFilterCache()
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 	if debounce {
 		return m.scheduleFilterScan()
@@ -2648,14 +2688,14 @@ func (m *Model) cancelSearchEdit() tea.Cmd {
 		}
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 	if !m.filterActive() {
 		m.resetFilterCache()
 		m.preFilterScroll = nil
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 	return m.startFilterScan()
 }
@@ -2732,14 +2772,14 @@ func (m *Model) applyLevelFilter(next filter.LevelFilter) tea.Cmd {
 		}
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 	if !m.filterActive() {
 		m.resetFilterCache()
 		m.preFilterScroll = nil
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 	return m.startFilterScan()
 }
@@ -2876,19 +2916,19 @@ func (m *Model) applyServiceFilter(next filter.ServiceFilter) tea.Cmd {
 		}
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 	if !m.filterActive() {
 		m.resetFilterCache()
 		m.preFilterScroll = nil
 		m.syncFromStore()
 		m.updateEmptyText()
-		return nil
+		return m.startHeatmapScan()
 	}
 	return m.startFilterScan()
 }
 
-func (m *Model) clearFiltersAndRestore() {
+func (m *Model) clearFiltersAndRestore() tea.Cmd {
 	m.searchErr = ""
 	m.searchRegex = false
 	m.searchInput.SetValue("")
@@ -2912,6 +2952,7 @@ func (m *Model) clearFiltersAndRestore() {
 	}
 	m.syncFromStore()
 	m.updateEmptyText()
+	return m.startHeatmapScan()
 }
 
 // filterActive reports whether any filter in the single filtered-sequence seam
@@ -3030,17 +3071,18 @@ func (m Model) currentLayout() screenLayout {
 	showBanner := m.diffActive() || m.contextActive() || m.traceActive()
 	showSearchBar := !m.diffActive() && !m.waterfallActive() && !m.contextActive() && (m.searchOpen || m.filter.search.Active())
 	showExprBar := !m.diffActive() && !m.waterfallActive() && !m.contextActive() && (m.exprOpen || m.filter.expr.Active())
-	return computeScreenLayout(m.width, m.height, showBanner, showSearchBar, showExprBar, hasSources, hasErr)
+	return computeScreenLayoutWithHeatmap(m.width, m.height, m.heatmapDesired(), showBanner, showSearchBar, showExprBar, hasSources, hasErr)
 }
 
 func (m *Model) resizeTable() {
 	lay := m.currentLayout()
+	m.heatmap.comp.SetWidth(lay.contentW)
 	m.table.SetSize(lay.contentW, lay.tableHeight)
 	m.waterfall.SetSize(lay.contentW, lay.tableHeight)
 	m.diffView.SetSize(lay.contentW, lay.tableHeight)
 }
 
-func (m *Model) togglePause() {
+func (m *Model) togglePause() tea.Cmd {
 	if !m.paused {
 		// Sync from the store first so any buffered entries up to this instant
 		// are reflected before freezing the upper sequence bound and counter.
@@ -3050,8 +3092,11 @@ func (m *Model) togglePause() {
 		m.pausedTotalIngest = m.stats.TotalIngested
 		m.pausedBeforeFollow = m.table.Follow()
 		m.pausedNew = 0
+		m.heatmap.pausedEnd = m.heatmapNow()
+		m.heatmap.hasPaused = true
+		m.heatmap.comp.SetPaused(true)
 		m.updateEmptyText()
-		return
+		return m.startHeatmapScan()
 	}
 
 	if m.diffActive() {
@@ -3060,9 +3105,12 @@ func (m *Model) togglePause() {
 		m.pausedTotalIngest = 0
 		m.pausedBeforeFollow = false
 		m.pausedNew = 0
+		m.heatmap.pausedEnd = time.Time{}
+		m.heatmap.hasPaused = false
+		m.heatmap.comp.SetPaused(false)
 		m.syncFromStore()
 		m.updateEmptyText()
-		return
+		return nil
 	}
 
 	var frozenCount int
@@ -3083,6 +3131,9 @@ func (m *Model) togglePause() {
 	m.pausedTotalIngest = 0
 	m.pausedBeforeFollow = false
 	m.pausedNew = 0
+	m.heatmap.pausedEnd = time.Time{}
+	m.heatmap.hasPaused = false
+	m.heatmap.comp.SetPaused(false)
 
 	if resumeFollow {
 		m.table.GotoBottom()
@@ -3091,6 +3142,7 @@ func (m *Model) togglePause() {
 	}
 	m.syncFromStore()
 	m.updateEmptyText()
+	return m.startHeatmapScan()
 }
 
 func (m *Model) updateEmptyText() {
@@ -3592,6 +3644,7 @@ func (m Model) initiateQuit() (tea.Model, tea.Cmd) {
 	m.filter.debouncePending = false
 	m.filter.pending = false
 	m.filter.gen++
+	m.invalidateHeatmap()
 	return m, tea.Quit
 }
 
@@ -3647,19 +3700,16 @@ func (m Model) updateWaterfallKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			cmd := m.exitTraceView()
 			return m, cmd
 		}
-		m.exitWaterfallToTrace()
-		return m, nil
+		return m, m.exitWaterfallToTrace()
 
 	case key.Matches(msg, m.keys.TracePivot):
-		m.exitWaterfallToTrace()
-		return m, nil
+		return m, m.exitWaterfallToTrace()
 
 	case key.Matches(msg, m.keys.Waterfall):
 		return m, nil
 
 	case key.Matches(msg, m.keys.Context):
-		m.openContextFromWaterfall()
-		return m, nil
+		return m, m.openContextFromWaterfall()
 
 	case key.Matches(msg, m.keys.CopyLine):
 		return m, m.copySelectedLine()
@@ -3685,8 +3735,7 @@ func (m Model) updateWaterfallKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case key.Matches(msg, m.keys.Pause):
-		m.togglePause()
-		return m, nil
+		return m, m.togglePause()
 
 	case key.Matches(msg, m.keys.Down):
 		m.waterfall.MoveDown(1)

@@ -1,9 +1,17 @@
 package ui
 
+import "github.com/aminshahid573/tracepipe/internal/ui/components/heatmap"
+
 // minFooterWidth is the minimum terminal width at which the context footer is
 // displayed. Narrower terminals hide the footer so the row returns to the table
 // instead of showing a truncated hint line.
-const minFooterWidth = 20
+const (
+	minFooterWidth      = 20
+	heatmapMinWidth     = 120
+	heatmapMinHeight    = 32
+	heatmapCardHeight   = heatmap.CardHeight
+	heatmapMinTableRows = 12
+)
 
 type screenLayout struct {
 	width          int
@@ -13,6 +21,9 @@ type screenLayout struct {
 	contentW       int
 	contentH       int
 	showHeaderRule bool
+	showHeatmap    bool
+	heatmapY       int
+	heatmapHeight  int
 	showTrace      bool
 	showSearch     bool
 	searchY        int
@@ -35,10 +46,15 @@ func computeLayout(width, height int, hasSearch, hasSources, hasError bool) scre
 }
 
 func computeScreenLayout(width, height int, hasTrace, hasSearch, hasExpr, hasSources, hasError bool) screenLayout {
+	return computeScreenLayoutWithHeatmap(width, height, false, hasTrace, hasSearch, hasExpr, hasSources, hasError)
+}
+
+func computeScreenLayoutWithHeatmap(width, height int, hasHeatmap, hasTrace, hasSearch, hasExpr, hasSources, hasError bool) screenLayout {
 	if width <= 0 || height <= 0 {
 		return screenLayout{
 			width:       width,
 			height:      height,
+			showHeatmap: hasHeatmap,
 			showTrace:   hasTrace,
 			showSearch:  hasSearch,
 			showExpr:    hasExpr,
@@ -73,6 +89,36 @@ func computeScreenLayout(width, height int, hasTrace, hasSearch, hasExpr, hasSou
 	if contentH >= 3 {
 		l.showHeaderRule = true
 		used++
+	}
+	if hasHeatmap && width >= heatmapMinWidth && height >= heatmapMinHeight {
+		// Reserve space for optional chrome rows + footer so showing the
+		// heatmap always leaves at least heatmapMinTableRows visible log rows
+		// plus the 1-line table header.
+		extraChrome := 0
+		if hasTrace {
+			extraChrome++
+		}
+		if hasSearch {
+			extraChrome++
+		}
+		if hasExpr {
+			extraChrome++
+		}
+		if hasError {
+			extraChrome++
+		}
+		if hasSources {
+			extraChrome++
+		}
+		if width >= minFooterWidth {
+			extraChrome++
+		}
+		if contentH-used-extraChrome-heatmapCardHeight >= heatmapMinTableRows+1 {
+			l.showHeatmap = true
+			l.heatmapY = marginY + used
+			l.heatmapHeight = heatmapCardHeight
+			used += heatmapCardHeight
+		}
 	}
 	if hasTrace && used < contentH {
 		l.showTrace = true
