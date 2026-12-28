@@ -75,7 +75,7 @@ func (m Model) paletteCommands() []overlays.PaletteCommand {
 		{ID: paletteCmdServices, Name: "Filter by Service", Shortcut: "s"},
 		{ID: paletteCmdTracePivot, Name: "Isolate Trace", Shortcut: "t"},
 		{ID: paletteCmdWaterfall, Name: "Span Waterfall", Shortcut: "w"},
-		{ID: paletteCmdToggleHeatmap, Name: "Toggle Heatmap"},
+		{ID: paletteCmdToggleHeatmap, Name: "Toggle Heatmap", Shortcut: "h"},
 		{ID: paletteCmdHeatmapMode, Name: hmModeName},
 		{ID: paletteCmdHeatmapResolution, Name: hmResName},
 		{ID: paletteCmdInspect, Name: "Inspect Entry", Shortcut: "enter"},

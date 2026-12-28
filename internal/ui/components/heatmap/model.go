@@ -36,7 +36,7 @@ type Model struct {
 	// Cached card-local geometry updated on rebuild for O(1) mouse hit-testing.
 	gridStartX     int
 	gridBucketCols int
-	gridColW       int
+	gridW          int
 	gridStartY     int
 	gridEndY       int
 	showSummary    bool
@@ -158,26 +158,52 @@ func (m Model) SelectedBucket() int {
 // BucketAt maps card-local coordinates (localX, localY) to the corresponding
 // bucket index (0..59), returning ok=false when outside the time-series grid.
 func (m Model) BucketAt(localX, localY int) (int, bool) {
-	if !m.cacheValid || m.gridBucketCols <= 0 || m.gridColW <= 0 {
+	if !m.cacheValid || m.gridBucketCols <= 0 || m.gridW <= 0 {
 		return -1, false
 	}
 	if localY < m.gridStartY || localY > m.gridEndY {
 		return -1, false
 	}
 	relX := localX - m.gridStartX
-	gridW := m.gridBucketCols * m.gridColW
-	if relX < 0 || relX >= gridW {
+	if relX < 0 || relX >= m.gridW {
 		return -1, false
 	}
-	col := relX / m.gridColW
 	if m.gridBucketCols == store.HeatmapBuckets {
+		col := ((relX+1)*store.HeatmapBuckets - 1) / m.gridW
+		if col < 0 {
+			col = 0
+		}
+		if col >= store.HeatmapBuckets {
+			col = store.HeatmapBuckets - 1
+		}
 		return col, true
 	}
-	idx := (col * store.HeatmapBuckets) / m.gridBucketCols
+	idx := (relX * store.HeatmapBuckets) / m.gridBucketCols
 	if idx >= store.HeatmapBuckets {
 		idx = store.HeatmapBuckets - 1
 	}
 	return idx, true
+}
+
+func (m Model) bucketOffset(col int) int {
+	return bucketColOffset(col, m.gridBucketCols, m.gridW)
+}
+
+func bucketColOffset(col, bucketCols, gridW int) int {
+	if bucketCols <= 0 || gridW <= 0 || col <= 0 {
+		return 0
+	}
+	if col >= bucketCols {
+		return gridW
+	}
+	return (col * gridW) / bucketCols
+}
+
+func bucketColWidth(col, bucketCols, gridW int) int {
+	if bucketCols <= 0 || gridW <= 0 || col < 0 || col >= bucketCols {
+		return 0
+	}
+	return bucketColOffset(col+1, bucketCols, gridW) - bucketColOffset(col, bucketCols, gridW)
 }
 
 // SetSnapshot updates the cached heatmap snapshot and rebuilds rendered output

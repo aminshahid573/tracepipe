@@ -63,8 +63,8 @@ func (m Model) HeatmapVisible() bool {
 }
 
 // HeatmapAutoHidden reports whether the heatmap is toggled open in a table
-// view but automatically hidden due to small terminal dimensions (< 120x32 or
-// fewer than 12 remaining table rows).
+// view but automatically hidden due to insufficient terminal space (width < 80
+// or fewer than 12 remaining visible table rows).
 func (m Model) HeatmapAutoHidden() bool {
 	return m.heatmapDesired() && !m.heatmapVisible()
 }
@@ -92,8 +92,8 @@ func (m Model) AISidebarOpen() bool {
 
 // SetAISidebarOpen sets the M10 AI sidebar layout flag. When true on wide
 // terminals, the heatmap hides its right-side Burst Summary pane so the grid
-// keeps horizontal breathing room; on small terminals (< 120x32), opening the
-// AI sidebar auto-hides the heatmap.
+// keeps horizontal breathing room; on small terminals where the heatmap cannot
+// fit, opening the AI sidebar auto-hides the heatmap.
 func (m *Model) SetAISidebarOpen(open bool) tea.Cmd {
 	if m.aiSidebarOpen == open {
 		return nil
@@ -117,7 +117,15 @@ func (m *Model) SetAISidebarOpen(open bool) tea.Cmd {
 }
 
 func (m Model) isSmallTerminalForHeatmap() bool {
-	return m.width > 0 && m.height > 0 && (m.width < heatmapMinWidth || m.height < heatmapMinHeight)
+	if m.width <= 0 || m.height <= 0 {
+		return false
+	}
+	hasSources := m.mode == ModeFiles && len(m.sources) > 0
+	hasErr := m.ingestErr != ""
+	showBanner := m.diffActive() || m.contextActive() || m.traceActive()
+	showSearchBar := !m.diffActive() && !m.waterfallActive() && !m.contextActive() && (m.searchOpen || m.filter.search.Active())
+	showExprBar := !m.diffActive() && !m.waterfallActive() && !m.contextActive() && (m.exprOpen || m.filter.expr.Active())
+	return !computeScreenLayoutWithOptions(m.width, m.height, true, m.aiSidebarOpen, showBanner, showSearchBar, showExprBar, hasSources, hasErr).showHeatmap
 }
 
 func (m Model) heatmapMode() store.HeatmapMode {
@@ -361,7 +369,7 @@ func (m *Model) toggleHeatmap() tea.Cmd {
 	m.resizeTable()
 	if !m.heatmapVisible() {
 		m.invalidateHeatmap()
-		return m.setTimedNotice("Heatmap auto-hidden on small terminal (requires >= 120x32)")
+		return m.setTimedNotice("Heatmap auto-hidden: needs >= 80 cols and >= 12 table rows")
 	}
 	return m.startHeatmapScan()
 }
@@ -387,7 +395,7 @@ func (m *Model) toggleHeatmapMode() tea.Cmd {
 		m.resizeTable()
 		if !m.heatmapVisible() {
 			m.invalidateHeatmap()
-			return m.setTimedNotice("Heatmap auto-hidden on small terminal (requires >= 120x32)")
+			return m.setTimedNotice("Heatmap auto-hidden: needs >= 80 cols and >= 12 table rows")
 		}
 	}
 	return m.startHeatmapScan()
@@ -415,7 +423,7 @@ func (m *Model) toggleHeatmapResolution() tea.Cmd {
 		m.resizeTable()
 		if !m.heatmapVisible() {
 			m.invalidateHeatmap()
-			return m.setTimedNotice("Heatmap auto-hidden on small terminal (requires >= 120x32)")
+			return m.setTimedNotice("Heatmap auto-hidden: needs >= 80 cols and >= 12 table rows")
 		}
 	}
 	return m.startHeatmapScan()

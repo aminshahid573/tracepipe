@@ -85,57 +85,220 @@ func newHeatmapTestStoreAndModel(t *testing.T, maxEntries int, maxBytes int64, o
 	return next.(Model), st, &nowUnix, base
 }
 
-func TestModelHeatmapPaletteToggleAndNoGlobalKeybinding(t *testing.T) {
-	m, st, _, _ := newHeatmapTestStoreAndModel(t, 100, 0)
-	st.Append(parser.Entry{Level: parser.LevelInfo, Service: "api", Message: "hello"})
+func TestModelHeatmapHTogglePaletteAndKeyRouting(t *testing.T) {
+	m, st, nowUnix, base := newHeatmapTestStoreAndModel(t, 100, 0, func(c *Config) {
+		c.TimeZone = "utc"
+	})
+	longMsg := strings.Repeat("x", 220)
+	st.AppendBatch([]parser.Entry{
+		{
+			Time:        base,
+			HasTime:     true,
+			Level:       parser.LevelInfo,
+			Service:     "api",
+			TraceID:     "tr-1",
+			SpanID:      "sp-1",
+			Duration:    30 * time.Millisecond,
+			HasDuration: true,
+			Message:     "hello",
+			Raw:         fmt.Sprintf(`{"time":"2026-12-28T14:00:00Z","level":"INFO","service":"api","trace_id":"tr-1","msg":"%s"}`, longMsg),
+		},
+		{
+			Time:        base.Add(2 * time.Second),
+			HasTime:     true,
+			Level:       parser.LevelError,
+			Service:     "pay",
+			TraceID:     "tr-2",
+			SpanID:      "sp-2",
+			Duration:    90 * time.Millisecond,
+			HasDuration: true,
+			Message:     "boom",
+			Raw:         fmt.Sprintf(`{"time":"2026-12-28T14:00:02Z","level":"ERROR","service":"pay","trace_id":"tr-2","msg":"%s"}`, longMsg),
+		},
+	})
+	nowUnix.Store(base.Add(2 * time.Second).Unix())
+	m.syncFromStore()
 
 	// Closed by default.
 	if m.HeatmapOpen() || m.HeatmapVisible() {
 		t.Fatal("heatmap should start closed")
 	}
 
-	// Pressing candidate letters (h/H) must NOT toggle heatmap globally.
-	for _, k := range []tea.KeyPressMsg{
-		{Code: 'h', Text: "h"},
-		{Code: 'H', Text: "H"},
-	} {
-		m, _ = pressKey(m, k)
-		if m.HeatmapOpen() {
-			t.Fatalf("key %v must not toggle heatmap globally", k)
-		}
+	// Uppercase 'H' must NOT toggle heatmap.
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'H', Text: "H"})
+	if m.HeatmapOpen() {
+		t.Fatal("uppercase H must not toggle heatmap")
 	}
 
-	// Verify command palette lists "Toggle Heatmap" with empty shortcut.
+	// Verify command palette lists "Toggle Heatmap" with shortcut "h".
 	m = openPalette(m)
 	found := false
 	for i := 0; i < m.CommandPalette().VisibleCount(); i++ {
 		c, _ := m.CommandPalette().VisibleCommand(i)
-		if c.ID == paletteCmdToggleHeatmap && c.Name == "Toggle Heatmap" && c.Shortcut == "" {
+		if c.ID == paletteCmdToggleHeatmap && c.Name == "Toggle Heatmap" && c.Shortcut == "h" {
 			found = true
 			break
 		}
 	}
 	if !found {
-		t.Fatal(`command palette missing "Toggle Heatmap" with no global shortcut`)
+		t.Fatal(`command palette missing "Toggle Heatmap" with shortcut "h"`)
+	}
+	// Typing 'h' inside command palette filters input and must NOT toggle heatmap.
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	if !m.CommandPaletteOpen() || m.HeatmapOpen() || m.CommandPalette().Query() != "h" {
+		t.Fatalf("h in command palette: palOpen=%v hmOpen=%v query=%q",
+			m.CommandPaletteOpen(), m.HeatmapOpen(), m.CommandPalette().Query())
 	}
 	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
 
-	// Toggle open via ctrl+p -> "Toggle Heatmap".
-	var cmd tea.Cmd
-	m, cmd = toggleHeatmapViaPalette(t, m)
-	if !m.HeatmapOpen() || !m.HeatmapVisible() {
-		t.Fatalf("after toggle open: open=%v visible=%v", m.HeatmapOpen(), m.HeatmapVisible())
-	}
-	m = runHeatmapCmds(t, m, cmd)
-	if m.Heatmap().Snapshot().Rows[store.HeatmapRowInfo].Total != 1 {
-		t.Fatalf("INF total = %d, want 1", m.Heatmap().Snapshot().Rows[store.HeatmapRowInfo].Total)
+	// Footer shows "h heatmap" in main table (180 cols).
+	if foot := ingest.StripControl(m.renderFooter(178)); !strings.Contains(foot, "h heatmap") {
+		t.Errorf("main table footer missing 'h heatmap': %q", foot)
 	}
 
-	// Toggle closed via ctrl+p -> "Toggle Heatmap".
-	m, cmd = toggleHeatmapViaPalette(t, m)
-	if m.HeatmapOpen() || m.HeatmapVisible() || cmd != nil {
-		t.Fatalf("after toggle close: open=%v visible=%v cmd=%v", m.HeatmapOpen(), m.HeatmapVisible(), cmd != nil)
+	// Main table 'h' toggles heatmap open (single action, does NOT scrub).
+	var cmd tea.Cmd
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	if !m.HeatmapOpen() || !m.HeatmapVisible() || m.Heatmap().SelectedBucket() != -1 {
+		t.Fatalf("after h open: open=%v vis=%v bucket=%d", m.HeatmapOpen(), m.HeatmapVisible(), m.Heatmap().SelectedBucket())
 	}
+	m = runHeatmapCmds(t, m, cmd)
+	if m.Heatmap().Snapshot().Total != 2 {
+		t.Fatalf("total = %d, want 2", m.Heatmap().Snapshot().Total)
+	}
+
+	// Open heatmap footer advertises arrow scrubbing and h toggle.
+	if foot := ingest.StripControl(m.renderFooter(178)); !strings.Contains(foot, "←/→ scrub") || !strings.Contains(foot, "h heatmap") {
+		t.Errorf("open heatmap footer missing expected hints: %q", foot)
+	}
+
+	// Arrow scrubbing works; 'l' does NOT scrub; '←' does NOT toggle heatmap.
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'l', Text: "l"})
+	if m.Heatmap().SelectedBucket() != -1 {
+		t.Fatalf("'l' must not scrub heatmap, got bucket %d", m.Heatmap().SelectedBucket())
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyLeft})
+	if !m.HeatmapOpen() || m.Heatmap().SelectedBucket() != 59 {
+		t.Fatalf("left arrow scrub: open=%v bucket=%d, want true/59", m.HeatmapOpen(), m.Heatmap().SelectedBucket())
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyLeft})
+	if m.Heatmap().SelectedBucket() != 58 {
+		t.Fatalf("second left arrow scrub = %d, want 58", m.Heatmap().SelectedBucket())
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyRight})
+	if !m.HeatmapOpen() || m.Heatmap().SelectedBucket() != 59 {
+		t.Fatalf("right arrow scrub: open=%v bucket=%d, want true/59", m.HeatmapOpen(), m.Heatmap().SelectedBucket())
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'l', Text: "l"})
+	if m.Heatmap().SelectedBucket() != 59 {
+		t.Fatalf("'l' with active bucket must not scrub, got %d", m.Heatmap().SelectedBucket())
+	}
+
+	// Main table 'h' while bucket 59 is selected handles ToggleHeatmap ONCE (closes heatmap, no scrub side effect).
+	m, cmd = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	if m.HeatmapOpen() || m.HeatmapVisible() || m.Heatmap().SelectedBucket() != -1 || cmd != nil {
+		t.Fatalf("after h close: open=%v vis=%v bucket=%d cmd=%v",
+			m.HeatmapOpen(), m.HeatmapVisible(), m.Heatmap().SelectedBucket(), cmd != nil)
+	}
+
+	// ctrl+p -> "Toggle Heatmap" still toggles open and closed.
+	m, cmd = toggleHeatmapViaPalette(t, m)
+	if !m.HeatmapOpen() || !m.HeatmapVisible() {
+		t.Fatalf("palette toggle open: open=%v vis=%v", m.HeatmapOpen(), m.HeatmapVisible())
+	}
+	m = runHeatmapCmds(t, m, cmd)
+
+	// Inspector raw view key-routing assertion (with heatmap OPEN):
+	// h/l MUST scroll inspector horizontally exactly once and NEVER toggle heatmap.
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	if !m.InspectorOpen() {
+		t.Fatal("enter should open inspector when no bucket is selected")
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'r', Text: "r"}) // switch to Raw mode
+	if m.Inspector().HorizOffset() != 0 {
+		t.Fatalf("initial inspector HorizOffset = %d, want 0", m.Inspector().HorizOffset())
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'l', Text: "l"})
+	afterL := m.Inspector().HorizOffset()
+	if afterL <= 0 || !m.HeatmapOpen() || m.Heatmap().SelectedBucket() != -1 {
+		t.Fatalf("inspector raw 'l': hOff=%d hmOpen=%v bucket=%d", afterL, m.HeatmapOpen(), m.Heatmap().SelectedBucket())
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	afterH := m.Inspector().HorizOffset()
+	if afterH != 0 || !m.HeatmapOpen() || !m.HeatmapVisible() || !m.InspectorOpen() {
+		t.Fatalf("inspector raw 'h' (heatmap open): hOff=%d hmOpen=%v hmVis=%v inspOpen=%v",
+			afterH, m.HeatmapOpen(), m.HeatmapVisible(), m.InspectorOpen())
+	}
+	// Close inspector, close heatmap, reopen inspector raw: 'h'/'l' still must NOT open heatmap.
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	if m.HeatmapOpen() {
+		t.Fatal("h should close heatmap back in main table")
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEnter})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'r', Text: "r"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'l', Text: "l"})
+	if m.Inspector().HorizOffset() <= 0 || m.HeatmapOpen() {
+		t.Fatalf("inspector raw 'l' (heatmap closed): hOff=%d hmOpen=%v", m.Inspector().HorizOffset(), m.HeatmapOpen())
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	if m.Inspector().HorizOffset() != 0 || m.HeatmapOpen() {
+		t.Fatalf("inspector raw 'h' (heatmap closed): hOff=%d hmOpen=%v", m.Inspector().HorizOffset(), m.HeatmapOpen())
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+
+	// Modal, inline input, context, waterfall, and diff views must NEVER toggle heatmap on 'h'.
+	// 1. Inline search ('/')
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: '/', Text: "/"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	if m.HeatmapOpen() || m.SearchQuery() != "h" {
+		t.Fatalf("h in search: hmOpen=%v query=%q", m.HeatmapOpen(), m.SearchQuery())
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+
+	// 2. Inline filter expr ('f')
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'f', Text: "f"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	if m.HeatmapOpen() || m.exprInput.Value() != "h" {
+		t.Fatalf("h in filter expr: hmOpen=%v val=%q", m.HeatmapOpen(), m.exprInput.Value())
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+
+	// 3. Help modal ('?')
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: '?', Text: "?"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	if m.HeatmapOpen() || !m.HelpOpen() {
+		t.Fatalf("h in help modal: hmOpen=%v helpOpen=%v", m.HeatmapOpen(), m.HelpOpen())
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+
+	// 4. Context view ('c')
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'c', Text: "c"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	if m.HeatmapOpen() || !m.ContextActive() {
+		t.Fatalf("h in context view: hmOpen=%v ctx=%v", m.HeatmapOpen(), m.ContextActive())
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+
+	// 5. Waterfall view ('w')
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'w', Text: "w"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	if m.HeatmapOpen() || !m.WaterfallActive() {
+		t.Fatalf("h in waterfall view: hmOpen=%v wf=%v", m.HeatmapOpen(), m.WaterfallActive())
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+
+	// 6. Diff view ('m', 'm', 'd')
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'g', Text: "g"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'm', Text: "m"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'G', Text: "G"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'm', Text: "m"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'd', Text: "d"})
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: 'h', Text: "h"})
+	if m.HeatmapOpen() || !m.DiffActive() {
+		t.Fatalf("h in diff view: hmOpen=%v diff=%v", m.HeatmapOpen(), m.DiffActive())
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
 }
 
 func TestModelHeatmapLiveIngestShiftPauseAndEmptyPauseFreeze(t *testing.T) {
@@ -464,16 +627,22 @@ func TestModelHeatmapSmallTerminalAutoHideAndLayoutAt80x24And180x50(t *testing.T
 		}
 	}
 
-	// Boundary checks: 119x32 and 120x31 auto-hide; 120x32 shows with >= 12 table rows.
+	// Rows-based small-terminal guard boundaries:
+	// Show whenever width >= 80 and table keeps >= 12 visible rows (tableHeight >= 13).
 	for _, tc := range []struct {
-		w, h    int
-		wantVis bool
+		w, h        int
+		wantVis     bool
+		wantSummary bool
 	}{
-		{80, 24, false},
-		{119, 32, false},
-		{120, 31, false},
-		{120, 32, true},
-		{180, 50, true},
+		{79, 30, false, false},  // width < 80
+		{80, 24, false, false},  // 11 table rows < 12
+		{80, 25, true, false},   // exact minimum: width=80, 12 visible table rows
+		{100, 24, false, false}, // 11 table rows < 12
+		{100, 30, true, true},   // 17 table rows + Burst Summary
+		{120, 32, true, true},   // 19 table rows + Burst Summary
+		{140, 34, true, true},   // 21 table rows + Burst Summary
+		{180, 50, true, true},   // 37 table rows + Burst Summary
+		{200, 50, true, true},   // wide fluid grid + Burst Summary
 	} {
 		next, rCmd := m.Update(tea.WindowSizeMsg{Width: tc.w, Height: tc.h})
 		m = runHeatmapCmds(t, next.(Model), rCmd)
@@ -487,6 +656,9 @@ func TestModelHeatmapSmallTerminalAutoHideAndLayoutAt80x24And180x50(t *testing.T
 		if tc.wantVis && lay.tableHeight < 13 {
 			t.Errorf("%dx%d tableHeight = %d, want >= 13 (1 header + 12 rows)", tc.w, tc.h, lay.tableHeight)
 		}
+		if tc.wantVis && m.Heatmap().ShowingSummary() != tc.wantSummary {
+			t.Errorf("%dx%d ShowingSummary() = %v, want %v", tc.w, tc.h, m.Heatmap().ShowingSummary(), tc.wantSummary)
+		}
 		v := m.View()
 		lines := strings.Split(v.Content, "\n")
 		if len(lines) != tc.h {
@@ -495,14 +667,38 @@ func TestModelHeatmapSmallTerminalAutoHideAndLayoutAt80x24And180x50(t *testing.T
 		for i, line := range lines {
 			assertLineHasExplicitBackgroundEveryCell(t, fmt.Sprintf("hm-%dx%d[%d]", tc.w, tc.h, i), line, tc.w)
 		}
+		if tc.wantVis && tc.wantSummary {
+			plain := ingest.StripControl(v.Content)
+			if !strings.Contains(plain, "now │") {
+				t.Errorf("%dx%d heatmap has empty gap between 'now' and Burst Summary divider", tc.w, tc.h)
+			}
+		}
 	}
 
-	// Toggling open while on an 80x24 terminal shows auto-hidden notice and stays safe.
-	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	// Extra chrome bar (inline search) at 100x25 pushes table below 12 rows -> auto-hides heatmap,
+	// and dismissing search restores it.
+	next, rCmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 25})
+	m = runHeatmapCmds(t, next.(Model), rCmd)
+	if !m.HeatmapVisible() || m.currentLayout().tableHeight != 13 {
+		t.Fatalf("100x25 pre-search: vis=%v tableHeight=%d, want true/13", m.HeatmapVisible(), m.currentLayout().tableHeight)
+	}
+	m, _ = pressKey(m, tea.KeyPressMsg{Code: '/', Text: "/"})
+	if m.HeatmapVisible() || !m.HeatmapAutoHidden() {
+		t.Fatalf("100x25 with search open: vis=%v autoHide=%v, want false/true", m.HeatmapVisible(), m.HeatmapAutoHidden())
+	}
+	m, rCmd = pressKey(m, tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = runHeatmapCmds(t, m, rCmd)
+	if !m.HeatmapVisible() {
+		t.Fatal("100x25 after closing search: heatmap should become visible again")
+	}
+
+	// Toggling open while on an 80x24 terminal shows rows-based auto-hidden notice and stays safe.
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m = next.(Model)
 	m, _ = toggleHeatmapViaPalette(t, m) // close
 	m, noticeCmd := toggleHeatmapViaPalette(t, m)
-	if !m.HeatmapOpen() || m.HeatmapVisible() || !m.HeatmapAutoHidden() || noticeCmd == nil || !strings.Contains(m.Notice(), "120x32") {
+	if !m.HeatmapOpen() || m.HeatmapVisible() || !m.HeatmapAutoHidden() || noticeCmd == nil ||
+		!strings.Contains(m.Notice(), "80 cols") || !strings.Contains(m.Notice(), "12 table rows") {
 		t.Fatalf("80x24 toggle open: open=%v vis=%v autoHide=%v notice=%q",
 			m.HeatmapOpen(), m.HeatmapVisible(), m.HeatmapAutoHidden(), m.Notice())
 	}
@@ -853,7 +1049,8 @@ func TestModelHeatmapBurstSummaryAndAISidebarOpenFlag(t *testing.T) {
 		t.Fatal("expected Burst Summary restored when AI sidebar closes")
 	}
 
-	// Small terminal guard (< 120x32): opening AI auto-hides heatmap, and opening heatmap auto-hides AI.
+	// Small terminal guard (rows-based: 80x24 leaves only 11 table rows < 12):
+	// opening AI auto-hides heatmap, and opening heatmap auto-hides AI.
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
 	m = next.(Model)
 	m.SetAISidebarOpen(true)
@@ -1070,8 +1267,11 @@ func TestModelHeatmapM92ASCIINoColorTransparentAndViewSafety(t *testing.T) {
 		noColor     bool
 		w, h        int
 	}{
+		{"solid_dark_200x50", theme.Default(true), false, false, false, 200, 50},
 		{"solid_dark_180x50", theme.Default(true), false, false, false, 180, 50},
+		{"solid_dark_140x34", theme.Default(true), false, false, false, 140, 34},
 		{"solid_light_120x32", theme.Default(false), false, false, false, 120, 32},
+		{"solid_dark_100x30", theme.Default(true), false, false, false, 100, 30},
 		{"solid_dark_80x24", theme.Default(true), false, false, false, 80, 24},
 		{"transparent_dark_180x50", theme.Default(true), false, true, false, 180, 50},
 		{"ascii_dark_180x50", theme.Default(true), true, false, false, 180, 50},

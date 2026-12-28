@@ -370,9 +370,16 @@ func TestHeatmapComponentScrubHairlineBadgeAlignmentAndBucketAt(t *testing.T) {
 		t.Fatal("top border click should not select a bucket")
 	}
 	for col := 0; col < store.HeatmapBuckets; col++ {
-		got, ok := m.BucketAt(m.gridStartX+col*m.gridColW, 2)
-		if !ok || got != col {
-			t.Fatalf("BucketAt(col %d) = (%d, %v), want (%d, true)", col, got, ok, col)
+		startX := m.gridStartX + m.bucketOffset(col)
+		endX := m.gridStartX + m.bucketOffset(col+1)
+		if endX <= startX {
+			t.Fatalf("bucket %d has non-positive span [%d, %d)", col, startX, endX)
+		}
+		for x := startX; x < endX; x++ {
+			got, ok := m.BucketAt(x, 2)
+			if !ok || got != col {
+				t.Fatalf("BucketAt(x=%d for col %d) = (%d, %v), want (%d, true)", x, col, got, ok, col)
+			}
 		}
 	}
 
@@ -443,6 +450,159 @@ func TestHeatmapComponentM92ASCIINoColorAndTransparentThemes(t *testing.T) {
 		if ingest.StripControl(trans.View()) != ingest.StripControl(solid.View()) {
 			t.Errorf("transparent %s text content differs from solid", name)
 		}
+	}
+}
+
+func TestHeatmapComponentFluidGridWidthAcrossZoomLevels(t *testing.T) {
+	snap := sampleServiceHeatmapSnapshot()
+
+	// Terminal widths: 80, 100, 120, 140, 180, 200 (outer card width = termW - 2),
+	// plus ultra-wide 320 cols to verify the 4-cell/bucket cap.
+	cases := []struct {
+		termW           int
+		wantSummary     bool
+		wantMinBucketW  int
+		wantMaxBucketW  int
+		wantFlushToDiv  bool
+		wantCappedGridW int // 0 means must equal full available grid width
+	}{
+		{termW: 80, wantSummary: false, wantMinBucketW: 1, wantMaxBucketW: 2, wantFlushToDiv: false},
+		{termW: 100, wantSummary: true, wantMinBucketW: 1, wantMaxBucketW: 2, wantFlushToDiv: true},
+		{termW: 120, wantSummary: true, wantMinBucketW: 1, wantMaxBucketW: 2, wantFlushToDiv: true},
+		{termW: 140, wantSummary: true, wantMinBucketW: 1, wantMaxBucketW: 2, wantFlushToDiv: true},
+		{termW: 180, wantSummary: true, wantMinBucketW: 2, wantMaxBucketW: 3, wantFlushToDiv: true},
+		{termW: 200, wantSummary: true, wantMinBucketW: 2, wantMaxBucketW: 3, wantFlushToDiv: true},
+		{termW: 320, wantSummary: true, wantMinBucketW: 4, wantMaxBucketW: 4, wantFlushToDiv: false, wantCappedGridW: store.HeatmapBuckets * maxBucketColW},
+	}
+
+	for _, mode := range []store.HeatmapMode{store.HeatmapModeSeverity, store.HeatmapModeService} {
+		modeSnap := snap
+		modeSnap.Mode = mode
+
+		prevGridW := 0
+		prevSummary := false
+		for _, tc := range cases {
+			cardW := tc.termW - 2
+			m := NewWithTheme(theme.Default(true))
+			m.SetLocation(time.UTC)
+			m.SetWidth(cardW)
+			m.SetSnapshot(modeSnap)
+
+			if m.ShowingSummary() != tc.wantSummary {
+				t.Errorf("mode=%s termW=%d ShowingSummary()=%v, want %v", mode, tc.termW, m.ShowingSummary(), tc.wantSummary)
+			}
+			if m.gridBucketCols != store.HeatmapBuckets {
+				t.Errorf("mode=%s termW=%d gridBucketCols=%d, want %d", mode, tc.termW, m.gridBucketCols, store.HeatmapBuckets)
+			}
+			if m.ShowingSummary() == prevSummary && m.gridW < prevGridW {
+				t.Errorf("mode=%s termW=%d gridW=%d regressed below prev=%d", mode, tc.termW, m.gridW, prevGridW)
+			}
+			if tc.wantCappedGridW > 0 {
+				if m.gridW != tc.wantCappedGridW {
+					t.Errorf("mode=%s termW=%d capped gridW=%d, want %d", mode, tc.termW, m.gridW, tc.wantCappedGridW)
+				}
+			}
+			prevGridW = m.gridW
+			prevSummary = m.ShowingSummary()
+
+			// Verify bucket widths are evenly distributed (differ by at most 1) and within bounds.
+			sumW := 0
+			minW, maxW := 999, 0
+			for i := 0; i < store.HeatmapBuckets; i++ {
+				w := bucketColWidth(i, m.gridBucketCols, m.gridW)
+				sumW += w
+				if w < minW {
+					minW = w
+				}
+				if w > maxW {
+					maxW = w
+				}
+				// Verify exact BucketAt inverse for every cell of bucket i.
+				x0 := m.gridStartX + m.bucketOffset(i)
+				for dx := 0; dx < w; dx++ {
+					got, ok := m.BucketAt(x0+dx, 2)
+					if !ok || got != i {
+						t.Fatalf("mode=%s termW=%d BucketAt(bucket %d dx=%d) = (%d, %v)", mode, tc.termW, i, dx, got, ok)
+					}
+				}
+			}
+			if sumW != m.gridW {
+				t.Errorf("mode=%s termW=%d sum(bucketW)=%d != gridW=%d", mode, tc.termW, sumW, m.gridW)
+			}
+			if maxW-minW > 1 {
+				t.Errorf("mode=%s termW=%d uneven bucket widths: min=%d max=%d", mode, tc.termW, minW, maxW)
+			}
+			if minW < tc.wantMinBucketW || maxW > tc.wantMaxBucketW {
+				t.Errorf("mode=%s termW=%d bucket width range [%d,%d] outside expected [%d,%d]",
+					mode, tc.termW, minW, maxW, tc.wantMinBucketW, tc.wantMaxBucketW)
+			}
+
+			// Verify every line has exact outer width and zero empty gap between "now" and divider "│".
+			lines := strings.Split(m.View(), "\n")
+			if len(lines) != CardHeight {
+				t.Fatalf("mode=%s termW=%d lines=%d, want %d", mode, tc.termW, len(lines), CardHeight)
+			}
+			for i, line := range lines {
+				if w := lipgloss.Width(line); w != cardW {
+					t.Errorf("mode=%s termW=%d line[%d] width=%d, want %d", mode, tc.termW, i, w, cardW)
+				}
+			}
+			plainLines := strings.Split(m.PlainText(), "\n")
+			axisLine := plainLines[5]
+			if tc.wantFlushToDiv && !strings.Contains(axisLine, "now │") {
+				t.Errorf("mode=%s termW=%d has empty gap between 'now' and divider:\n%s", mode, tc.termW, axisLine)
+			}
+		}
+	}
+
+	// Verify continuous, cliff-free monotonic progression across consecutive widths
+	// in both severity mode (cardW 98..200) and service mode (cardW 102..200).
+	for _, tc := range []struct {
+		mode   store.HeatmapMode
+		startW int
+	}{
+		{store.HeatmapModeSeverity, 98},
+		{store.HeatmapModeService, 102},
+	} {
+		modeSnap := snap
+		modeSnap.Mode = tc.mode
+		var lastW int
+		for cardW := tc.startW; cardW <= 200; cardW++ {
+			m := NewWithTheme(theme.Default(true))
+			m.SetWidth(cardW)
+			m.SetSnapshot(modeSnap)
+			if cardW > tc.startW {
+				if m.gridW < lastW || m.gridW-lastW > 1 {
+					t.Fatalf("mode=%s non-continuous gridW jump at cardW=%d: prev=%d cur=%d", tc.mode, cardW, lastW, m.gridW)
+				}
+			}
+			lastW = m.gridW
+		}
+	}
+
+	// Verify PAUSED badge renders cleanly even when Burst Summary is hidden (80-col or AI sidebar).
+	mPaused := NewWithTheme(theme.Default(true))
+	mPaused.SetWidth(78)
+	mPaused.SetPaused(true)
+	mPaused.SetSnapshot(snap)
+	if !strings.Contains(mPaused.PlainText(), "PAUSED") {
+		t.Errorf("80-col paused heatmap missing PAUSED indicator:\n%s", mPaused.PlainText())
+	}
+	for i, line := range strings.Split(mPaused.View(), "\n") {
+		if w := lipgloss.Width(line); w != 78 {
+			t.Errorf("80-col paused line[%d] width=%d, want 78", i, w)
+		}
+	}
+	// With both scrub badge and PAUSED on 80-col card, line width stays exact.
+	mPaused.SetLocation(time.UTC)
+	mPaused.SetSelectedBucket(10)
+	for i, line := range strings.Split(mPaused.View(), "\n") {
+		if w := lipgloss.Width(line); w != 78 {
+			t.Errorf("80-col paused+scrub line[%d] width=%d, want 78", i, w)
+		}
+	}
+	if !strings.Contains(mPaused.PlainText(), "PAUSED") || !strings.Contains(mPaused.PlainText(), "▼") {
+		t.Errorf("80-col paused+scrub missing PAUSED or cursor badge:\n%s", mPaused.PlainText())
 	}
 }
 

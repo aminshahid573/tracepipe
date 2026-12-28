@@ -591,6 +591,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.openWaterfall()
 			return m, nil
 		}
+		if key.Matches(msg, m.keys.ToggleHeatmap) {
+			return m, m.toggleHeatmap()
+		}
 		if key.Matches(msg, m.keys.Context) {
 			return m, m.openContext()
 		}
@@ -650,13 +653,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
-		if key.Matches(msg, m.keys.ScrollLeft) {
+		if key.Matches(msg, m.keys.ScrubLeft) {
 			if m.heatmapCanInteract() {
 				m.scrubHeatmapLeft()
 				return m, nil
 			}
 		}
-		if key.Matches(msg, m.keys.ScrollRight) {
+		if key.Matches(msg, m.keys.ScrubRight) {
 			if m.heatmapCanInteract() {
 				m.scrubHeatmapRight()
 				return m, nil
@@ -1639,6 +1642,7 @@ func (m Model) footerHints() []footerHint {
 			{key: ic.ArrowLeft + "/" + ic.ArrowRight, desc: "scrub"},
 			{key: m.keys.Confirm.Help().Key, desc: enterDesc},
 			{key: m.keys.Back.Help().Key, desc: "clear bucket"},
+			{key: m.keys.ToggleHeatmap.Help().Key, desc: "heatmap"},
 			{key: "j/k", desc: "move"},
 			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
@@ -1702,7 +1706,7 @@ func (m Model) footerHints() []footerHint {
 
 	if m.traceActive() {
 		if m.filterActive() {
-			return []footerHint{
+			hints := []footerHint{
 				{key: m.keys.Back.Help().Key, desc: m.clearFilterDesc()},
 				{key: "j/k", desc: "move"},
 				{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
@@ -1712,19 +1716,25 @@ func (m Model) footerHints() []footerHint {
 				{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 				{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 				{key: "q", desc: "quit"},
-				{key: m.keys.CopyLine.Help().Key, desc: "copy"},
-				{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
-				{key: m.keys.Export.Help().Key, desc: "export"},
-				{key: m.keys.FilterExpr.Help().Key, desc: "filter"},
-				{key: m.keys.PinField.Help().Key, desc: "pin"},
-				{key: m.keys.Context.Help().Key, desc: "context"},
-				{key: "n/N", desc: "error"},
-				{key: m.keys.Confirm.Help().Key, desc: "inspect"},
-				{key: m.keys.MarkTrace.Help().Key, desc: "mark"},
-				{key: m.keys.DiffTraces.Help().Key, desc: "diff"},
+				{key: m.keys.ToggleHeatmap.Help().Key, desc: "heatmap"},
 			}
+			if m.heatmapCanInteract() {
+				hints = append(hints, footerHint{key: ic.ArrowLeft + "/" + ic.ArrowRight, desc: "scrub"})
+			}
+			return append(hints,
+				footerHint{key: m.keys.CopyLine.Help().Key, desc: "copy"},
+				footerHint{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
+				footerHint{key: m.keys.Export.Help().Key, desc: "export"},
+				footerHint{key: m.keys.FilterExpr.Help().Key, desc: "filter"},
+				footerHint{key: m.keys.PinField.Help().Key, desc: "pin"},
+				footerHint{key: m.keys.Context.Help().Key, desc: "context"},
+				footerHint{key: "n/N", desc: "error"},
+				footerHint{key: m.keys.Confirm.Help().Key, desc: "inspect"},
+				footerHint{key: m.keys.MarkTrace.Help().Key, desc: "mark"},
+				footerHint{key: m.keys.DiffTraces.Help().Key, desc: "diff"},
+			)
 		}
-		return []footerHint{
+		hints := []footerHint{
 			{key: m.keys.Back.Help().Key, desc: "back"},
 			{key: "j/k", desc: "move"},
 			{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
@@ -1735,20 +1745,26 @@ func (m Model) footerHints() []footerHint {
 			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
-			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
-			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
-			{key: m.keys.Export.Help().Key, desc: "export"},
-			{key: m.keys.FilterExpr.Help().Key, desc: "filter"},
-			{key: m.keys.PinField.Help().Key, desc: "pin"},
-			{key: m.keys.Context.Help().Key, desc: "context"},
-			{key: "n/N", desc: "error"},
-			{key: m.keys.MarkTrace.Help().Key, desc: "mark"},
-			{key: m.keys.DiffTraces.Help().Key, desc: "diff"},
+			{key: m.keys.ToggleHeatmap.Help().Key, desc: "heatmap"},
 		}
+		if m.heatmapCanInteract() {
+			hints = append(hints, footerHint{key: ic.ArrowLeft + "/" + ic.ArrowRight, desc: "scrub"})
+		}
+		return append(hints,
+			footerHint{key: m.keys.CopyLine.Help().Key, desc: "copy"},
+			footerHint{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
+			footerHint{key: m.keys.Export.Help().Key, desc: "export"},
+			footerHint{key: m.keys.FilterExpr.Help().Key, desc: "filter"},
+			footerHint{key: m.keys.PinField.Help().Key, desc: "pin"},
+			footerHint{key: m.keys.Context.Help().Key, desc: "context"},
+			footerHint{key: "n/N", desc: "error"},
+			footerHint{key: m.keys.MarkTrace.Help().Key, desc: "mark"},
+			footerHint{key: m.keys.DiffTraces.Help().Key, desc: "diff"},
+		)
 	}
 
 	if m.filterActive() {
-		return []footerHint{
+		hints := []footerHint{
 			{key: m.keys.Back.Help().Key, desc: m.clearFilterDesc()},
 			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 			{key: m.keys.Search.Help().Key, desc: m.keys.Search.Help().Desc},
@@ -1756,17 +1772,36 @@ func (m Model) footerHints() []footerHint {
 			{key: "j/k", desc: "move"},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
-			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
-			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
-			{key: m.keys.Export.Help().Key, desc: "export"},
-			{key: m.keys.FilterExpr.Help().Key, desc: "filter"},
-			{key: m.keys.PinField.Help().Key, desc: "pin"},
-			{key: "n/N", desc: "error"},
-			{key: m.keys.Context.Help().Key, desc: "context"},
-			{key: m.keys.ServicePicker.Help().Key, desc: "services"},
-			{key: m.keys.TracePivot.Help().Key, desc: "trace"},
-			{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
-			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
+			{key: m.keys.ToggleHeatmap.Help().Key, desc: "heatmap"},
+		}
+		if m.heatmapCanInteract() {
+			hints = append(hints, footerHint{key: ic.ArrowLeft + "/" + ic.ArrowRight, desc: "scrub"})
+		}
+		return append(hints,
+			footerHint{key: m.keys.CopyLine.Help().Key, desc: "copy"},
+			footerHint{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
+			footerHint{key: m.keys.Export.Help().Key, desc: "export"},
+			footerHint{key: m.keys.FilterExpr.Help().Key, desc: "filter"},
+			footerHint{key: m.keys.PinField.Help().Key, desc: "pin"},
+			footerHint{key: "n/N", desc: "error"},
+			footerHint{key: m.keys.Context.Help().Key, desc: "context"},
+			footerHint{key: m.keys.ServicePicker.Help().Key, desc: "services"},
+			footerHint{key: m.keys.TracePivot.Help().Key, desc: "trace"},
+			footerHint{key: m.keys.Waterfall.Help().Key, desc: "waterfall"},
+			footerHint{key: m.keys.Confirm.Help().Key, desc: "inspect"},
+		)
+	}
+
+	if m.heatmapCanInteract() {
+		return []footerHint{
+			{key: ic.ArrowLeft + "/" + ic.ArrowRight, desc: "scrub"},
+			{key: m.keys.ToggleHeatmap.Help().Key, desc: "heatmap"},
+			{key: "j/k", desc: "move"},
+			{key: m.keys.Search.Help().Key, desc: m.keys.Search.Help().Desc},
+			{key: m.keys.Pause.Help().Key, desc: pauseDesc},
+			{key: m.keys.Back.Help().Key, desc: "close"},
+			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
+			{key: "q", desc: "quit"},
 		}
 	}
 
@@ -1778,6 +1813,7 @@ func (m Model) footerHints() []footerHint {
 			{key: "1-4/e", desc: "levels"},
 			{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 			{key: "q", desc: "quit"},
+			{key: m.keys.ToggleHeatmap.Help().Key, desc: "heatmap"},
 			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 			{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 			{key: m.keys.Export.Help().Key, desc: "export"},
@@ -1799,6 +1835,7 @@ func (m Model) footerHints() []footerHint {
 		{key: m.keys.Pause.Help().Key, desc: pauseDesc},
 		{key: m.keys.Help.Help().Key, desc: m.keys.Help.Help().Desc},
 		{key: "q", desc: "quit"},
+		{key: m.keys.ToggleHeatmap.Help().Key, desc: "heatmap"},
 		{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 		{key: m.keys.CopyTrace.Help().Key, desc: "copy trace"},
 		{key: m.keys.Export.Help().Key, desc: "export"},

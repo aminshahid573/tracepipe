@@ -13,10 +13,12 @@ import (
 )
 
 const (
-	minSummaryBodyWidth = 84
+	minSummaryBodyWidth = 94 // 69 left + 3 divider + 22 summary (fits 100-col terminal)
+	minSummaryLeftWidth = 69 // 60 buckets + 9 cols (8-char service label + 1-space gap)
 	minSummaryPaneWidth = 22
 	maxSummaryPaneWidth = 42
 	dividerWidth        = 3 // " │ " or " | "
+	maxBucketColW       = 4
 )
 
 var (
@@ -28,7 +30,7 @@ func (m *Model) rebuild() {
 	m.cacheValid = true
 	m.gridStartX = 0
 	m.gridBucketCols = 0
-	m.gridColW = 0
+	m.gridW = 0
 	m.gridStartY = 0
 	m.gridEndY = 0
 	m.showSummary = false
@@ -76,8 +78,8 @@ func (m *Model) rebuild() {
 			summaryW = maxSummaryPaneWidth
 		}
 		// Keep at least 60 grid columns plus service label room on the left.
-		if bodyW-dividerWidth-summaryW < 74 {
-			summaryW = bodyW - dividerWidth - 74
+		if bodyW-dividerWidth-summaryW < minSummaryLeftWidth {
+			summaryW = bodyW - dividerWidth - minSummaryLeftWidth
 		}
 		if summaryW < minSummaryPaneWidth {
 			showSummary = false
@@ -116,16 +118,15 @@ func (m *Model) rebuild() {
 		availGridW = 0
 	}
 
-	colW := 1
 	bucketCols := availGridW
-	if availGridW >= store.HeatmapBuckets*2 {
-		colW = 2
+	gridW := availGridW
+	if availGridW >= store.HeatmapBuckets {
 		bucketCols = store.HeatmapBuckets
-	} else if availGridW >= store.HeatmapBuckets {
-		colW = 1
-		bucketCols = store.HeatmapBuckets
+		maxGridW := store.HeatmapBuckets * maxBucketColW
+		if gridW > maxGridW {
+			gridW = maxGridW
+		}
 	}
-	gridW := bucketCols * colW
 
 	borderLeft := 0
 	if lay.Bordered {
@@ -133,7 +134,7 @@ func (m *Model) rebuild() {
 	}
 	m.gridStartX = borderLeft + lay.FramePadX + labelW
 	m.gridBucketCols = bucketCols
-	m.gridColW = colW
+	m.gridW = gridW
 	m.gridStartY = borderLeft
 	m.gridEndY = borderLeft + lay.BodyH - 1
 
@@ -168,7 +169,7 @@ func (m *Model) rebuild() {
 	for rowIdx := 0; rowIdx < store.HeatmapSeverityRows && len(bodyLines) < lay.BodyH; rowIdx++ {
 		var left string
 		if mode == store.HeatmapModeService {
-			left = m.renderServiceDataRow(rowIdx, labelTextW, labelGap, bucketCols, colW, activeCol, ic, st)
+			left = m.renderServiceDataRow(rowIdx, labelTextW, labelGap, bucketCols, gridW, activeCol, ic, st)
 		} else {
 			left = renderDataRow(
 				m.snapshot.Rows[rowIdx],
@@ -176,7 +177,7 @@ func (m *Model) rebuild() {
 				labelTextW,
 				labelGap,
 				bucketCols,
-				colW,
+				gridW,
 				activeCol,
 				ic,
 				m.theme.IsASCII(),
@@ -196,8 +197,10 @@ func (m *Model) rebuild() {
 		}
 	}
 
+	pausedOnAxis := false
 	if len(bodyLines) < lay.BodyH {
-		axisLeft := renderTimeAxisRow(
+		var axisLeft string
+		axisLeft, pausedOnAxis = renderTimeAxisRow(
 			res,
 			labelTextW,
 			labelGap,
@@ -219,11 +222,15 @@ func (m *Model) rebuild() {
 		BodyLines: bodyLines,
 	})
 
-	if lay.Bordered && activeCol >= 0 {
+	showTopPaused := m.paused && !showSummary && !pausedOnAxis
+	if lay.Bordered && (activeCol >= 0 || showTopPaused) {
 		lines := strings.Split(content, "\n")
 		if len(lines) > 0 {
-			targetX := m.gridStartX + activeCol*colW
-			lines[0] = m.renderTopBorderWithCursorBadge(lay.BoxW, targetX, ic, st)
+			targetX := -1
+			if activeCol >= 0 {
+				targetX = m.gridStartX + m.bucketOffset(activeCol)
+			}
+			lines[0] = m.renderTopBorder(lay.BoxW, targetX, showTopPaused, ic, st)
 			content = strings.Join(lines, "\n")
 		}
 	}
@@ -237,16 +244,16 @@ func (m Model) renderServiceDataRow(
 	labelTextW int,
 	labelGap string,
 	bucketCols int,
-	colW int,
+	gridW int,
 	activeCol int,
 	ic theme.Icons,
 	st *Styles,
 ) string {
 	if rowIdx >= m.snapshot.ServiceRowCount {
 		if rowIdx == 0 && m.snapshot.ServiceRowCount == 0 {
-			return renderEmptyServiceRow("no services", labelTextW, labelGap, bucketCols, colW, activeCol, ic, m.theme.IsASCII(), st)
+			return renderEmptyServiceRow("no services", labelTextW, labelGap, bucketCols, gridW, activeCol, ic, m.theme.IsASCII(), st)
 		}
-		return renderBlankDataRow(labelTextW, labelGap, bucketCols, colW, activeCol, ic, m.theme.IsASCII(), st)
+		return renderBlankDataRow(labelTextW, labelGap, bucketCols, gridW, activeCol, ic, m.theme.IsASCII(), st)
 	}
 	row := m.snapshot.ServiceRows[rowIdx]
 	svcName := row.Label
@@ -256,7 +263,7 @@ func (m Model) renderServiceDataRow(
 		labelTextW,
 		labelGap,
 		bucketCols,
-		colW,
+		gridW,
 		activeCol,
 		ic,
 		m.theme.IsASCII(),
@@ -274,7 +281,7 @@ func renderEmptyServiceRow(
 	labelTextW int,
 	labelGap string,
 	bucketCols int,
-	colW int,
+	gridW int,
 	activeCol int,
 	ic theme.Icons,
 	ascii bool,
@@ -289,7 +296,7 @@ func renderEmptyServiceRow(
 	if labelGap != "" {
 		b.WriteString(st.Surface.Render(labelGap))
 	}
-	writeEmptyGrid(&b, bucketCols, colW, activeCol, ic, ascii, st.Empty, st.CursorHairline)
+	writeEmptyGrid(&b, bucketCols, gridW, activeCol, ic, ascii, st.Empty, st.CursorHairline)
 	return b.String()
 }
 
@@ -297,7 +304,7 @@ func renderBlankDataRow(
 	labelTextW int,
 	labelGap string,
 	bucketCols int,
-	colW int,
+	gridW int,
 	activeCol int,
 	ic theme.Icons,
 	ascii bool,
@@ -305,20 +312,20 @@ func renderBlankDataRow(
 ) string {
 	var b strings.Builder
 	b.WriteString(st.Surface.Render(strings.Repeat(" ", labelTextW+len(labelGap))))
-	writeEmptyGrid(&b, bucketCols, colW, activeCol, ic, ascii, st.Empty, st.CursorHairline)
+	writeEmptyGrid(&b, bucketCols, gridW, activeCol, ic, ascii, st.Empty, st.CursorHairline)
 	return b.String()
 }
 
 func writeEmptyGrid(
 	b *strings.Builder,
 	bucketCols int,
-	colW int,
+	gridW int,
 	activeCol int,
 	ic theme.Icons,
 	ascii bool,
 	emptyStyle, cursorStyle lipgloss.Style,
 ) {
-	if bucketCols <= 0 {
+	if bucketCols <= 0 || gridW <= 0 {
 		return
 	}
 	hairline := hairlineGlyph(ic, ascii)
@@ -331,20 +338,20 @@ func writeEmptyGrid(
 		buf.Reset()
 	}
 	for i := 0; i < bucketCols; i++ {
+		w := bucketColWidth(i, bucketCols, gridW)
+		if w <= 0 {
+			continue
+		}
 		if i == activeCol {
 			flushEmpty()
-			if colW == 2 {
-				b.WriteString(cursorStyle.Render(hairline + " "))
+			if w > 1 {
+				b.WriteString(cursorStyle.Render(hairline + strings.Repeat(" ", w-1)))
 			} else {
 				b.WriteString(cursorStyle.Render(hairline))
 			}
 			continue
 		}
-		if colW == 2 {
-			buf.WriteString(ic.HeatmapEmpty + " ")
-		} else {
-			buf.WriteString(ic.HeatmapEmpty)
-		}
+		buf.WriteString(strings.Repeat(ic.HeatmapEmpty, w))
 	}
 	flushEmpty()
 }
@@ -365,7 +372,7 @@ func renderDataRow(
 	labelTextW int,
 	labelGap string,
 	bucketCols int,
-	colW int,
+	gridW int,
 	activeCol int,
 	ic theme.Icons,
 	ascii bool,
@@ -386,7 +393,7 @@ func renderDataRow(
 	if labelGap != "" {
 		b.WriteString(surfaceStyle.Render(labelGap))
 	}
-	if bucketCols <= 0 {
+	if bucketCols <= 0 || gridW <= 0 {
 		return b.String()
 	}
 
@@ -434,24 +441,24 @@ func renderDataRow(
 	}
 
 	for i := 0; i < bucketCols; i++ {
+		w := bucketColWidth(i, bucketCols, gridW)
+		if w <= 0 {
+			continue
+		}
 		lvl := intensities[i]
 		var kind runKind
 		var cell string
 		if lvl == 0 {
 			if i == activeCol {
 				kind = runActiveEmpty
-				if colW == 2 {
-					cell = hairline + " "
+				if w > 1 {
+					cell = hairline + strings.Repeat(" ", w-1)
 				} else {
 					cell = hairline
 				}
 			} else {
 				kind = runEmpty
-				if colW == 2 {
-					cell = ic.HeatmapEmpty + " "
-				} else {
-					cell = ic.HeatmapEmpty
-				}
+				cell = strings.Repeat(ic.HeatmapEmpty, w)
 			}
 		} else {
 			if i == activeCol {
@@ -466,12 +473,7 @@ func renderDataRow(
 			if idx >= len(ic.HeatmapLevels) {
 				idx = len(ic.HeatmapLevels) - 1
 			}
-			g := ic.HeatmapLevels[idx]
-			if colW == 2 {
-				cell = g + g
-			} else {
-				cell = g
-			}
+			cell = strings.Repeat(ic.HeatmapLevels[idx], w)
 		}
 		if kind != curKind {
 			flushRun()
@@ -492,7 +494,7 @@ func renderTimeAxisRow(
 	rowW int,
 	showPaused bool,
 	st *Styles,
-) string {
+) (string, bool) {
 	tag := "60s"
 	if res == store.HeatmapResolution60m {
 		tag = "60m"
@@ -511,15 +513,17 @@ func renderTimeAxisRow(
 		axis := formatTimeAxis(gridW, res)
 		b.WriteString(st.Axis.Render(axis))
 	}
+	pausedPlaced := false
 	if showPaused {
 		used := lipgloss.Width(tagText) + len(labelGap) + gridW
 		const pausedText = "PAUSED"
 		if rem := rowW - used; rem >= len(pausedText)+2 {
 			b.WriteString(st.Surface.Render(strings.Repeat(" ", rem-len(pausedText))))
 			b.WriteString(st.PausedTag.Render(pausedText))
+			pausedPlaced = true
 		}
 	}
-	return b.String()
+	return b.String(), pausedPlaced
 }
 
 func (m Model) renderBurstSummaryLines(width int, ic theme.Icons, st *Styles) [5]string {
@@ -613,7 +617,7 @@ func (m Model) renderBurstSummaryLines(width int, ic theme.Icons, st *Styles) [5
 	return out
 }
 
-func (m Model) renderTopBorderWithCursorBadge(boxW int, targetX int, ic theme.Icons, st *Styles) string {
+func (m Model) renderTopBorder(boxW int, targetX int, showPaused bool, ic theme.Icons, st *Styles) string {
 	bdr := ic.Border
 	if bdr.Top == "" {
 		bdr = lipgloss.RoundedBorder()
@@ -623,81 +627,121 @@ func (m Model) renderTopBorderWithCursorBadge(boxW int, targetX int, ic theme.Ic
 		return st.Border.Render(strings.Repeat(bdr.Top, max(0, boxW)))
 	}
 
-	tsText := "-"
-	if start, _, ok := m.snapshot.BucketRange(m.selectedBucket); ok {
-		loc := m.location()
-		if m.snapshot.EffectiveResolution() == store.HeatmapResolution60m {
-			tsText = start.In(loc).Format("15:04")
+	type borderSeg struct {
+		start int
+		width int
+		text  string
+	}
+
+	var segs []borderSeg
+	if targetX >= 0 {
+		tsText := "-"
+		if start, _, ok := m.snapshot.BucketRange(m.selectedBucket); ok {
+			loc := m.location()
+			if m.snapshot.EffectiveResolution() == store.HeatmapResolution60m {
+				tsText = start.In(loc).Format("15:04")
+			} else {
+				tsText = start.In(loc).Format("15:04:05")
+			}
+		}
+		errCnt, warnCnt, _, _ := m.snapshot.BucketSeverityCounts(m.selectedBucket)
+
+		sep := " · "
+		if m.theme.IsASCII() {
+			sep = " . "
+		}
+		arrow := ic.HeatmapCursor
+		errPart := fmt.Sprintf("%d ERR", errCnt)
+		warnPart := fmt.Sprintf("%d WRN", warnCnt)
+		plainBadge := arrow + " " + tsText + sep + errPart + sep + warnPart
+
+		var renderedBadge string
+		var badgeW int
+		paddedBadge := lipgloss.Width(plainBadge)+2 <= innerW
+		if paddedBadge {
+			errSt := st.CursorBadgeMuted
+			if errCnt > 0 {
+				errSt = st.CursorBadgeErr
+			}
+			warnSt := st.CursorBadgeMuted
+			if warnCnt > 0 {
+				warnSt = st.CursorBadgeWarn
+			}
+			renderedBadge = st.Surface.Render(" ") +
+				st.CursorBadgeArrow.Render(arrow) +
+				st.Surface.Render(" ") +
+				st.CursorBadgeTime.Render(tsText) +
+				st.CursorBadgeSep.Render(sep) +
+				errSt.Render(errPart) +
+				st.CursorBadgeSep.Render(sep) +
+				warnSt.Render(warnPart) +
+				st.Surface.Render(" ")
+			badgeW = lipgloss.Width(plainBadge) + 2
 		} else {
-			tsText = start.In(loc).Format("15:04:05")
+			trunc := ic.Truncate(plainBadge, innerW)
+			renderedBadge = st.CursorBadgeTime.Render(trunc)
+			badgeW = lipgloss.Width(trunc)
 		}
-	}
-	errCnt, warnCnt, _, _ := m.snapshot.BucketSeverityCounts(m.selectedBucket)
 
-	sep := " · "
-	if m.theme.IsASCII() {
-		sep = " . "
-	}
-	arrow := ic.HeatmapCursor
-	errPart := fmt.Sprintf("%d ERR", errCnt)
-	warnPart := fmt.Sprintf("%d WRN", warnCnt)
-	plainBadge := arrow + " " + tsText + sep + errPart + sep + warnPart
-
-	var renderedBadge string
-	var badgeW int
-	if lipgloss.Width(plainBadge)+2 <= innerW {
-		errSt := st.CursorBadgeMuted
-		if errCnt > 0 {
-			errSt = st.CursorBadgeErr
+		// Align arrow over targetX (border-relative). Left corner occupies x=0.
+		innerStart := targetX - 2 // -1 for left corner, -1 for leading space before ▼
+		if !paddedBadge {
+			innerStart = targetX - 1
 		}
-		warnSt := st.CursorBadgeMuted
-		if warnCnt > 0 {
-			warnSt = st.CursorBadgeWarn
+		if innerStart < 0 {
+			innerStart = 0
 		}
-		renderedBadge = st.Surface.Render(" ") +
-			st.CursorBadgeArrow.Render(arrow) +
-			st.Surface.Render(" ") +
-			st.CursorBadgeTime.Render(tsText) +
-			st.CursorBadgeSep.Render(sep) +
-			errSt.Render(errPart) +
-			st.CursorBadgeSep.Render(sep) +
-			warnSt.Render(warnPart) +
-			st.Surface.Render(" ")
-		badgeW = lipgloss.Width(plainBadge) + 2
-	} else {
-		trunc := ic.Truncate(plainBadge, innerW)
-		renderedBadge = st.CursorBadgeTime.Render(trunc)
-		badgeW = lipgloss.Width(trunc)
+		if innerStart+badgeW > innerW {
+			innerStart = innerW - badgeW
+		}
+		if innerStart < 0 {
+			innerStart = 0
+		}
+		segs = append(segs, borderSeg{start: innerStart, width: badgeW, text: renderedBadge})
 	}
 
-	// Align arrow (at offset +1 inside renderedBadge) over targetX (border-relative).
-	// Left border corner occupies x=0, so inner border cells are x in [1, boxW-2].
-	innerStart := targetX - 2 // -1 for left corner, -1 for leading space before ▼
-	if badgeW == lipgloss.Width(ic.Truncate(plainBadge, innerW)) && lipgloss.Width(plainBadge)+2 > innerW {
-		innerStart = targetX - 1
-	}
-	if innerStart < 0 {
-		innerStart = 0
-	}
-	if innerStart+badgeW > innerW {
-		innerStart = innerW - badgeW
-	}
-	if innerStart < 0 {
-		innerStart = 0
-	}
-	rightFill := innerW - innerStart - badgeW
-	if rightFill < 0 {
-		rightFill = 0
+	if showPaused {
+		const pausedWord = "PAUSED"
+		pausedW := len(pausedWord) + 2
+		if innerW >= pausedW {
+			pausedSeg := st.Surface.Render(" ") + st.PausedTag.Render(pausedWord) + st.Surface.Render(" ")
+			if len(segs) == 0 {
+				rightPad := 0
+				if innerW >= pausedW+1 {
+					rightPad = 1
+				}
+				segs = append(segs, borderSeg{
+					start: innerW - pausedW - rightPad,
+					width: pausedW,
+					text:  pausedSeg,
+				})
+			} else {
+				badge := segs[0]
+				rightStart := innerW - pausedW - 1
+				if rightStart >= badge.start+badge.width+1 {
+					segs = append(segs, borderSeg{start: rightStart, width: pausedW, text: pausedSeg})
+				} else if badge.start >= pausedW+2 {
+					segs = []borderSeg{
+						{start: 1, width: pausedW, text: pausedSeg},
+						badge,
+					}
+				}
+			}
+		}
 	}
 
 	var b strings.Builder
 	b.WriteString(st.Border.Render(bdr.TopLeft))
-	if innerStart > 0 {
-		b.WriteString(st.Border.Render(strings.Repeat(bdr.Top, innerStart)))
+	pos := 0
+	for _, seg := range segs {
+		if seg.start > pos {
+			b.WriteString(st.Border.Render(strings.Repeat(bdr.Top, seg.start-pos)))
+		}
+		b.WriteString(seg.text)
+		pos = seg.start + seg.width
 	}
-	b.WriteString(renderedBadge)
-	if rightFill > 0 {
-		b.WriteString(st.Border.Render(strings.Repeat(bdr.Top, rightFill)))
+	if pos < innerW {
+		b.WriteString(st.Border.Render(strings.Repeat(bdr.Top, innerW-pos)))
 	}
 	b.WriteString(st.Border.Render(bdr.TopRight))
 	return b.String()

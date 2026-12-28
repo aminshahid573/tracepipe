@@ -7,8 +7,7 @@ import "github.com/aminshahid573/tracepipe/internal/ui/components/heatmap"
 // instead of showing a truncated hint line.
 const (
 	minFooterWidth      = 20
-	heatmapMinWidth     = 120
-	heatmapMinHeight    = 32
+	heatmapMinWidth     = 80
 	heatmapCardHeight   = heatmap.CardHeight
 	heatmapMinTableRows = 12
 )
@@ -99,7 +98,7 @@ func computeScreenLayoutWithOptions(width, height int, hasHeatmap, aiSidebarOpen
 		l.showHeaderRule = true
 		used++
 	}
-	if hasHeatmap && width >= heatmapMinWidth && height >= heatmapMinHeight {
+	if hasHeatmap && width >= heatmapMinWidth {
 		// Reserve space for optional chrome rows + footer so showing the
 		// heatmap always leaves at least heatmapMinTableRows visible log rows
 		// plus the 1-line table header.
