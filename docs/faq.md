@@ -34,6 +34,14 @@ TracePipe uses OSC 52 terminal escape sequences (sanitized so untrusted log cont
 - By default, TracePipe reads input files chronologically to EOF and keeps the TUI open. Pass `--follow` to keep tailing all supplied files after the initial merge: new lines stream in while the status stays `LIVE` (not `EOF`), and TracePipe detects in-place truncation (such as `copytruncate`) as well as rename/replace rotation.
 - Both positional file arguments and repeatable `--file` flags expand glob patterns (for example `tracepipe "/var/log/app/*.log"` or `tracepipe stats --file "/var/log/*.jsonl"`), even when quoted or invoked on shells that do not expand globs. Matches are sorted and deduplicated, preserving `--file`-before-positional order. Unmatched globs exit `2`.
 
+## Why is the heatmap hidden?
+
+The heatmap card needs room so the log table stays readable: it auto-hides when the terminal is narrower than 80 columns or when fewer than 12 log rows would remain after the 7-line card. It also hides automatically inside WATERFALL and DIFF views and returns when you press `esc` back. Press `h` or run `ctrl+p` → **Toggle Heatmap** to toggle it.
+
+## What do PEAK and BURST in the heatmap mean?
+
+`PEAK N/s` is the highest single-second activity rate in the 60s window (`N/m` in 60m mode). `BURST <service> (N)` is the service with the most errors in that window (or highest volume when there are no errors), with `N` being that count. Each row scales against its own peak, so a small `ERR` spike stays visible next to high-volume `INF`/`DBG` traffic.
+
 ## Why does a trace have no full waterfall?
 
 A nested span waterfall needs timestamps, span IDs (`span_id`/`spanId`), parent links (`parent_span_id`/`parentSpanId`), and durations (`duration_ms`, `duration`, etc.). When fields are absent, TracePipe still opens the waterfall view in a degraded fallback mode and shows a diagnostic banner explaining what is missing:

@@ -18,6 +18,9 @@ Press `?` anywhere in the UI to view active keybindings. Headless commands (`tra
 | `N` | Previous error |
 | Mouse wheel | Scroll |
 | Mouse click | Select row |
+| `h` | Toggle heatmap (main table) |
+| `←`, `→` | Scrub heatmap buckets (when heatmap open) |
+| Mouse click (heatmap) | Select heatmap bucket |
 
 ## Stream, filters, and views
 
@@ -95,6 +98,9 @@ Press `ctrl+p` from any view to fuzzy-search all commands.
 | Diff Marked Traces | `d` |
 | Themes | — |
 | Preferences | — |
+| Toggle Heatmap | `h` |
+| Heatmap Mode: Switch to Service / Switch to Severity | — |
+| Heatmap Resolution: Switch to 60m (Log Time) / Switch to 60s (Live) | — |
 | Disable Background Color / Enable Background Color | — |
 | Help | `?` |
 | Quit | `q` |

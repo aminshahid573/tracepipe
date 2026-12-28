@@ -103,6 +103,20 @@ Open `ctrl+p` and run **Disable Background Color** (or set **Background: Transpa
 
 ![Transparent background mode](screenshots/11-transparent.png)
 
+## Heatmap
+
+Press `h` in the main table (or `ctrl+p` → **Toggle Heatmap**) to show a compact 7-line activity card below the header and above the log table. It stays filter-accurate as you search, filter, or pick services, and freezes on pause (`space`).
+
+![Live severity heatmap](screenshots/13-heatmap-severity.png)
+
+- **Rows** (`ctrl+p` → **Heatmap Mode**): `severity` (default: `ERR`, `WRN`, `INF`, `DBG`) or `service` (top 4 services ranked by error count then volume, using stable per-service colors). Empty buckets render as `·` (ASCII `-`); non-zero buckets use `░ ▒ ▓ █` (ASCII `. : + #`) with per-row auto-scaling so a small `ERR` spike is never hidden by noisy `INF`/`DBG` traffic.
+- **Time window** (`ctrl+p` → **Heatmap Resolution**): `60s` live (60 x 1s, receive time, matching the top-bar sparkline) or `60m` session/file (60 x 1m, log time).
+- **Burst Summary** on the right: `PEAK N/s`, top bursting service (`BURST <service> (N)`), and an explain-burst hint. Hidden when the AI sidebar opens so the grid gets full width.
+- **Scrub & jump**: `←`/`→` (or mouse click) selects a minute/second column, showing a hairline and `▼ <timestamp> · N ERR · M WRN` badge. `enter` jumps the table to that exact bucket; `esc` clears the selection first, then closes the heatmap.
+- Automatically hidden in WATERFALL and DIFF and restored on return. On small terminals it auto-hides when width < 80 or when fewer than 12 log rows would remain.
+
+![Heatmap service mode](screenshots/14-heatmap-service.png)
+
 ## Headless filtering (`filter` and `--no-tui`)
 
 Stream filtered logs to stdout without opening a TTY:
