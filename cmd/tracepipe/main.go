@@ -188,19 +188,34 @@ func runTUI(cfg cliConfig, deps runtimeDeps, customThemes []theme.Theme, themesD
 	}
 
 	var merger *ingest.FileMerger[parser.Entry]
+	var follower *ingest.FileFollower[parser.Entry]
 	mergerOwned := false
+	followerOwned := false
 	if fileMode {
 		var err error
-		merger, err = ingest.OpenFiles(cfg.Files, parser.ParseRecordWithTime)
-		if err != nil {
-			return runtimeError(err)
-		}
-		mergerOwned = true
-		defer func() {
-			if mergerOwned {
-				_ = merger.Close()
+		if cfg.Follow {
+			follower, err = ingest.OpenFilesFollow(cfg.Files, parser.ParseRecordWithTime, ingest.FollowOptions{})
+			if err != nil {
+				return runtimeError(err)
 			}
-		}()
+			followerOwned = true
+			defer func() {
+				if followerOwned {
+					_ = follower.Close()
+				}
+			}()
+		} else {
+			merger, err = ingest.OpenFiles(cfg.Files, parser.ParseRecordWithTime)
+			if err != nil {
+				return runtimeError(err)
+			}
+			mergerOwned = true
+			defer func() {
+				if mergerOwned {
+					_ = merger.Close()
+				}
+			}()
+		}
 	}
 
 	// runTUI() is the sole owner of the *os.File handles returned by OpenTTY.
@@ -236,8 +251,13 @@ func runTUI(cfg cliConfig, deps runtimeDeps, customThemes []theme.Theme, themesD
 		go ingestDemo(ctx, gen, q, doneCh, ingestExited)
 	case fileMode:
 		mode = ui.ModeFiles
-		mergerOwned = false // ingestFiles owns merger.Close() from here on.
-		go ingestFiles(ctx, merger, q, doneCh, ingestExited)
+		if cfg.Follow {
+			followerOwned = false // ingestFilesFollow owns follower.Close() from here on.
+			go ingestFilesFollow(ctx, follower, q, doneCh, ingestExited)
+		} else {
+			mergerOwned = false // ingestFiles owns merger.Close() from here on.
+			go ingestFiles(ctx, merger, q, doneCh, ingestExited)
+		}
 	default:
 		go ingestStdin(ctx, deps.stdin, q, doneCh, ingestExited)
 	}
@@ -456,6 +476,38 @@ func ingestFiles(
 	_ = q.Close()
 	if ctx.Err() == nil {
 		doneCh <- errors.Join(errs...)
+	}
+	close(doneCh)
+}
+
+// ingestFilesFollow drains follower chronologically to initial EOF, then keeps
+// tailing all supplied files until ctx is canceled (leaving EOF false while
+// following). It closes the queue and follower before closing exited.
+func ingestFilesFollow(
+	ctx context.Context,
+	follower *ingest.FileFollower[parser.Entry],
+	q *store.IngestQueue,
+	doneCh chan<- error,
+	exited chan<- struct{},
+) {
+	defer close(exited)
+	defer func() {
+		_ = follower.Close()
+	}()
+
+	err := follower.Run(ctx, func(entry parser.Entry) error {
+		_, err := q.Submit(ctx, entry)
+		return err
+	})
+
+	_ = q.Close()
+	if ctx.Err() == nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, store.ErrClosed) || errors.Is(err, ingest.ErrClosed) {
+			err = nil
+		}
+		if err != nil {
+			doneCh <- err
+		}
 	}
 	close(doneCh)
 }

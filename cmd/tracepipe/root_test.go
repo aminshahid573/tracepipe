@@ -451,7 +451,10 @@ func TestHeadlessInputLoadingPipeline(t *testing.T) {
 		writeTempFile(t, f2, `{"time":"2026-12-23T10:00:01Z","msg":"early-f2"}`+"\n"+`{"time":"2026-12-23T10:00:02Z","msg":"same-f2"}`+"\n")
 		writeTempFile(t, f3, `{"time":"2026-12-23T10:00:02Z","msg":"same-f3"}`+"\n")
 
-		files := resolveInputFiles([]string{f1, f2}, []string{f3})
+		files, err := resolveInputFiles([]string{f1, f2}, []string{f3})
+		if err != nil {
+			t.Fatalf("resolveInputFiles err = %v", err)
+		}
 		deps := runtimeDeps{
 			stdin:           failOnReadReader{t: t},
 			stdinIsTerminal: func() bool { return true },
@@ -584,4 +587,158 @@ func TestPackageDependencyBoundaries(t *testing.T) {
 		"github.com/aminshahid573/tracepipe/internal/ui",
 	}
 	checkDir(renderDir, forbiddenRender)
+}
+
+func TestResolveInputFilesGlobExpansionDedupAndErrors(t *testing.T) {
+	dir := t.TempDir()
+	a := filepath.Join(dir, "a.log")
+	b := filepath.Join(dir, "b.log")
+	c := filepath.Join(dir, "c.log")
+	z := filepath.Join(dir, "z.jsonl")
+	for _, p := range []string{c, a, b, z} {
+		writeTempFile(t, p, `{"msg":"ok"}`+"\n")
+	}
+
+	t.Run("multi-match glob sorted deterministically", func(t *testing.T) {
+		got, err := resolveInputFiles(nil, []string{filepath.Join(dir, "*.log")})
+		if err != nil {
+			t.Fatalf("resolveInputFiles err = %v", err)
+		}
+		want := []string{a, b, c}
+		if len(got) != len(want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("got[%d] = %q, want %q", i, got[i], want[i])
+			}
+		}
+	})
+
+	t.Run("deduplicates and preserves --file before positional order", func(t *testing.T) {
+		got, err := resolveInputFiles(
+			[]string{c, filepath.Join(dir, "*.jsonl")},
+			[]string{filepath.Join(dir, "*.log"), a, filepath.Join(dir, ".", "z.jsonl")},
+		)
+		if err != nil {
+			t.Fatalf("resolveInputFiles err = %v", err)
+		}
+		want := []string{c, z, a, b}
+		if len(got) != len(want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Errorf("got[%d] = %q, want %q", i, got[i], want[i])
+			}
+		}
+	})
+
+	t.Run("non-glob missing file passes through for runtime open error", func(t *testing.T) {
+		missing := filepath.Join(dir, "does-not-exist.log")
+		got, err := resolveInputFiles(nil, []string{missing})
+		if err != nil {
+			t.Fatalf("resolveInputFiles(missing non-glob) err = %v", err)
+		}
+		if len(got) != 1 || got[0] != missing {
+			t.Fatalf("got %v, want [%q]", got, missing)
+		}
+	})
+
+	t.Run("unmatched glob and bad glob pattern return sanitized errors", func(t *testing.T) {
+		unmatchedWithCtrl := filepath.Join(dir, "\x1b]52;c;evil\x07*.none")
+		if _, err := resolveInputFiles([]string{unmatchedWithCtrl}, nil); err == nil {
+			t.Fatal("expected error for unmatched glob")
+		} else if strings.ContainsAny(err.Error(), "\x1b\x07") || !strings.Contains(err.Error(), "no files matched") {
+			t.Errorf("unexpected unmatched glob error: %q", err.Error())
+		}
+
+		badPatternWithANSI := filepath.Join(dir, "\x1b[31m[unclosed*.none\x1b[0m")
+		if _, err := resolveInputFiles(nil, []string{badPatternWithANSI}); err == nil {
+			t.Fatal("expected error for invalid glob syntax")
+		} else if strings.Contains(err.Error(), "\x1b") || !strings.Contains(err.Error(), "invalid file pattern") {
+			t.Errorf("unexpected invalid glob error: %q", err.Error())
+		}
+	})
+}
+
+func TestHeadlessSubcommandsGlobExpansion(t *testing.T) {
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "01-api.jsonl")
+	f2 := filepath.Join(dir, "02-pay.jsonl")
+
+	writeTempFile(t, f1, strings.Join([]string{
+		`{"time":"2026-12-23T10:00:01Z","level":"INFO","service":"api","msg":"start","trace_id":"aaaa1111","span_id":"s1","duration_ms":20}`,
+		`{"time":"2026-12-23T10:00:04Z","level":"INFO","service":"api","msg":"ok","trace_id":"bbbb2222","span_id":"s3","duration_ms":10}`,
+	}, "\n")+"\n")
+	writeTempFile(t, f2, strings.Join([]string{
+		`{"time":"2026-12-23T10:00:02Z","level":"ERROR","service":"payment","msg":"timeout","trace_id":"aaaa1111","span_id":"s2","parent_span_id":"s1","duration_ms":50}`,
+		`{"time":"2026-12-23T10:00:05Z","level":"INFO","service":"payment","msg":"charged","trace_id":"bbbb2222","span_id":"s4","parent_span_id":"s3","duration_ms":15}`,
+	}, "\n")+"\n")
+
+	glob := filepath.Join(dir, "*.jsonl")
+	noMatchGlob := filepath.Join(dir, "*.missing")
+
+	runCmd := func(args ...string) (int, string, string) {
+		var out, errOut bytes.Buffer
+		deps := runtimeDeps{
+			stdin:           failOnReadReader{t: t},
+			stdinIsTerminal: func() bool { return true },
+			stdout:          &out,
+			stderr:          &errOut,
+		}
+		code := run(args, deps)
+		return code, out.String(), errOut.String()
+	}
+
+	// stats with positional glob
+	code, out, errOut := runCmd("stats", "--json", glob)
+	if code != exitOK || errOut != "" || !strings.Contains(out, `"total_entries": 4`) {
+		t.Fatalf("stats glob: code=%d err=%q out=%s", code, errOut, out)
+	}
+
+	// filter with --file glob
+	code, out, errOut = runCmd("filter", "--lvl", "err", "--json", "--file", glob)
+	if code != exitOK || errOut != "" || !strings.Contains(out, `"timeout"`) || strings.Contains(out, `"charged"`) {
+		t.Fatalf("filter --file glob: code=%d err=%q out=%s", code, errOut, out)
+	}
+
+	// errors with positional glob
+	code, out, errOut = runCmd("errors", "--json", glob)
+	if code != exitOK || errOut != "" || !strings.Contains(out, `"total_errors": 1`) {
+		t.Fatalf("errors glob: code=%d err=%q out=%s", code, errOut, out)
+	}
+
+	// trace with positional glob
+	code, out, errOut = runCmd("trace", "aaaa1111", "--json", glob)
+	if code != exitOK || errOut != "" || !strings.Contains(out, `"span_count": 2`) {
+		t.Fatalf("trace glob: code=%d err=%q out=%s", code, errOut, out)
+	}
+
+	// diff with positional glob
+	code, out, errOut = runCmd("diff", "bbbb2222", "aaaa1111", "--json", glob)
+	if code != exitOK || errOut != "" || !strings.Contains(out, `"base_trace_id"`) {
+		t.Fatalf("diff glob: code=%d err=%q out=%s", code, errOut, out)
+	}
+
+	// --no-tui with positional glob
+	code, out, errOut = runCmd("--no-tui", "--json", glob)
+	if code != exitOK || errOut != "" || len(strings.Split(strings.TrimSpace(out), "\n")) != 4 {
+		t.Fatalf("--no-tui glob: code=%d err=%q out=%s", code, errOut, out)
+	}
+
+	// Unmatched globs exit 2 with usage across headless subcommands and --no-tui.
+	for _, args := range [][]string{
+		{"stats", noMatchGlob},
+		{"filter", "--file", noMatchGlob},
+		{"errors", noMatchGlob},
+		{"trace", "aaaa1111", noMatchGlob},
+		{"diff", "aaaa1111", "bbbb2222", noMatchGlob},
+		{"--no-tui", noMatchGlob},
+	} {
+		code, out, errOut = runCmd(args...)
+		if code != exitUsage || out != "" || !strings.Contains(errOut, "no files matched") || !strings.Contains(errOut, "Usage:") {
+			t.Errorf("unmatched %v: code=%d out=%q err=%q", args, code, out, errOut)
+		}
+	}
 }

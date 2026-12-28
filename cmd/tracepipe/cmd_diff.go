@@ -32,7 +32,10 @@ func newDiffCommand(deps runtimeDeps, state *rootState, customThemes []theme.The
 				return usageError(errors.New("trace ID cannot be empty"))
 			}
 
-			files := resolveInputFiles(state.flagFiles, posArgs[2:])
+			files, err := resolveInputFiles(state.flagFiles, posArgs[2:])
+			if err != nil {
+				return usageError(err)
+			}
 			st, err := loadHeadlessStore(cmd.Context(), state.cfg, files, deps)
 			if err != nil {
 				return err

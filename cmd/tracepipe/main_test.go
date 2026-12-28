@@ -115,6 +115,9 @@ func TestParseFlagsErrors(t *testing.T) {
 		{"whitespace theme", []string{"--theme", "   "}},
 		{"demo with positional file", []string{"--demo", "app.log"}},
 		{"demo with --file flag", []string{"--demo", "--file", "app.log"}},
+		{"demo with --follow", []string{"--demo", "--follow"}},
+		{"no-tui with --follow", []string{"--no-tui", "--follow", "app.log"}},
+		{"follow with no files", []string{"--follow"}},
 	}
 
 	for _, tc := range cases {
@@ -1431,4 +1434,205 @@ func TestRunCustomThemesStartupConfigAndThemeFlag(t *testing.T) {
 				gotModel.Theme().IsCustom(), theme.FormatHexColor(gotModel.Theme().Palette.Primary))
 		}
 	})
+}
+
+func waitForStoreLen(t *testing.T, st *store.Store, want int, timeout time.Duration) []store.StoredEntry {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if st.Len() >= want {
+			return st.Slice(0, st.Len())
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for store len >= %d; got %d", want, st.Len())
+	return nil
+}
+
+func appendLineToFile(t *testing.T, path, content string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(content); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestRunGlobExpansionAndUnmatchedGlobExit2InTUI(t *testing.T) {
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "01.jsonl")
+	f2 := filepath.Join(dir, "02.jsonl")
+	writeTempFile(t, f1, `{"time":"2026-12-23T10:00:02Z","msg":"from-01"}`+"\n")
+	writeTempFile(t, f2, `{"time":"2026-12-23T10:00:01Z","msg":"from-02"}`+"\n")
+
+	t.Run("positional glob merges chronologically to EOF", func(t *testing.T) {
+		var gotEntries []store.StoredEntry
+		var finalModel ui.Model
+		deps := newTestDeps(t, failOnReadReader{t: t}, true, func(m tea.Model, _, _ io.Writer) error {
+			finalModel = driveUntilEOF(t, m.(ui.Model))
+			gotEntries = finalModel.Store().Slice(0, finalModel.Store().Len())
+			return nil
+		})
+
+		if code := run([]string{filepath.Join(dir, "*.jsonl")}, deps); code != exitOK {
+			t.Fatalf("exit code = %d, want 0", code)
+		}
+		if !finalModel.EOF() {
+			t.Fatal("expected EOF == true when --follow is false")
+		}
+		if len(gotEntries) != 2 || gotEntries[0].Entry.Message != "from-02" || gotEntries[1].Entry.Message != "from-01" {
+			t.Fatalf("unexpected merged entries: %+v", gotEntries)
+		}
+	})
+
+	t.Run("unmatched glob exits 2 without opening TTY", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		deps := runtimeDeps{
+			stdin:           strings.NewReader(""),
+			stdinIsTerminal: func() bool { return true },
+			stdout:          &out,
+			stderr:          &errOut,
+			openTTY: func() (*os.File, *os.File, error) {
+				t.Fatal("openTTY must not be called on unmatched glob")
+				return nil, nil, nil
+			},
+		}
+		code := run([]string{filepath.Join(dir, "*.nope")}, deps)
+		if code != exitUsage {
+			t.Fatalf("exit code = %d, want %d (stderr=%q)", code, exitUsage, errOut.String())
+		}
+		if !strings.Contains(errOut.String(), "no files matched") || !strings.Contains(errOut.String(), "Usage:") {
+			t.Errorf("stderr unexpected:\n%s", errOut.String())
+		}
+	})
+}
+
+func TestRunFollowFlagValidationErrors(t *testing.T) {
+	dir := t.TempDir()
+	f := filepath.Join(dir, "app.log")
+	writeTempFile(t, f, `{"msg":"hi"}`+"\n")
+
+	cases := []struct {
+		name      string
+		args      []string
+		isTTY     bool
+		wantInErr string
+	}{
+		{"demo with follow", []string{"--demo", "--follow"}, true, "--demo cannot be combined with --follow"},
+		{"no-tui with follow", []string{"--no-tui", "--follow", f}, true, "--follow cannot be combined with --no-tui"},
+		{"follow with no files piped stdin", []string{"--follow"}, false, "--follow requires at least one input file"},
+		{"follow with no files terminal stdin", []string{"--follow"}, true, "--follow requires at least one input file"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out, errOut bytes.Buffer
+			deps := runtimeDeps{
+				stdin:           strings.NewReader(`{"msg":"stdin"}` + "\n"),
+				stdinIsTerminal: func() bool { return tc.isTTY },
+				stdout:          &out,
+				stderr:          &errOut,
+				openTTY: func() (*os.File, *os.File, error) {
+					t.Fatal("openTTY must not be called on flag validation error")
+					return nil, nil, nil
+				},
+			}
+			code := run(tc.args, deps)
+			if code != exitUsage {
+				t.Fatalf("run(%v) exit = %d, want %d (stderr=%q)", tc.args, code, exitUsage, errOut.String())
+			}
+			if !strings.Contains(errOut.String(), tc.wantInErr) {
+				t.Errorf("run(%v) stderr missing %q:\n%s", tc.args, tc.wantInErr, errOut.String())
+			}
+		})
+	}
+}
+
+func TestRunFollowModeAppendsTruncationRotationAndCleanCancel(t *testing.T) {
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "01-api.jsonl")
+	f2 := filepath.Join(dir, "02-worker.jsonl")
+	rotated := filepath.Join(dir, "02-worker.jsonl.1")
+
+	writeTempFile(t, f1, `{"time":"2026-12-23T10:00:02Z","msg":"init-api-padding-00000000000000000000"}`+"\n")
+	writeTempFile(t, f2, `{"time":"2026-12-23T10:00:01Z","msg":"init-worker"}`+"\n")
+
+	var gotEntries []store.StoredEntry
+	var eofDuringFollow bool
+
+	deps := newTestDeps(t, failOnReadReader{t: t}, true, func(m tea.Model, _, _ io.Writer) error {
+		model := m.(ui.Model)
+		st := model.Store()
+
+		// 1. Initial chronological merge arrives.
+		initEntries := waitForStoreLen(t, st, 2, 3*time.Second)
+		if initEntries[0].Entry.Message != "init-worker" || initEntries[1].Entry.Message != "init-api-padding-00000000000000000000" {
+			t.Errorf("initial order unexpected: %+v", initEntries)
+		}
+		eofDuringFollow = model.EOF()
+
+		// 2. Append lines after initial EOF.
+		appendLineToFile(t, f1, `{"time":"2026-12-23T10:00:03Z","msg":"appended-api"}`+"\n")
+		waitForStoreLen(t, st, 3, 3*time.Second)
+
+		// 3. In-place truncation of f1 followed by shorter write.
+		if err := os.Truncate(f1, 0); err != nil {
+			return err
+		}
+		appendLineToFile(t, f1, `{"time":"2026-12-23T10:00:04Z","msg":"truncated-api"}`+"\n")
+		waitForStoreLen(t, st, 4, 3*time.Second)
+
+		// 4. Rename rotation of f2 followed by new file creation.
+		if err := os.Rename(f2, rotated); err != nil {
+			return err
+		}
+		writeTempFile(t, f2, `{"time":"2026-12-23T10:00:05Z","msg":"rotated-worker"}`+"\n")
+		gotEntries = waitForStoreLen(t, st, 5, 3*time.Second)
+
+		if model.EOF() {
+			t.Error("model.EOF() became true while --follow was active")
+		}
+		// Returning simulates normal user quit; runTUI defer cancels ctx and
+		// waits for ingestFilesFollow goroutine cleanup.
+		return nil
+	})
+
+	done := make(chan int, 1)
+	go func() {
+		done <- run([]string{"--follow", filepath.Join(dir, "*.jsonl")}, deps)
+	}()
+
+	select {
+	case code := <-done:
+		if code != exitOK {
+			t.Fatalf("run(--follow) exit code = %d, want 0", code)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("run(--follow) hung during shutdown")
+	}
+
+	if eofDuringFollow {
+		t.Fatal("model.EOF() was true after initial merge while --follow was active")
+	}
+	want := []string{
+		"init-worker",
+		"init-api-padding-00000000000000000000",
+		"appended-api",
+		"truncated-api",
+		"rotated-worker",
+	}
+	if len(gotEntries) != len(want) {
+		t.Fatalf("got %d entries, want %d", len(gotEntries), len(want))
+	}
+	for i, w := range want {
+		if gotEntries[i].Entry.Message != w {
+			t.Errorf("entry[%d].Message = %q, want %q", i, gotEntries[i].Entry.Message, w)
+		}
+	}
 }

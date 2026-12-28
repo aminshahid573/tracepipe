@@ -42,7 +42,10 @@ func newErrorsCommand(deps runtimeDeps, state *rootState, customThemes []theme.T
 				return usageError(err)
 			}
 
-			files := resolveInputFiles(state.flagFiles, posArgs)
+			files, err := resolveInputFiles(state.flagFiles, posArgs)
+			if err != nil {
+				return usageError(err)
+			}
 			st, err := loadHeadlessStore(cmd.Context(), state.cfg, files, deps)
 			if err != nil {
 				return err

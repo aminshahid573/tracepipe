@@ -21,7 +21,10 @@ func newStatsCommand(deps runtimeDeps, state *rootState, customThemes []theme.Th
 				return nil
 			}
 
-			files := resolveInputFiles(state.flagFiles, posArgs)
+			files, err := resolveInputFiles(state.flagFiles, posArgs)
+			if err != nil {
+				return usageError(err)
+			}
 			st, err := loadHeadlessStore(cmd.Context(), state.cfg, files, deps)
 			if err != nil {
 				return err
