@@ -6,10 +6,13 @@ import "github.com/aminshahid573/tracepipe/internal/ui/components/heatmap"
 // displayed. Narrower terminals hide the footer so the row returns to the table
 // instead of showing a truncated hint line.
 const (
-	minFooterWidth      = 20
-	heatmapMinWidth     = 80
-	heatmapCardHeight   = heatmap.CardHeight
-	heatmapMinTableRows = 12
+	minFooterWidth         = 20
+	heatmapMinWidth        = 80
+	heatmapCardHeight      = heatmap.CardHeight
+	heatmapMinTableRows    = 12
+	aiSidebarMinSplitWidth = 110
+	aiSidebarWidth         = 40
+	aiSidebarGap           = 1
 )
 
 type screenLayout struct {
@@ -19,10 +22,18 @@ type screenLayout struct {
 	marginY            int
 	contentW           int
 	contentH           int
+	mainW              int
 	showHeaderRule     bool
 	showHeatmap        bool
 	hideHeatmapSummary bool
 	aiSidebarOpen      bool
+	aiFullscreen       bool
+	aiSplit            bool
+	aiOverlay          bool
+	aiSidebarX         int
+	aiSidebarY         int
+	aiSidebarW         int
+	aiSidebarH         int
 	heatmapY           int
 	heatmapHeight      int
 	showTrace          bool
@@ -55,6 +66,10 @@ func computeScreenLayoutWithHeatmap(width, height int, hasHeatmap, hasTrace, has
 }
 
 func computeScreenLayoutWithOptions(width, height int, hasHeatmap, aiSidebarOpen, hasTrace, hasSearch, hasExpr, hasSources, hasError bool) screenLayout {
+	return computeScreenLayoutWithAIOptions(width, height, hasHeatmap, aiSidebarOpen, false, hasTrace, hasSearch, hasExpr, hasSources, hasError)
+}
+
+func computeScreenLayoutWithAIOptions(width, height int, hasHeatmap, aiSidebarOpen, aiFullscreen, hasTrace, hasSearch, hasExpr, hasSources, hasError bool) screenLayout {
 	if width <= 0 || height <= 0 {
 		return screenLayout{
 			width:              width,
@@ -62,6 +77,7 @@ func computeScreenLayoutWithOptions(width, height int, hasHeatmap, aiSidebarOpen
 			showHeatmap:        hasHeatmap,
 			hideHeatmapSummary: aiSidebarOpen,
 			aiSidebarOpen:      aiSidebarOpen,
+			aiFullscreen:       aiSidebarOpen && aiFullscreen,
 			showTrace:          hasTrace,
 			showSearch:         hasSearch,
 			showExpr:           hasExpr,
@@ -90,13 +106,38 @@ func computeScreenLayoutWithOptions(width, height int, hasHeatmap, aiSidebarOpen
 		marginY:       marginY,
 		contentW:      contentW,
 		contentH:      contentH,
+		mainW:         contentW,
 		aiSidebarOpen: aiSidebarOpen,
+		aiFullscreen:  aiSidebarOpen && aiFullscreen,
 	}
 
-	used := 1 // primary header line (always 1 line)
+	used := 1 // primary header line (always 1 line, spans full contentW)
 	if contentH >= 3 {
 		l.showHeaderRule = true
 		used++
+	}
+
+	// Place the AI sidebar/overlay directly below the full-width top header
+	// and header rule so the header spans cleanly across the entire screen.
+	workspaceH := contentH - used
+	if workspaceH < 0 {
+		workspaceH = 0
+	}
+	if aiSidebarOpen {
+		if !aiFullscreen && width >= aiSidebarMinSplitWidth && contentW >= aiSidebarWidth+aiSidebarGap+20 {
+			l.aiSplit = true
+			l.aiSidebarW = aiSidebarWidth
+			l.aiSidebarH = workspaceH
+			l.mainW = contentW - aiSidebarWidth - aiSidebarGap
+			l.aiSidebarX = marginX + l.mainW + aiSidebarGap
+			l.aiSidebarY = marginY + used
+		} else {
+			l.aiOverlay = true
+			l.aiSidebarW = contentW
+			l.aiSidebarH = workspaceH
+			l.aiSidebarX = marginX
+			l.aiSidebarY = marginY + used
+		}
 	}
 	if hasHeatmap && width >= heatmapMinWidth {
 		// Reserve space for optional chrome rows + footer so showing the

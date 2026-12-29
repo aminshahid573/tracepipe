@@ -304,6 +304,7 @@ func newRootCommand(deps runtimeDeps, customThemes []theme.Theme, themesDir stri
 		newStatsCommand(deps, state, customThemes),
 		newDiffCommand(deps, state, customThemes),
 		newFilterCommand(deps, state, customThemes),
+		newAskCommand(deps, state, customThemes),
 		newCompletionCommand(rootCmd, deps, state),
 	)
 

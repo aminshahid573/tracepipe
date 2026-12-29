@@ -543,6 +543,8 @@ func TestPackageDependencyBoundaries(t *testing.T) {
 		"charm.land/bubbletea",
 		"charm.land/bubbles",
 		"charm.land/lipgloss",
+		"charm.land/fantasy",
+		"charm.land/glamour",
 		"github.com/spf13/cobra",
 		"github.com/spf13/pflag",
 	}

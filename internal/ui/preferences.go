@@ -188,6 +188,7 @@ func (m Model) currentPersistedConfig() config.Config {
 		ContextRadius: m.ContextRadius(),
 		TimeZone:      m.TimeZone(),
 		Transparent:   m.transparent,
+		AI:            m.persistedAIConfig(),
 	}
 }
 

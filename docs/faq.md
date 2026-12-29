@@ -49,3 +49,15 @@ A nested span waterfall needs timestamps, span IDs (`span_id`/`spanId`), parent 
 - **Missing parent links / span IDs**: renders flat duration bars (missing parent targets are promoted to roots).
 - **Missing durations**: renders point markers (`◆` / `*`) along the timeline; critical path is unavailable.
 - **Missing timestamps**: renders an arrival-order list.
+
+## Can I use TracePipe AI with a local model (Ollama or LM Studio)?
+
+Yes. TracePipe AI is local-first and works with Ollama (`http://localhost:11434/v1`) and LM Studio (`http://localhost:1234/v1`) over their OpenAI-compatible endpoints with no API key required and zero cloud egress. The AI sidebar displays `local` in its header, and you can switch models at runtime with `M` (or `ctrl+o` inside the sidebar).
+
+## How do cloud API keys (BYOK) work?
+
+Cloud providers (OpenAI, Google Gemini, Anthropic, and OpenRouter) use environment-variable templates such as `$OPENAI_API_KEY`, `$GEMINI_API_KEY`, `$ANTHROPIC_API_KEY`, or `$OPENROUTER_API_KEY`. TracePipe refuses to store plaintext API keys in `config.toml` and resolves the `$ENV_VAR` at runtime only when you open AI or run `tracepipe ask`. If you never use AI, TracePipe never loads provider libraries or makes network requests on startup.
+
+## What gets redacted before cloud AI calls, and can AI run commands or export files?
+
+Cloud calls redact API keys, JWTs, `Authorization` headers, passwords, email addresses, and IPv4/IPv6 addresses by default (indicated by `redacted` in the sidebar header), frame untrusted log text inside `<untrusted_log_data>` tags to defend against prompt injection, and enforce a ~32 KB context budget (8 KB per read-only tool call). You can preview the exact redacted payload offline with `tracepipe ask "..." --redact app.log`. AI tools are restricted to a strict non-destructive whitelist (read-only analysis + reversible UI navigation/filtering with `esc` undo); file export, clipboard copy, config writes, and shell commands are never exposed to AI.

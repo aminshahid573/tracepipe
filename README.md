@@ -24,6 +24,7 @@ tracepipe --follow "/var/log/app/*.log"
 kubectl logs -f api | tracepipe filter --lvl err --json | jq .
 tracepipe errors --group --fail-on-error app.log
 tracepipe stats "/var/log/app/*.log"
+tracepipe ask "why did checkout fail?" --trace 76f3cc95 app.log --md
 ```
 
 ### 3-second error path
@@ -94,6 +95,7 @@ See [docs/installation.md](docs/installation.md) for checksum verification, buil
 - Plain and regex search (`/`), structured filter expressions (`f`), level toggles (`1`-`4`, `e`), service picker (`s`), and pinned JSON columns (`p`).
 - Floating JSON/raw inspector (`enter`), surrounding context (`c`), two-trace diff (`m`, `d`), OSC 52 copy (`y`, `Y`, and **Copy Trace as Markdown**), and safe JSONL export (`x`).
 - Live severity/service heatmap card (`h`) with per-row auto-scaled glyphs, a 60s/60m window, Burst Summary, and bucket scrub/jump.
+- View-aware AI diagnosis sidebar (`a`), Explain Trace Diff (`a` in diff view), Explain Heatmap Burst (`a` on a selected heatmap bucket or clicking `a · explain burst`), natural-language → native filter with confirmation (`/?`), manual one-key Incident Export (Markdown copy/file export), and headless `tracepipe ask` (`--json`, `--md`, `--redact`, `--trace`) with cloud redaction on by default, `$ENV_VAR` keys only, local Ollama/LM Studio support, and a strict non-destructive tool whitelist.
 - Bounded ring buffer (`100000` entries and `128MiB` by default), works at `80x24`, supports `NO_COLOR` and ASCII fallback.
 
 ## Screenshots
@@ -110,6 +112,12 @@ See [docs/installation.md](docs/installation.md) for checksum verification, buil
 
 ![Heatmap service mode](docs/screenshots/14-heatmap-service.png)
 
+![AI diagnosis sidebar](docs/screenshots/15-ai-sidebar.png)
+
+![Explain trace diff in AI sidebar](docs/screenshots/16-ai-diff-explain.png)
+
+![Natural-language filter confirmation](docs/screenshots/17-ai-nl-filter.png)
+
 ## Keys
 
 | Key | Action |
@@ -121,8 +129,9 @@ See [docs/installation.md](docs/installation.md) for checksum verification, buil
 | `←` `→` | Scrub heatmap buckets (when open); `enter` jumps to bucket, `esc` clears selection then closes |
 | `h` `l` (`left` `right`), `0` `$` | Scroll raw inspector line horizontally, start / end (inspector keeps `h`/`l` for scrolling) |
 | `space` | Pause or resume stream (ingestion continues, shows `+N new`) |
-| `/` | Search; `ctrl+r` toggles regex |
+| `/` | Search; `ctrl+r` toggles regex (`/?` translates natural language to a native filter with confirmation) |
 | `f` | Filter expression |
+| `a` | Open / focus AI assistant (or setup picker if unconfigured); pins active diff in DIFF view or selected heatmap bucket for burst diagnosis |
 | `1` `2` `3` `4` | Toggle `DEBUG`, `INFO`, `WARN`, `ERROR` |
 | `e` | Errors only |
 | `s` | Service picker |
@@ -169,7 +178,7 @@ TracePipe starts zero-config with auto dark/light theme detection (`tracepipe-co
 - [Getting started](docs/getting-started.md) — first run with `--demo` and reading the screen
 - [Installation](docs/installation.md) — Go toolchain requirements and build targets
 - [Usage](docs/usage.md) — streams, files, inspector, trace view, waterfall, context, diff, copy, export
-- [Headless CLI](docs/headless-cli.md) — `trace`, `errors`, `stats`, `diff`, `filter`, `--no-tui`, `completion`, `--json`/`--md` schemas and exit codes
+- [Headless CLI](docs/headless-cli.md) — `trace`, `errors`, `stats`, `diff`, `filter`, `ask`, `--no-tui`, `completion`, `--json`/`--md` schemas and exit codes
 - [Configuration](docs/configuration.md) — `config.toml`, Preferences, Themes, Theme Editor, custom themes, `NO_COLOR`/ASCII
 - [Keybindings](docs/keybindings.md) — full key reference and `ctrl+p` command palette
 - [Supported formats](docs/supported-formats.md) — loggers, prefixes, field aliases, levels, timestamps, stacks
@@ -184,7 +193,7 @@ TracePipe compiles with `CGO_ENABLED=0` for `linux`, `darwin`, and `windows` (`a
 
 ## Acknowledgements
 
-Built on the [Charmbracelet](https://charm.sh) Go ecosystem: [Bubble Tea v2](https://github.com/charmbracelet/bubbletea), [Bubbles v2](https://github.com/charmbracelet/bubbles), and [Lip Gloss v2](https://github.com/charmbracelet/lipgloss). The TUI chrome, dialogs, and theme roles take design inspiration from [Charmbracelet Crush](https://github.com/charmbracelet/crush). Fuzzy matching uses [sahilm/fuzzy](https://github.com/sahilm/fuzzy), and CLI dispatch uses [spf13/cobra](https://github.com/spf13/cobra).
+Built on the [Charmbracelet](https://charm.sh) Go ecosystem: [Bubble Tea v2](https://github.com/charmbracelet/bubbletea), [Bubbles v2](https://github.com/charmbracelet/bubbles), [Lip Gloss v2](https://github.com/charmbracelet/lipgloss), [Glamour v2](https://github.com/charmbracelet/glamour), and [Fantasy](https://github.com/charmbracelet/fantasy). The TUI chrome, dialogs, and theme roles take design inspiration from [Charmbracelet Crush](https://github.com/charmbracelet/crush). Fuzzy matching uses [sahilm/fuzzy](https://github.com/sahilm/fuzzy), and CLI dispatch uses [spf13/cobra](https://github.com/spf13/cobra).
 
 ## Community and contributing
 

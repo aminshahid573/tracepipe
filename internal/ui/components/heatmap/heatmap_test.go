@@ -606,6 +606,34 @@ func TestHeatmapComponentFluidGridWidthAcrossZoomLevels(t *testing.T) {
 	}
 }
 
+func TestHeatmapExplainBurstHintHitTesting(t *testing.T) {
+	snap := sampleServiceHeatmapSnapshot()
+	m := NewWithTheme(theme.Default(true))
+	m.SetLocation(time.UTC)
+	m.SetWidth(178)
+	m.SetSnapshot(snap)
+
+	if !strings.Contains(m.PlainText(), "a · explain burst") {
+		t.Fatalf("expected 'a · explain burst' in Burst Summary:\n%s", m.PlainText())
+	}
+	if !m.ExplainBurstAt(165, 4) {
+		t.Fatal("expected ExplainBurstAt(165, 4) == true on 'a · explain burst' hint")
+	}
+	if m.ExplainBurstAt(165, 2) || m.ExplainBurstAt(10, 4) || m.ExplainBurstAt(0, 0) {
+		t.Fatal("ExplainBurstAt should be false outside line 3 of Burst Summary")
+	}
+	m.SetHideSummary(true)
+	if m.ExplainBurstAt(165, 4) {
+		t.Fatal("ExplainBurstAt should be false when Burst Summary is hidden")
+	}
+	mASCII := NewWithTheme(theme.Default(true).WithASCII(true))
+	mASCII.SetWidth(178)
+	mASCII.SetSnapshot(snap)
+	if !strings.Contains(mASCII.PlainText(), "a: explain burst") {
+		t.Fatalf("expected ASCII 'a: explain burst' hint:\n%s", mASCII.PlainText())
+	}
+}
+
 func TestHeatmapComponentDoesNotImportRootUI(t *testing.T) {
 	fset := token.NewFileSet()
 	entries, err := os.ReadDir(".")

@@ -40,12 +40,18 @@ type ExportResultMsg struct {
 	Count          int
 	Bytes          int64
 	NeedsOverwrite bool
+	IsIncident     bool
 	Err            error
 }
 
 // exportSource captures an immutable description of the entries to export at
 // the time the export dialog is opened.
 type exportSource struct {
+	// isIncidentMarkdown writes pre-sanitized GitHub-flavored Markdown (AI
+	// summary + trace waterfall) using the same overwrite-safe atomic flow.
+	isIncidentMarkdown bool
+	rawMarkdown        string
+
 	// entries holds a defensive snapshot for bounded views (context, trace,
 	// waterfall). When useSnapshot is true, export writes entries directly.
 	entries     []store.StoredEntry
@@ -284,11 +290,19 @@ func (m Model) handleExportResult(msg ExportResultMsg) (tea.Model, tea.Cmd) {
 	m.exportOpen = false
 	m.export.Close()
 	m.exportSource = exportSource{}
-	notice := fmt.Sprintf("Exported %s to %s (%s)",
-		formatLineCount(msg.Count),
-		sanitizeInline(msg.Path),
-		formatByteSize(msg.Bytes),
-	)
+	var notice string
+	if msg.IsIncident {
+		notice = fmt.Sprintf("Exported incident report to %s (%s)",
+			sanitizeInline(msg.Path),
+			formatByteSize(msg.Bytes),
+		)
+	} else {
+		notice = fmt.Sprintf("Exported %s to %s (%s)",
+			formatLineCount(msg.Count),
+			sanitizeInline(msg.Path),
+			formatByteSize(msg.Bytes),
+		)
+	}
 	return m, m.setTimedNotice(notice)
 }
 
@@ -422,6 +436,20 @@ func exportJSONLCmd(
 		if ctx.Err() != nil {
 			return nil
 		}
+		if src.isIncidentMarkdown {
+			written, needsOverwrite, err := writeExportText(ctx, src.rawMarkdown, path, overwrite)
+			if ctx.Err() != nil {
+				return nil
+			}
+			return ExportResultMsg{
+				Gen:            gen,
+				Path:           path,
+				Bytes:          written,
+				NeedsOverwrite: needsOverwrite,
+				IsIncident:     true,
+				Err:            err,
+			}
+		}
 		count, written, needsOverwrite, err := writeExportJSONL(ctx, src, path, overwrite)
 		if ctx.Err() != nil {
 			return nil
@@ -435,6 +463,98 @@ func exportJSONLCmd(
 			Err:            err,
 		}
 	}
+}
+
+func writeExportText(
+	ctx context.Context,
+	content string,
+	path string,
+	overwrite bool,
+) (written int64, needsOverwrite bool, err error) {
+	if path == "" {
+		return 0, false, errors.New("empty file path")
+	}
+	if strings.TrimSpace(content) == "" {
+		return 0, false, errors.New("nothing to export")
+	}
+	if ctx.Err() != nil {
+		return 0, false, ctx.Err()
+	}
+
+	var (
+		file         *os.File
+		createdPath  string
+		tempPath     string
+		cleanupOnErr = func() {
+			if file != nil {
+				_ = file.Close()
+				file = nil
+			}
+			if createdPath != "" {
+				_ = os.Remove(createdPath)
+				createdPath = ""
+			}
+		}
+	)
+
+	if !overwrite {
+		f, openErr := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if openErr != nil {
+			if errors.Is(openErr, os.ErrExist) {
+				if info, statErr := os.Stat(path); statErr == nil && info.IsDir() {
+					return 0, false, fmt.Errorf("path is a directory: %s", path)
+				}
+				return 0, true, nil
+			}
+			return 0, false, openErr
+		}
+		file = f
+		createdPath = path
+	} else {
+		if info, statErr := os.Stat(path); statErr == nil && info.IsDir() {
+			return 0, false, fmt.Errorf("path is a directory: %s", path)
+		}
+		dir := filepath.Dir(path)
+		tmp, tmpErr := os.CreateTemp(dir, ".tracepipe-incident-*.tmp")
+		if tmpErr != nil {
+			return 0, false, tmpErr
+		}
+		file = tmp
+		tempPath = tmp.Name()
+		createdPath = tempPath
+	}
+
+	n, wErr := file.WriteString(content)
+	if wErr != nil {
+		cleanupOnErr()
+		return 0, false, wErr
+	}
+	written = int64(n)
+
+	if err = file.Sync(); err != nil {
+		cleanupOnErr()
+		return 0, false, err
+	}
+	if err = file.Close(); err != nil {
+		file = nil
+		cleanupOnErr()
+		return 0, false, err
+	}
+	file = nil
+
+	if ctx.Err() != nil {
+		cleanupOnErr()
+		return 0, false, ctx.Err()
+	}
+
+	if overwrite {
+		if err = renameExportFile(tempPath, path); err != nil {
+			cleanupOnErr()
+			return 0, false, fmt.Errorf("replace existing file: %w", err)
+		}
+	}
+	createdPath = ""
+	return written, false, nil
 }
 
 func writeExportJSONL(
