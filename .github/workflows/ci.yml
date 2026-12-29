@@ -2,14 +2,16 @@ name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   check:
@@ -19,9 +21,29 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up Go
+        id: setup-go
         uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          cache: false
+
+      - name: Restore Go module cache
+        id: gomod-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.setup-go.outputs.GOMODCACHE }}
+          key: ${{ runner.os }}-${{ runner.arch }}-gomod-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-gomod-
+
+      - name: Restore Go build cache
+        id: gobuild-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ steps.setup-go.outputs.GOCACHE }}
+          key: ${{ runner.os }}-${{ runner.arch }}-gobuild-${{ steps.setup-go.outputs.go-version }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-gobuild-${{ steps.setup-go.outputs.go-version }}-
 
       - name: Run checks
         run: make check
@@ -38,3 +60,32 @@ jobs:
 
       - name: Clean build artifacts
         run: make clean
+
+      - name: Trim stale Go build cache entries
+        if: github.ref == 'refs/heads/main' && steps.gobuild-cache.outputs.cache-hit != 'true'
+        env:
+          GOCACHE_DIR: ${{ steps.setup-go.outputs.GOCACHE }}
+          GOMODCACHE_DIR: ${{ steps.setup-go.outputs.GOMODCACHE }}
+        run: |
+          if [ -d "$GOCACHE_DIR" ]; then
+            echo "GOCACHE before trim: $(du -sh "$GOCACHE_DIR" | cut -f1)"
+            find "$GOCACHE_DIR" -mindepth 2 -type f -mmin +120 -delete
+            echo "GOCACHE after trim: $(du -sh "$GOCACHE_DIR" | cut -f1)"
+          fi
+          if [ -d "$GOMODCACHE_DIR" ]; then
+            echo "GOMODCACHE size: $(du -sh "$GOMODCACHE_DIR" | cut -f1)"
+          fi
+
+      - name: Save Go module cache
+        if: github.ref == 'refs/heads/main' && steps.gomod-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.setup-go.outputs.GOMODCACHE }}
+          key: ${{ steps.gomod-cache.outputs.cache-primary-key }}
+
+      - name: Save Go build cache
+        if: github.ref == 'refs/heads/main' && steps.gobuild-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ steps.setup-go.outputs.GOCACHE }}
+          key: ${{ steps.gobuild-cache.outputs.cache-primary-key }}
