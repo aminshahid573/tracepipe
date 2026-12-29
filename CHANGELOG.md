@@ -2,7 +2,7 @@
 
 All notable changes to TracePipe are documented in this file.
 
-## [1.4.0] - Unreleased
+## [1.4.0] - 2026-12-29
 
 ### Added
 

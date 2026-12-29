@@ -1,11 +1,11 @@
 #!/bin/sh
 # Checksum-verified installer for TracePipe (Linux / macOS).
 # Inspect this script before running:
-#   curl -fsSL -o install.sh https://github.com/aminshahid573/tracepipe/releases/download/v1.3.0/install.sh
+#   curl -fsSL -o install.sh https://github.com/aminshahid573/tracepipe/releases/download/v1.4.0/install.sh
 #   sh install.sh
 #
 # Environment overrides:
-#   VERSION           Release version to install (default: v1.3.0)
+#   VERSION           Release version to install (default: v1.4.0)
 #   REPO              GitHub repository (default: aminshahid573/tracepipe)
 #   INSTALL_DIR       Binary install directory (default: $HOME/.local/bin)
 #   FORCE             Set to 1 to overwrite existing binary and completion files
@@ -13,7 +13,7 @@
 
 set -eu
 
-RAW_VERSION="${VERSION:-v1.3.0}"
+RAW_VERSION="${VERSION:-v1.4.0}"
 REPO="${REPO:-aminshahid573/tracepipe}"
 FORCE="${FORCE:-0}"
 
@@ -40,7 +40,7 @@ die_usage() {
     exit 2
 }
 
-# Normalize VERSION: accept "v1.3.0" or "1.3.0".
+# Normalize VERSION: accept "v1.4.0" or "1.4.0".
 VER="${RAW_VERSION#v}"
 if [ -z "$VER" ]; then
     die_usage "VERSION cannot be empty"
