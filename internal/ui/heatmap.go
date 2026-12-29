@@ -294,12 +294,21 @@ func (m *Model) SetAISidebarOpen(open bool) tea.Cmd {
 	}
 	wasVisible := m.heatmapVisible()
 	m.aiSidebarOpen = open
+	if !open {
+		m.ai.fullscreen = false
+		m.setAIFocused(false)
+	}
 	if open && m.heatmap.open && m.isSmallTerminalForHeatmap() {
 		m.clearHeatmapSelection(false)
 		m.heatmap.open = false
 		m.invalidateHeatmap()
 	}
 	m.resizeTable()
+	m.resizeSparkline()
+	if open {
+		m.syncAIContext()
+		m.syncAIHeader()
+	}
 	nowVisible := m.heatmapVisible()
 	if !wasVisible && nowVisible {
 		return m.startHeatmapScan()
@@ -385,6 +394,9 @@ func (m *Model) clearHeatmapSelection(restoreScroll bool) {
 	} else {
 		m.heatmap.preJumpScroll = nil
 	}
+	if m.aiSidebarOpen {
+		m.syncAIContext()
+	}
 }
 
 func (m *Model) closeHeatmap() {
@@ -402,6 +414,9 @@ func (m *Model) scrubHeatmapLeft() {
 	}
 	m.heatmap.jumped = false
 	m.heatmap.comp.SetSelectedBucket(m.heatmap.selectedBucket)
+	if m.aiSidebarOpen {
+		m.syncAIContext()
+	}
 }
 
 func (m *Model) scrubHeatmapRight() {
@@ -412,6 +427,9 @@ func (m *Model) scrubHeatmapRight() {
 	}
 	m.heatmap.jumped = false
 	m.heatmap.comp.SetSelectedBucket(m.heatmap.selectedBucket)
+	if m.aiSidebarOpen {
+		m.syncAIContext()
+	}
 }
 
 func (m *Model) selectHeatmapBucket(idx int) {
@@ -424,6 +442,9 @@ func (m *Model) selectHeatmapBucket(idx int) {
 	m.heatmap.selectedBucket = idx
 	m.heatmap.jumped = false
 	m.heatmap.comp.SetSelectedBucket(idx)
+	if m.aiSidebarOpen {
+		m.syncAIContext()
+	}
 }
 
 func (m *Model) applyHeatmapResult(snap store.HeatmapSnapshot) {
@@ -559,8 +580,10 @@ func (m *Model) toggleHeatmap() tea.Cmd {
 	}
 	if m.aiSidebarOpen && m.isSmallTerminalForHeatmap() {
 		m.aiSidebarOpen = false
+		m.setAIFocused(false)
 	}
 	m.resizeTable()
+	m.resizeSparkline()
 	if !m.heatmapVisible() {
 		m.invalidateHeatmap()
 		return m.setTimedNotice("Heatmap auto-hidden: needs >= 80 cols and >= 12 table rows")

@@ -243,13 +243,14 @@ func TestClientStreamContextCancelPreservesPartialOutput(t *testing.T) {
 
 func TestClientStreamStructuredProviderErrorsAndNoPanics(t *testing.T) {
 	t.Run("auth error sanitized", func(t *testing.T) {
+		fakeKey := strings.Join([]string{"sk", "proj", "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"}, "-")
 		stub := &stubLanguageModel{
 			provider: "openai",
 			model:    "gpt-4.1-mini",
 			streamFn: func(ctx context.Context, call fantasy.Call, step int) (fantasy.StreamResponse, error) {
 				return nil, &fantasy.ProviderError{
 					StatusCode: http.StatusUnauthorized,
-					Message:    "invalid key sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456",
+					Message:    "invalid key " + fakeKey,
 				}
 			},
 		}
@@ -262,7 +263,7 @@ func TestClientStreamStructuredProviderErrorsAndNoPanics(t *testing.T) {
 		if aiErr.Kind != ErrorKindAuth || aiErr.StatusCode != http.StatusUnauthorized {
 			t.Errorf("got kind=%q status=%d, want auth/401", aiErr.Kind, aiErr.StatusCode)
 		}
-		if strings.Contains(aiErr.Error(), "sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456") {
+		if strings.Contains(aiErr.Error(), fakeKey) {
 			t.Errorf("error message leaked API key: %s", aiErr.Error())
 		}
 	})
@@ -365,4 +366,86 @@ func TestClientLocalExemptFromCloudRedactionAndUpdateConfig(t *testing.T) {
 	if meta.Local || !meta.Redacted || meta.Provider != ProviderOpenAI || meta.Model != "gpt-4.1-mini" {
 		t.Fatalf("metadata after UpdateConfig = %+v", meta)
 	}
+}
+
+func TestClientStreamNativeReasoningAndThinkTagSplitting(t *testing.T) {
+	t.Run("native fantasy reasoning callbacks", func(t *testing.T) {
+		stub := &stubLanguageModel{
+			provider: "anthropic",
+			model:    "claude-sonnet-5-6",
+			streamFn: func(_ context.Context, _ fantasy.Call, _ int) (fantasy.StreamResponse, error) {
+				return func(yield func(fantasy.StreamPart) bool) {
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeReasoningStart, ID: "r1"})
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeReasoningDelta, ID: "r1", Delta: "Checking DB locks. "})
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeReasoningDelta, ID: "r1", Delta: "Comparing latency."})
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeReasoningEnd, ID: "r1"})
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextStart, ID: "t1"})
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "t1", Delta: "Root cause: DB lock."})
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextEnd, ID: "t1"})
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonStop})
+				}, nil
+			},
+		}
+		client := NewClient(Config{Provider: ProviderAnthropic, Model: "claude-sonnet-5-6"}, WithModel(stub), WithMaxRetries(0))
+
+		var started, ended int
+		var reasonBuf, textBuf strings.Builder
+		res, err := client.Stream(context.Background(), StreamRequest{Prompt: "diagnose"}, StreamCallbacks{
+			OnReasoningStart: func(string) error { started++; return nil },
+			OnReasoningDelta: func(_ string, d string) error { reasonBuf.WriteString(d); return nil },
+			OnReasoningEnd:   func(string) error { ended++; return nil },
+			OnTextDelta:      func(_ string, d string) error { textBuf.WriteString(d); return nil },
+		})
+		if err != nil {
+			t.Fatalf("Stream err: %v", err)
+		}
+		if started != 1 || ended != 1 {
+			t.Fatalf("reasoning start/end = %d/%d, want 1/1", started, ended)
+		}
+		if got := reasonBuf.String(); got != "Checking DB locks. Comparing latency." {
+			t.Fatalf("reasoning delta = %q", got)
+		}
+		if res.Reasoning != "Checking DB locks. Comparing latency." || res.Text != "Root cause: DB lock." {
+			t.Fatalf("StreamResult reasoning=%q text=%q", res.Reasoning, res.Text)
+		}
+	})
+
+	t.Run("inline think tags split across chunk boundaries", func(t *testing.T) {
+		stub := &stubLanguageModel{
+			provider: "ollama",
+			model:    "qwen4",
+			streamFn: func(_ context.Context, _ fantasy.Call, _ int) (fantasy.StreamResponse, error) {
+				return func(yield func(fantasy.StreamPart) bool) {
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextStart, ID: "t1"})
+					for _, chunk := range []string{"<thi", "nk>Inspecting ", "span 42</th", "ink>\nFinal answer."} {
+						yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextDelta, ID: "t1", Delta: chunk})
+					}
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeTextEnd, ID: "t1"})
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonStop})
+				}, nil
+			},
+		}
+		client := NewClient(Config{Provider: ProviderOllama, Model: "qwen4"}, WithModel(stub), WithMaxRetries(0))
+
+		var started, ended int
+		var reasonBuf, textBuf strings.Builder
+		res, err := client.Stream(context.Background(), StreamRequest{Prompt: "diagnose"}, StreamCallbacks{
+			OnReasoningStart: func(string) error { started++; return nil },
+			OnReasoningDelta: func(_ string, d string) error { reasonBuf.WriteString(d); return nil },
+			OnReasoningEnd:   func(string) error { ended++; return nil },
+			OnTextDelta:      func(_ string, d string) error { textBuf.WriteString(d); return nil },
+		})
+		if err != nil {
+			t.Fatalf("Stream err: %v", err)
+		}
+		if started != 1 || ended != 1 {
+			t.Fatalf("think-tag start/end = %d/%d, want 1/1", started, ended)
+		}
+		if reasonBuf.String() != "Inspecting span 42" || textBuf.String() != "Final answer." {
+			t.Fatalf("split mismatch: reasoning=%q text=%q", reasonBuf.String(), textBuf.String())
+		}
+		if res.Reasoning != "Inspecting span 42" || res.Text != "Final answer." {
+			t.Fatalf("result mismatch: reasoning=%q text=%q", res.Reasoning, res.Text)
+		}
+	})
 }

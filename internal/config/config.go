@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -78,12 +79,113 @@ func ParseTimeZone(raw string) (TimeZone, bool) {
 	}
 }
 
+// AIConfig holds optional persisted AI provider settings stored under the [ai]
+// section of config.toml. Plaintext API keys are never accepted or persisted;
+// APIKeyEnv must be an "$ENV_VAR" or "${ENV_VAR}" template.
+type AIConfig struct {
+	Provider  string
+	Model     string
+	APIKeyEnv string
+	BaseURL   string
+	RedactSet bool
+	Redact    bool
+}
+
+// IsEmpty reports whether a has no configured AI settings.
+func (a AIConfig) IsEmpty() bool {
+	return a.Provider == "" && a.Model == "" && a.APIKeyEnv == "" && a.BaseURL == "" && !a.RedactSet
+}
+
+// Normalize returns a sanitized copy of a with invalid provider names,
+// plaintext/malformed API key templates, and invalid base URLs cleared.
+func (a AIConfig) Normalize() AIConfig {
+	var out AIConfig
+	if p := NormalizeAIProvider(a.Provider); p != "" {
+		out.Provider = p
+	}
+	if m := sanitizeValue(a.Model); m != "" {
+		out.Model = m
+	}
+	if env := sanitizeValue(a.APIKeyEnv); env != "" && IsValidAPIKeyEnvTemplate(env) {
+		out.APIKeyEnv = env
+	}
+	if u := sanitizeValue(a.BaseURL); u != "" && isValidHTTPURL(u) {
+		out.BaseURL = u
+	}
+	if a.RedactSet {
+		out.RedactSet = true
+		out.Redact = a.Redact
+	}
+	return out
+}
+
+// NormalizeAIProvider normalizes a supported AI provider identifier, returning
+// "" for unsupported values.
+func NormalizeAIProvider(raw string) string {
+	switch strings.ToLower(sanitizeValue(raw)) {
+	case "openai":
+		return "openai"
+	case "google", "gemini":
+		return "google"
+	case "anthropic", "claude":
+		return "anthropic"
+	case "openrouter":
+		return "openrouter"
+	case "ollama":
+		return "ollama"
+	case "lmstudio", "lm-studio", "lm_studio":
+		return "lmstudio"
+	default:
+		return ""
+	}
+}
+
+// IsValidAPIKeyEnvTemplate reports whether raw is a valid "$ENV_VAR" or
+// "${ENV_VAR}" environment variable template (rejecting plaintext secrets).
+func IsValidAPIKeyEnvTemplate(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if !strings.HasPrefix(s, "$") {
+		return false
+	}
+	var name string
+	if strings.HasPrefix(s, "${") {
+		if !strings.HasSuffix(s, "}") {
+			return false
+		}
+		name = s[2 : len(s)-1]
+	} else {
+		name = s[1:]
+	}
+	if name == "" {
+		return false
+	}
+	for i := 0; i < len(name); i++ {
+		c := name[i]
+		letter := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+		digit := c >= '0' && c <= '9'
+		if i == 0 {
+			if !letter {
+				return false
+			}
+		} else if !letter && !digit {
+			return false
+		}
+	}
+	return true
+}
+
+func isValidHTTPURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Host != ""
+}
+
 // Config holds persisted user preferences stored in config.toml.
 type Config struct {
 	Theme         string
 	ContextRadius int
 	TimeZone      TimeZone
 	Transparent   bool
+	AI            AIConfig
 }
 
 // Default returns TracePipe's zero-config defaults.
@@ -121,6 +223,7 @@ func (c Config) Normalize() Config {
 		out.TimeZone = tz
 	}
 	out.Transparent = c.Transparent
+	out.AI = c.AI.Normalize()
 	return out
 }
 
@@ -202,23 +305,29 @@ func Load(path string) Config {
 	return Parse(data)
 }
 
-// Parse parses TracePipe's flat key = value TOML config format. Invalid or
-// out-of-range values fall back silently to defaults; unknown keys are ignored.
+// Parse parses TracePipe's TOML config format (flat top-level keys plus the
+// optional [ai] section). Invalid or out-of-range values fall back silently to
+// defaults; unknown keys and unknown section headers are ignored.
 func Parse(data []byte) Config {
 	cfg := Default()
 	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 
-	inSection := false
+	section := ""
 	for _, rawLine := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		if strings.HasPrefix(line, "[") {
-			inSection = true
+			header := strings.TrimSpace(stripInlineComment(line))
+			if strings.HasPrefix(header, "[") && strings.HasSuffix(header, "]") && !strings.HasPrefix(header, "[[") {
+				section = strings.ToLower(strings.TrimSpace(header[1 : len(header)-1]))
+			} else {
+				section = "__unknown__"
+			}
 			continue
 		}
-		if inSection {
+		if section != "" && section != "ai" {
 			continue
 		}
 
@@ -229,6 +338,41 @@ func Parse(data []byte) Config {
 		key := strings.TrimSpace(line[:eq])
 		val := strings.TrimSpace(stripInlineComment(line[eq+1:]))
 		if key == "" || val == "" {
+			continue
+		}
+
+		if section == "ai" {
+			switch key {
+			case "provider":
+				if s, ok := parseTOMLString(val); ok {
+					if p := NormalizeAIProvider(s); p != "" {
+						cfg.AI.Provider = p
+					}
+				}
+			case "model":
+				if s, ok := parseTOMLString(val); ok {
+					if clean := sanitizeValue(s); clean != "" {
+						cfg.AI.Model = clean
+					}
+				}
+			case "api_key_env":
+				if s, ok := parseTOMLString(val); ok {
+					if clean := sanitizeValue(s); clean != "" && IsValidAPIKeyEnvTemplate(clean) {
+						cfg.AI.APIKeyEnv = clean
+					}
+				}
+			case "base_url":
+				if s, ok := parseTOMLString(val); ok {
+					if clean := sanitizeValue(s); clean != "" && isValidHTTPURL(clean) {
+						cfg.AI.BaseURL = clean
+					}
+				}
+			case "redact":
+				if b, ok := parseTOMLBool(val); ok {
+					cfg.AI.RedactSet = true
+					cfg.AI.Redact = b
+				}
+			}
 			continue
 		}
 
@@ -266,7 +410,8 @@ func Parse(data []byte) Config {
 	return cfg
 }
 
-// Format serializes cfg into deterministic flat TOML.
+// Format serializes cfg into deterministic TOML. The [ai] section is omitted
+// completely when no AI settings are configured.
 func Format(cfg Config) []byte {
 	n := cfg.Normalize()
 	var b strings.Builder
@@ -276,6 +421,24 @@ func Format(cfg Config) []byte {
 	fmt.Fprintf(&b, "context_radius = %d\n", n.ContextRadius)
 	fmt.Fprintf(&b, "time_zone = %s\n", strconv.Quote(string(n.TimeZone)))
 	fmt.Fprintf(&b, "transparent = %t\n", n.Transparent)
+	if !n.AI.IsEmpty() {
+		b.WriteString("\n[ai]\n")
+		if n.AI.Provider != "" {
+			fmt.Fprintf(&b, "provider = %s\n", strconv.Quote(n.AI.Provider))
+		}
+		if n.AI.Model != "" {
+			fmt.Fprintf(&b, "model = %s\n", strconv.Quote(n.AI.Model))
+		}
+		if n.AI.APIKeyEnv != "" {
+			fmt.Fprintf(&b, "api_key_env = %s\n", strconv.Quote(n.AI.APIKeyEnv))
+		}
+		if n.AI.BaseURL != "" {
+			fmt.Fprintf(&b, "base_url = %s\n", strconv.Quote(n.AI.BaseURL))
+		}
+		if n.AI.RedactSet {
+			fmt.Fprintf(&b, "redact = %t\n", n.AI.Redact)
+		}
+	}
 	return []byte(b.String())
 }
 

@@ -128,15 +128,19 @@ type StreamRequest struct {
 
 // StreamCallbacks receives streaming events from fantasy.Agent.Stream.
 type StreamCallbacks struct {
-	OnTextDelta  func(id, delta string) error
-	OnToolCall   func(call fantasy.ToolCallContent) error
-	OnToolResult func(result fantasy.ToolResultContent) error
-	OnStepFinish func(step fantasy.StepResult) error
+	OnReasoningStart func(id string) error
+	OnReasoningDelta func(id, delta string) error
+	OnReasoningEnd   func(id string) error
+	OnTextDelta      func(id, delta string) error
+	OnToolCall       func(call fantasy.ToolCallContent) error
+	OnToolResult     func(result fantasy.ToolResultContent) error
+	OnStepFinish     func(step fantasy.StepResult) error
 }
 
 // StreamResult summarizes the completed (or canceled) streaming turn.
 type StreamResult struct {
 	Text         string
+	Reasoning    string
 	Usage        fantasy.Usage
 	Metadata     Metadata
 	FinishReason fantasy.FinishReason
@@ -429,19 +433,79 @@ func (c *Client) Stream(ctx context.Context, req StreamRequest, cb StreamCallbac
 	agent := fantasy.NewAgent(model, agentOpts...)
 
 	var (
-		textMu   sync.Mutex
-		textBuf  strings.Builder
+		textMu       sync.Mutex
+		textBuf      strings.Builder
+		reasoningBuf strings.Builder
+		tagSplitter  = newThinkTagSplitter()
+		emitText     = func(id, delta string) error {
+			if delta == "" {
+				return nil
+			}
+			textMu.Lock()
+			textBuf.WriteString(delta)
+			textMu.Unlock()
+			if cb.OnTextDelta != nil {
+				return cb.OnTextDelta(id, delta)
+			}
+			return nil
+		}
+		emitReasoning = func(id, delta string) error {
+			if delta == "" {
+				return nil
+			}
+			textMu.Lock()
+			reasoningBuf.WriteString(delta)
+			textMu.Unlock()
+			if cb.OnReasoningDelta != nil {
+				return cb.OnReasoningDelta(id, delta)
+			}
+			return nil
+		}
 		streamCb = fantasy.AgentStreamCall{
 			Prompt:   promptText,
 			Messages: req.Messages,
-			OnTextDelta: func(id, delta string) error {
-				if delta != "" {
-					textMu.Lock()
-					textBuf.WriteString(delta)
-					textMu.Unlock()
+			OnReasoningStart: func(id string, _ fantasy.ReasoningContent) error {
+				if cb.OnReasoningStart != nil {
+					return cb.OnReasoningStart(id)
 				}
-				if cb.OnTextDelta != nil {
-					return cb.OnTextDelta(id, delta)
+				return nil
+			},
+			OnReasoningDelta: func(id, delta string) error {
+				return emitReasoning(id, delta)
+			},
+			OnReasoningEnd: func(id string, _ fantasy.ReasoningContent) error {
+				if cb.OnReasoningEnd != nil {
+					return cb.OnReasoningEnd(id)
+				}
+				return nil
+			},
+			OnTextDelta: func(id, delta string) error {
+				if delta == "" {
+					return nil
+				}
+				for _, ch := range tagSplitter.Feed(delta) {
+					switch ch.kind {
+					case thinkChunkStart:
+						if cb.OnReasoningStart != nil {
+							if err := cb.OnReasoningStart(id); err != nil {
+								return err
+							}
+						}
+					case thinkChunkReasoning:
+						if err := emitReasoning(id, ch.text); err != nil {
+							return err
+						}
+					case thinkChunkEnd:
+						if cb.OnReasoningEnd != nil {
+							if err := cb.OnReasoningEnd(id); err != nil {
+								return err
+							}
+						}
+					case thinkChunkText:
+						if err := emitText(id, ch.text); err != nil {
+							return err
+						}
+					}
 				}
 				return nil
 			},
@@ -453,14 +517,29 @@ func (c *Client) Stream(ctx context.Context, req StreamRequest, cb StreamCallbac
 
 	agentRes, runErr := runAgentStreamSafe(ctx, agent, streamCb, meta.Provider, meta.Model)
 
+	for _, ch := range tagSplitter.Flush() {
+		switch ch.kind {
+		case thinkChunkReasoning:
+			_ = emitReasoning("think", ch.text)
+		case thinkChunkEnd:
+			if cb.OnReasoningEnd != nil {
+				_ = cb.OnReasoningEnd("think")
+			}
+		case thinkChunkText:
+			_ = emitText("text", ch.text)
+		}
+	}
+
 	textMu.Lock()
 	accumulated := textBuf.String()
+	accumulatedReasoning := reasoningBuf.String()
 	textMu.Unlock()
 
 	if runErr != nil {
 		classified := ClassifyError(runErr, meta.Provider, meta.Model)
 		return &StreamResult{
 			Text:      accumulated,
+			Reasoning: accumulatedReasoning,
 			Metadata:  meta,
 			Cancelled: IsCanceled(classified),
 			Context:   preparedCtx,
@@ -468,9 +547,10 @@ func (c *Client) Stream(ctx context.Context, req StreamRequest, cb StreamCallbac
 	}
 
 	res := &StreamResult{
-		Text:     accumulated,
-		Metadata: meta,
-		Context:  preparedCtx,
+		Text:      accumulated,
+		Reasoning: accumulatedReasoning,
+		Metadata:  meta,
+		Context:   preparedCtx,
 	}
 	if agentRes != nil {
 		res.Usage = agentRes.TotalUsage
@@ -479,8 +559,125 @@ func (c *Client) Stream(ctx context.Context, req StreamRequest, cb StreamCallbac
 		if res.Text == "" {
 			res.Text = agentRes.Response.Content.Text()
 		}
+		if res.Reasoning == "" {
+			res.Reasoning = agentRes.Response.Content.ReasoningText()
+		}
 	}
 	return res, nil
+}
+
+type thinkChunkKind uint8
+
+const (
+	thinkChunkText thinkChunkKind = iota
+	thinkChunkStart
+	thinkChunkReasoning
+	thinkChunkEnd
+)
+
+type thinkChunk struct {
+	kind thinkChunkKind
+	text string
+}
+
+// thinkTagSplitter separates inline <think>...</think> blocks emitted by local
+// reasoning models (e.g. Qwen/DeepSeek on Ollama or LM Studio) from visible
+// answer text across arbitrary streaming chunk boundaries.
+type thinkTagSplitter struct {
+	inThink bool
+	pending string
+}
+
+func newThinkTagSplitter() *thinkTagSplitter {
+	return &thinkTagSplitter{}
+}
+
+func (s *thinkTagSplitter) Feed(delta string) []thinkChunk {
+	if delta == "" {
+		return nil
+	}
+	s.pending += delta
+	var out []thinkChunk
+
+	for len(s.pending) > 0 {
+		if !s.inThink {
+			const openTag = "<think>"
+			if idx := strings.Index(s.pending, openTag); idx >= 0 {
+				if idx > 0 {
+					out = append(out, thinkChunk{kind: thinkChunkText, text: s.pending[:idx]})
+				}
+				s.pending = s.pending[idx+len(openTag):]
+				s.inThink = true
+				out = append(out, thinkChunk{kind: thinkChunkStart})
+				continue
+			}
+			keep := partialTagSuffixLen(s.pending, openTag)
+			emit := s.pending[:len(s.pending)-keep]
+			s.pending = s.pending[len(s.pending)-keep:]
+			if emit != "" {
+				out = append(out, thinkChunk{kind: thinkChunkText, text: emit})
+			}
+			break
+		}
+
+		const closeTag = "</think>"
+		if idx := strings.Index(s.pending, closeTag); idx >= 0 {
+			if idx > 0 {
+				out = append(out, thinkChunk{kind: thinkChunkReasoning, text: s.pending[:idx]})
+			}
+			s.pending = s.pending[idx+len(closeTag):]
+			// Trim a single leading newline right after </think> so the answer
+			// starts cleanly without an extra blank line.
+			s.pending = strings.TrimPrefix(s.pending, "\n")
+			s.inThink = false
+			out = append(out, thinkChunk{kind: thinkChunkEnd})
+			continue
+		}
+		keep := partialTagSuffixLen(s.pending, closeTag)
+		emit := s.pending[:len(s.pending)-keep]
+		s.pending = s.pending[len(s.pending)-keep:]
+		if emit != "" {
+			out = append(out, thinkChunk{kind: thinkChunkReasoning, text: emit})
+		}
+		break
+	}
+	return out
+}
+
+func (s *thinkTagSplitter) Flush() []thinkChunk {
+	if s.pending == "" && !s.inThink {
+		return nil
+	}
+	var out []thinkChunk
+	if s.pending != "" {
+		kind := thinkChunkText
+		if s.inThink {
+			kind = thinkChunkReasoning
+		}
+		out = append(out, thinkChunk{kind: kind, text: s.pending})
+		s.pending = ""
+	}
+	if s.inThink {
+		s.inThink = false
+		out = append(out, thinkChunk{kind: thinkChunkEnd})
+	}
+	return out
+}
+
+// partialTagSuffixLen returns the longest suffix length of s (strictly shorter
+// than tag) that is a prefix of tag, so tags split across deltas are never
+// leaked as plain text.
+func partialTagSuffixLen(s, tag string) int {
+	maxK := len(tag) - 1
+	if len(s) < maxK {
+		maxK = len(s)
+	}
+	for k := maxK; k > 0; k-- {
+		if strings.HasSuffix(s, tag[:k]) {
+			return k
+		}
+	}
+	return 0
 }
 
 func runAgentStreamSafe(

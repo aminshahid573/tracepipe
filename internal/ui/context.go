@@ -375,6 +375,9 @@ func (m Model) updateContextKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.help.ResetScroll()
 		return m, nil
 
+	case key.Matches(msg, m.keys.ToggleAI):
+		return m, m.openAIEntry()
+
 	case key.Matches(msg, m.keys.Confirm):
 		if entry, ok := m.table.SelectedEntry(); ok {
 			m.inspectorOpen = true

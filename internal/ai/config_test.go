@@ -31,9 +31,11 @@ func TestParseAPIKeyEnvTemplate(t *testing.T) {
 		}
 	}
 
+	fakeOpenAI := strings.Join([]string{"sk", "1234567890abcdef1234567890"}, "-")
+	fakeGoogle := strings.Join([]string{"AIza", "SyFakeTestFixtureKey000000000000000"}, "")
 	invalid := []string{
-		"sk-1234567890abcdef1234567890",
-		"AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe",
+		fakeOpenAI,
+		fakeGoogle,
 		"OPENAI_API_KEY",
 		"$",
 		"${}",
@@ -89,7 +91,7 @@ func TestConfigAPIKeyResolution(t *testing.T) {
 	t.Run("rejects plaintext API key", func(t *testing.T) {
 		cfg := Config{
 			Provider:  ProviderAnthropic,
-			APIKeyEnv: "sk-ant-plaintext-key-should-fail",
+			APIKeyEnv: strings.Join([]string{"sk", "ant", "plaintext-key-should-fail"}, "-"),
 		}
 		_, _, err := cfg.ResolveAPIKey(envMap(nil))
 		var aiErr *Error

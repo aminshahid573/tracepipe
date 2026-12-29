@@ -36,6 +36,7 @@ type KeyMap struct {
 	TracePivot      key.Binding
 	Waterfall       key.Binding
 	ToggleHeatmap   key.Binding
+	ToggleAI        key.Binding
 	ScrubLeft       key.Binding
 	ScrubRight      key.Binding
 	Context         key.Binding
@@ -160,6 +161,10 @@ func DefaultKeyMap() KeyMap {
 		ToggleHeatmap: key.NewBinding(
 			key.WithKeys("h"),
 			key.WithHelp("h", "heatmap"),
+		),
+		ToggleAI: key.NewBinding(
+			key.WithKeys("a"),
+			key.WithHelp("a", "AI assistant"),
 		),
 		ScrubLeft: key.NewBinding(
 			key.WithKeys("left"),
@@ -313,6 +318,7 @@ func (k KeyMap) HelpSectionsForIcons(ic theme.Icons) []overlays.HelpSection {
 				k.TracePivot,
 				k.Waterfall,
 				k.ToggleHeatmap,
+				k.ToggleAI,
 				k.ScrubLeft,
 				k.ScrubRight,
 				k.FilterExpr,

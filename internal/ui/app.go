@@ -12,12 +12,14 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/aminshahid573/tracepipe/internal/ai"
 	"github.com/aminshahid573/tracepipe/internal/config"
 	"github.com/aminshahid573/tracepipe/internal/filter"
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/parser"
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/theme"
+	"github.com/aminshahid573/tracepipe/internal/ui/components/aichat"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/diff"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/inspector"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/sparkline"
@@ -148,6 +150,23 @@ type Config struct {
 	// components, and overlays so the terminal's background shows through.
 	Transparent bool
 
+	// AI holds optional persisted [ai] settings loaded from config.toml.
+	// Stored lazily; startup never constructs fantasy or glamour instances.
+	AI config.AIConfig
+
+	// AIConfig optionally overrides AI provider settings directly (for tests).
+	AIConfig *ai.Config
+
+	// AIClient optionally injects a pre-built ai.Client (primarily for tests
+	// using stub fantasy.LanguageModel implementations).
+	AIClient *ai.Client
+
+	// AIGetenv overrides os.Getenv for AI API key template lookups.
+	AIGetenv func(string) string
+
+	// AISpinnerInterval overrides the single shared AI spinner tick interval.
+	AISpinnerInterval time.Duration
+
 	// ThemesDir overrides the directory for user custom theme *.toml files
 	// (primarily used by CLI wiring and tests). When empty, saves and deletes
 	// resolve config.DefaultThemesDir() inside async tea.Cmds.
@@ -255,6 +274,7 @@ type Model struct {
 	sparkline            sparkline.Model
 	heatmap              heatmapState
 	aiSidebarOpen        bool
+	ai                   aiState
 	batchInterval        time.Duration
 	batchPending         bool
 	batchGen             uint64
@@ -453,6 +473,7 @@ func NewModel(cfg Config) Model {
 		diffView:          diff.NewWithTheme(th),
 		sparkline:         sparkline.NewWithTheme(th),
 		heatmap:           newHeatmapState(th, tz.Location()),
+		ai:                newAIState(cfg, th),
 		batchInterval:     batchInterval,
 		sparklineInterval: sparklineInterval,
 		noticeDuration:    noticeDuration,
@@ -519,6 +540,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.preferencesOpen {
 			return m.updatePreferencesKey(msg)
 		}
+		if m.ai.setupOpen {
+			return m.updateAISetupKey(msg)
+		}
+		if m.ai.modelOpen {
+			return m.updateAIModelPickerKey(msg)
+		}
 		if m.themeEditorOpen {
 			return m.updateThemeEditorKey(msg)
 		}
@@ -554,6 +581,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if key.Matches(msg, m.keys.CommandPalette) {
 			return m, m.openCommandPalette()
+		}
+		if m.aiSidebarOpen && m.ai.focused {
+			return m.updateAISidebarKey(msg)
 		}
 		if m.diffActive() {
 			return m.updateDiffKey(msg)
@@ -593,6 +623,21 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if key.Matches(msg, m.keys.ToggleHeatmap) {
 			return m, m.toggleHeatmap()
+		}
+		if key.Matches(msg, m.keys.ToggleAI) {
+			return m, m.openAIEntry()
+		}
+		if m.aiSidebarOpen {
+			switch msg.String() {
+			case "M", "shift+m":
+				return m, m.openAIModelPicker()
+			case "ctrl+f":
+				return m, m.ToggleAIFullscreen()
+			case "tab":
+				if m.currentLayout().aiSplit {
+					return m, m.setAIFocused(true)
+				}
+			}
 		}
 		if key.Matches(msg, m.keys.Context) {
 			return m, m.openContext()
@@ -651,6 +696,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.closeHeatmap()
 				return m, nil
 			}
+			if m.aiSidebarOpen {
+				return m, m.SetAISidebarOpen(false)
+			}
 			return m, nil
 		}
 		if key.Matches(msg, m.keys.ScrubLeft) {
@@ -699,6 +747,15 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.preferencesOpen {
 			return m, nil
+		}
+		if m.ai.setupOpen {
+			return m, m.ai.setup.UpdateInput(msg)
+		}
+		if m.ai.modelOpen {
+			return m, m.ai.modelPicker.UpdateInput(msg)
+		}
+		if m.aiSidebarOpen && m.ai.focused {
+			return m, m.ai.chat.UpdateInput(msg)
 		}
 		if m.themeEditorOpen {
 			switch m.themeEditor.Stage() {
@@ -773,6 +830,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.ai.setupOpen {
+			return m, nil
+		}
+		if m.ai.modelOpen {
+			switch msg.Button {
+			case tea.MouseWheelUp:
+				m.ai.modelPicker.MoveUp()
+			case tea.MouseWheelDown:
+				m.ai.modelPicker.MoveDown()
+			}
+			return m, nil
+		}
 		if m.themeEditorOpen {
 			switch msg.Button {
 			case tea.MouseWheelUp:
@@ -829,6 +898,19 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			return m, nil
 		}
+		if m.aiSidebarOpen {
+			lay := m.currentLayout()
+			inSidebar := lay.aiOverlay || (lay.aiSplit && msg.X >= lay.aiSidebarX && msg.X < lay.aiSidebarX+lay.aiSidebarW)
+			if inSidebar {
+				switch msg.Button {
+				case tea.MouseWheelUp:
+					m.ai.chat.ScrollUp(aichat.DefaultWheelLines)
+				case tea.MouseWheelDown:
+					m.ai.chat.ScrollDown(aichat.DefaultWheelLines)
+				}
+				return m, nil
+			}
+		}
 		if m.diffActive() {
 			switch msg.Button {
 			case tea.MouseWheelUp:
@@ -859,12 +941,29 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseClickMsg:
-		if m.quitting || m.quitOpen || m.helpOpen || m.commandPaletteOpen || m.preferencesOpen || m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themeEditorOpen || m.themePickerOpen || m.exportOpen || msg.Button != tea.MouseLeft {
+		if m.quitting || m.quitOpen || m.helpOpen || m.commandPaletteOpen || m.preferencesOpen || m.ai.setupOpen || m.ai.modelOpen || m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themeEditorOpen || m.themePickerOpen || m.exportOpen || msg.Button != tea.MouseLeft {
 			return m, nil
 		}
 		lay := m.currentLayout()
+		if m.aiSidebarOpen {
+			inSidebar := msg.X >= lay.aiSidebarX && msg.X < lay.aiSidebarX+lay.aiSidebarW &&
+				msg.Y >= lay.aiSidebarY && msg.Y < lay.aiSidebarY+lay.aiSidebarH
+			if inSidebar {
+				cmd := m.setAIFocused(true)
+				if m.ai.chat.ContextChipHit(msg.X-lay.aiSidebarX, msg.Y-lay.aiSidebarY) {
+					m.ToggleAIContextPin()
+				}
+				return m, cmd
+			}
+			if lay.aiOverlay {
+				return m, nil
+			}
+			if m.ai.focused {
+				m.setAIFocused(false)
+			}
+		}
 		if lay.showHeatmap && m.heatmapCanInteract() && !m.searchOpen && !m.exprOpen &&
-			msg.X >= lay.marginX && msg.X < lay.marginX+lay.contentW &&
+			msg.X >= lay.marginX && msg.X < lay.marginX+lay.mainW &&
 			msg.Y >= lay.heatmapY && msg.Y < lay.heatmapY+lay.heatmapHeight {
 			if idx, ok := m.heatmap.comp.BucketAt(msg.X-lay.marginX, msg.Y-lay.heatmapY); ok {
 				m.selectHeatmapBucket(idx)
@@ -872,7 +971,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if lay.tableHeight > 0 &&
-			msg.X >= lay.marginX && msg.X < lay.marginX+lay.contentW &&
+			msg.X >= lay.marginX && msg.X < lay.marginX+lay.mainW &&
 			msg.Y >= lay.tableY && msg.Y < lay.tableY+lay.tableHeight {
 			if m.diffActive() {
 				m.diffView.ClickRow(msg.Y - lay.tableY)
@@ -901,6 +1000,8 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.themePicker.SetSize(m.width, m.height)
 		m.themeEditor.SetSize(m.width, m.height)
 		m.preferences.SetSize(m.width, m.height)
+		m.ai.setup.SetSize(m.width, m.height)
+		m.ai.modelPicker.SetSize(m.width, m.height)
 		m.export.SetSize(m.width, m.height)
 		m.commandPalette, _ = m.commandPalette.Update(msg)
 		m.help.SetSize(m.width, m.height)
@@ -1032,6 +1133,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case CustomThemeDeletedMsg:
 		return m.handleCustomThemeDeleted(msg)
 
+	case AIStreamEventsMsg:
+		return m.handleAIStreamEvents(msg)
+
+	case AISpinnerTickMsg:
+		return m.handleAISpinnerTick(msg)
+
 	case NoticeClearMsg:
 		if !m.quitting && msg.Gen == m.noticeGen {
 			m.notice = ""
@@ -1097,6 +1204,18 @@ func (m Model) View() tea.View {
 		}
 		if m.preferencesOpen {
 			v.SetContent(m.preferences.PlainText())
+			return v
+		}
+		if m.ai.setupOpen {
+			v.SetContent(m.ai.setup.PlainText())
+			return v
+		}
+		if m.ai.modelOpen {
+			v.SetContent(m.ai.modelPicker.PlainText())
+			return v
+		}
+		if m.aiSidebarOpen {
+			v.SetContent(m.ai.chat.PlainText())
 			return v
 		}
 		if m.themeEditorOpen {
@@ -1253,91 +1372,128 @@ func (m Model) View() tea.View {
 		}
 		return sidePad + row + sidePad
 	}
-	frameBlock := func(block string) string {
-		if lay.marginX <= 0 || block == "" {
-			return block
-		}
-		parts := strings.Split(block, "\n")
-		for i, p := range parts {
-			parts[i] = sidePad + p + sidePad
-		}
-		return strings.Join(parts, "\n")
+
+	mainW := lay.mainW
+	if mainW <= 0 {
+		mainW = lay.contentW
+	}
+	blankMainLine := m.theme.Chrome.BaseBG.Render(strings.Repeat(" ", mainW))
+
+	// Top header + separator rule always span the full contentW, even above
+	// the AI sidebar.
+	topRows := make([]string, 0, 2)
+	topRows = append(topRows, m.renderHeader(lay.contentW))
+	if lay.showHeaderRule {
+		topRows = append(topRows, m.renderHeaderRule(lay.contentW))
 	}
 
-	sections := make([]string, 0, 10)
-	lineCount := 0
-	if lay.marginY > 0 {
-		sections = append(sections, blankBgLine)
-		lineCount++
+	workH := lay.contentH - len(topRows)
+	if workH < 0 {
+		workH = 0
 	}
-	sections = append(sections, frameRow(m.renderHeader(lay.contentW)))
-	lineCount++
-	if lay.showHeaderRule {
-		sections = append(sections, frameRow(m.renderHeaderRule(lay.contentW)))
-		lineCount++
-	}
+	workRows := make([]string, 0, workH)
 	if lay.showHeatmap {
-		sections = append(sections, frameBlock(m.heatmap.comp.View()))
-		lineCount += lay.heatmapHeight
+		workRows = append(workRows, strings.Split(m.heatmap.comp.View(), "\n")...)
 	}
 	if lay.showTrace {
 		if m.diffActive() {
-			sections = append(sections, frameRow(m.renderDiffBar(lay.contentW)))
+			workRows = append(workRows, m.renderDiffBar(mainW))
 		} else if m.contextActive() {
-			sections = append(sections, frameRow(m.renderContextBar(lay.contentW)))
+			workRows = append(workRows, m.renderContextBar(mainW))
 		} else {
-			sections = append(sections, frameRow(m.renderTraceBar(lay.contentW)))
+			workRows = append(workRows, m.renderTraceBar(mainW))
 		}
-		lineCount++
 	}
+	modalBlocksInput := m.helpOpen || m.commandPaletteOpen || m.preferencesOpen || m.ai.setupOpen || m.ai.modelOpen || m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themeEditorOpen || m.themePickerOpen || m.exportOpen || m.quitOpen
 	if lay.showSearch {
-		bar, cursor := m.renderSearchBar(lay.contentW, lay.marginX, lay.searchY)
-		sections = append(sections, frameRow(bar))
-		lineCount++
-		if m.searchOpen && cursor != nil && !m.helpOpen && !m.commandPaletteOpen && !m.preferencesOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themeEditorOpen && !m.themePickerOpen && !m.exportOpen && !m.quitOpen {
+		bar, cursor := m.renderSearchBar(mainW, lay.marginX, lay.searchY)
+		workRows = append(workRows, bar)
+		if m.searchOpen && cursor != nil && !modalBlocksInput && !m.AIFocused() {
 			v.Cursor = cursor
 		}
 	}
 	if lay.showExpr {
-		bar, cursor := m.renderExprBar(lay.contentW, lay.marginX, lay.exprY)
-		sections = append(sections, frameRow(bar))
-		lineCount++
-		if m.exprOpen && cursor != nil && !m.helpOpen && !m.commandPaletteOpen && !m.preferencesOpen && !m.inspectorOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themeEditorOpen && !m.themePickerOpen && !m.exportOpen && !m.quitOpen {
+		bar, cursor := m.renderExprBar(mainW, lay.marginX, lay.exprY)
+		workRows = append(workRows, bar)
+		if m.exprOpen && cursor != nil && !modalBlocksInput && !m.AIFocused() {
 			v.Cursor = cursor
 		}
 	}
 	if lay.showError {
-		sections = append(sections, frameRow(renderSingleLineWithIcons("ingest error: "+m.ingestErr, lay.contentW, errStyle, m.theme.Icons)))
-		lineCount++
+		workRows = append(workRows, renderSingleLineWithIcons("ingest error: "+m.ingestErr, mainW, errStyle, m.theme.Icons))
 	}
 	if lay.showSources {
-		sections = append(sections, frameRow(renderSingleLineWithIcons("sources: "+strings.Join(m.sources, ", "), lay.contentW, mutedStyle, m.theme.Icons)))
-		lineCount++
+		workRows = append(workRows, renderSingleLineWithIcons("sources: "+strings.Join(m.sources, ", "), mainW, mutedStyle, m.theme.Icons))
 	}
 	if lay.tableHeight > 0 {
+		var body string
 		if m.diffActive() {
-			sections = append(sections, frameBlock(m.diffView.View()))
+			body = m.diffView.View()
 		} else if m.waterfallActive() {
-			sections = append(sections, frameBlock(m.waterfall.View()))
+			body = m.waterfall.View()
 		} else {
-			sections = append(sections, frameBlock(m.table.View()))
+			body = m.table.View()
 		}
-		lineCount += lay.tableHeight
+		if body != "" {
+			workRows = append(workRows, strings.Split(body, "\n")...)
+		}
 	}
 	if lay.showFooter {
-		sections = append(sections, frameRow(m.renderFooter(lay.contentW)))
-		lineCount++
+		workRows = append(workRows, m.renderFooter(mainW))
 	}
-	for lineCount < m.height {
+	for len(workRows) < workH {
+		workRows = append(workRows, blankMainLine)
+	}
+	if len(workRows) > workH {
+		workRows = workRows[:workH]
+	}
+
+	var aiOverlayBox string
+	var aiCursor *tea.Cursor
+	if lay.aiSplit {
+		sidebarBox, cur := m.ai.chat.RenderWithCursor(lay.aiSidebarX, lay.aiSidebarY)
+		sidebarLines := strings.Split(sidebarBox, "\n")
+		blankSidebarLine := m.theme.Chrome.BaseBG.Render(strings.Repeat(" ", lay.aiSidebarW))
+		gapStr := m.theme.Chrome.BaseBG.Render(strings.Repeat(" ", aiSidebarGap))
+		for i := 0; i < workH; i++ {
+			sb := blankSidebarLine
+			if i < len(sidebarLines) {
+				sb = sidebarLines[i]
+			}
+			workRows[i] = workRows[i] + gapStr + sb
+		}
+		if m.AIFocused() && cur != nil && !modalBlocksInput {
+			v.Cursor = cur
+		}
+	} else if lay.aiOverlay {
+		aiOverlayBox, aiCursor = m.ai.chat.RenderWithCursor(lay.aiSidebarX, lay.aiSidebarY)
+	}
+
+	sections := make([]string, 0, m.height)
+	if lay.marginY > 0 {
 		sections = append(sections, blankBgLine)
-		lineCount++
+	}
+	for _, row := range topRows {
+		sections = append(sections, frameRow(row))
+	}
+	for _, row := range workRows {
+		sections = append(sections, frameRow(row))
+	}
+	for len(sections) < m.height {
+		sections = append(sections, blankBgLine)
 	}
 
 	baseContent := strings.Join(sections, "\n")
-	if m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themeEditorOpen || m.themePickerOpen || m.preferencesOpen || m.exportOpen || m.commandPaletteOpen || m.helpOpen || m.quitOpen {
+	if lay.aiOverlay || m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themeEditorOpen || m.themePickerOpen || m.preferencesOpen || m.ai.setupOpen || m.ai.modelOpen || m.exportOpen || m.commandPaletteOpen || m.helpOpen || m.quitOpen {
 		v.Cursor = nil
 		layers := []*lipgloss.Layer{
 			lipgloss.NewLayer(baseContent).X(0).Y(0).Z(0),
+		}
+		if lay.aiOverlay && aiOverlayBox != "" {
+			layers = append(layers, lipgloss.NewLayer(aiOverlayBox).X(lay.aiSidebarX).Y(lay.aiSidebarY).Z(1))
+			if m.AIFocused() && aiCursor != nil && !modalBlocksInput {
+				v.Cursor = aiCursor
+			}
 		}
 		if m.inspectorOpen {
 			if box, ix, iy := m.inspector.Render(); box != "" {
@@ -1347,7 +1503,7 @@ func (m Model) View() tea.View {
 		if m.servicePickerOpen {
 			if pickerBox, px, py, pCur := m.servicePicker.Render(); pickerBox != "" {
 				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(1))
-				if !m.fieldPickerOpen && !m.themeEditorOpen && !m.themePickerOpen && !m.preferencesOpen && !m.exportOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
+				if !m.fieldPickerOpen && !m.themeEditorOpen && !m.themePickerOpen && !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.exportOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
 					v.Cursor = pCur
 				}
 			}
@@ -1355,7 +1511,7 @@ func (m Model) View() tea.View {
 		if m.fieldPickerOpen {
 			if pickerBox, px, py, pCur := m.fieldPicker.Render(); pickerBox != "" {
 				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(2))
-				if !m.themeEditorOpen && !m.themePickerOpen && !m.preferencesOpen && !m.exportOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
+				if !m.themeEditorOpen && !m.themePickerOpen && !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.exportOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
 					v.Cursor = pCur
 				}
 			}
@@ -1363,7 +1519,7 @@ func (m Model) View() tea.View {
 		if m.exportOpen {
 			if exportBox, ex, ey, eCur := m.export.Render(); exportBox != "" {
 				layers = append(layers, lipgloss.NewLayer(exportBox).X(ex).Y(ey).Z(2))
-				if !m.themeEditorOpen && !m.themePickerOpen && !m.preferencesOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && eCur != nil {
+				if !m.themeEditorOpen && !m.themePickerOpen && !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && eCur != nil {
 					v.Cursor = eCur
 				}
 			}
@@ -1371,7 +1527,7 @@ func (m Model) View() tea.View {
 		if m.themePickerOpen {
 			if pickerBox, px, py, pCur := m.themePicker.Render(); pickerBox != "" {
 				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(2))
-				if !m.themeEditorOpen && !m.preferencesOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
+				if !m.themeEditorOpen && !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
 					v.Cursor = pCur
 				}
 			}
@@ -1379,7 +1535,7 @@ func (m Model) View() tea.View {
 		if m.themeEditorOpen {
 			if edBox, ex, ey, eCur := m.themeEditor.Render(); edBox != "" {
 				layers = append(layers, lipgloss.NewLayer(edBox).X(ex).Y(ey).Z(3))
-				if !m.preferencesOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && eCur != nil {
+				if !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && eCur != nil {
 					v.Cursor = eCur
 				}
 			}
@@ -1387,6 +1543,22 @@ func (m Model) View() tea.View {
 		if m.preferencesOpen {
 			if prefBox, px, py := m.preferences.Render(); prefBox != "" {
 				layers = append(layers, lipgloss.NewLayer(prefBox).X(px).Y(py).Z(3))
+			}
+		}
+		if m.ai.setupOpen {
+			if setupBox, sx, sy, sCur := m.ai.setup.Render(); setupBox != "" {
+				layers = append(layers, lipgloss.NewLayer(setupBox).X(sx).Y(sy).Z(3))
+				if !m.ai.modelOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && sCur != nil {
+					v.Cursor = sCur
+				}
+			}
+		}
+		if m.ai.modelOpen {
+			if modBox, mx, my, mCur := m.ai.modelPicker.Render(); modBox != "" {
+				layers = append(layers, lipgloss.NewLayer(modBox).X(mx).Y(my).Z(3))
+				if !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && mCur != nil {
+					v.Cursor = mCur
+				}
 			}
 		}
 		if m.commandPaletteOpen {
@@ -1490,6 +1662,23 @@ func (m Model) footerHints() []footerHint {
 			{key: "esc", desc: "cancel"},
 			{key: "?", desc: "help"},
 			{key: "q", desc: "quit"},
+		}
+	}
+	if m.ai.setupOpen {
+		return []footerHint{
+			{key: ic.ArrowUp + "/" + ic.ArrowDown + "/tab", desc: "field"},
+			{key: ic.ArrowLeft + "/" + ic.ArrowRight, desc: "select"},
+			{key: "enter", desc: "apply"},
+			{key: "esc", desc: "cancel"},
+			{key: "ctrl+c", desc: "quit"},
+		}
+	}
+	if m.ai.modelOpen {
+		return []footerHint{
+			{key: ic.ArrowUp + "/" + ic.ArrowDown, desc: "choose"},
+			{key: "enter", desc: "switch"},
+			{key: "esc", desc: "cancel"},
+			{key: "ctrl+c", desc: "quit"},
 		}
 	}
 	if m.themeEditorOpen {
@@ -1903,7 +2092,7 @@ func (m Model) renderFooter(width int) string {
 	sepW := lipgloss.Width(sepText)
 	space := baseStyle.Render(" ")
 
-	if !m.quitOpen && !m.helpOpen && !m.commandPaletteOpen && !m.preferencesOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themeEditorOpen && !m.themePickerOpen && !m.exportOpen && !m.searchOpen && !m.exprOpen && m.notice != "" {
+	if !m.quitOpen && !m.helpOpen && !m.commandPaletteOpen && !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.servicePickerOpen && !m.fieldPickerOpen && !m.themeEditorOpen && !m.themePickerOpen && !m.exportOpen && !m.searchOpen && !m.exprOpen && m.notice != "" {
 		pad := ""
 		avail := width
 		if width >= 24 {
@@ -2434,6 +2623,9 @@ func (m *Model) setTheme(t theme.Theme) {
 	m.themePicker.SetTheme(t)
 	m.themeEditor.SetTheme(t)
 	m.preferences.SetTheme(t)
+	m.ai.chat.SetTheme(t)
+	m.ai.setup.SetTheme(t)
+	m.ai.modelPicker.SetTheme(t)
 	m.export.SetTheme(t)
 	m.commandPalette.SetTheme(t)
 	m.help.SetTheme(t)
@@ -3154,16 +3346,25 @@ func (m Model) currentLayout() screenLayout {
 	showBanner := m.diffActive() || m.contextActive() || m.traceActive()
 	showSearchBar := !m.diffActive() && !m.waterfallActive() && !m.contextActive() && (m.searchOpen || m.filter.search.Active())
 	showExprBar := !m.diffActive() && !m.waterfallActive() && !m.contextActive() && (m.exprOpen || m.filter.expr.Active())
-	return computeScreenLayoutWithOptions(m.width, m.height, m.heatmapDesired(), m.aiSidebarOpen, showBanner, showSearchBar, showExprBar, hasSources, hasErr)
+	return computeScreenLayoutWithAIOptions(m.width, m.height, m.heatmapDesired(), m.aiSidebarOpen, m.ai.fullscreen, showBanner, showSearchBar, showExprBar, hasSources, hasErr)
 }
 
 func (m *Model) resizeTable() {
 	lay := m.currentLayout()
+	mainW := lay.mainW
+	if mainW <= 0 {
+		mainW = lay.contentW
+	}
 	m.heatmap.comp.SetHideSummary(lay.hideHeatmapSummary)
-	m.heatmap.comp.SetWidth(lay.contentW)
-	m.table.SetSize(lay.contentW, lay.tableHeight)
-	m.waterfall.SetSize(lay.contentW, lay.tableHeight)
-	m.diffView.SetSize(lay.contentW, lay.tableHeight)
+	m.heatmap.comp.SetWidth(mainW)
+	m.table.SetSize(mainW, lay.tableHeight)
+	m.waterfall.SetSize(mainW, lay.tableHeight)
+	m.diffView.SetSize(mainW, lay.tableHeight)
+	if m.aiSidebarOpen {
+		m.ai.chat.SetOverlay(lay.aiOverlay)
+		m.ai.chat.SetFullscreen(lay.aiFullscreen)
+		m.ai.chat.SetSize(lay.aiSidebarW, lay.aiSidebarH)
+	}
 }
 
 func (m *Model) togglePause() tea.Cmd {
@@ -3385,24 +3586,31 @@ func (m *Model) syncSparkline() {
 
 func (m *Model) syncFromStore() bool {
 	if m.store == nil {
+		if m.aiSidebarOpen {
+			m.syncAIContext()
+		}
 		return false
 	}
 	if !m.eof {
 		m.syncSparkline()
 	}
-	if m.diffActive() {
-		return m.syncDiffStore(false)
+	var changed bool
+	switch {
+	case m.diffActive():
+		changed = m.syncDiffStore(false)
+	case m.contextActive():
+		changed = m.syncContextStore()
+	case m.traceActive():
+		changed = m.syncTraceStore()
+	case m.filterActive():
+		changed = m.syncFilteredStore()
+	default:
+		changed = m.syncUnfilteredStore()
 	}
-	if m.contextActive() {
-		return m.syncContextStore()
+	if m.aiSidebarOpen {
+		m.syncAIContext()
 	}
-	if m.traceActive() {
-		return m.syncTraceStore()
-	}
-	if m.filterActive() {
-		return m.syncFilteredStore()
-	}
-	return m.syncUnfilteredStore()
+	return changed
 }
 
 func (m *Model) syncUnfilteredStore() bool {
@@ -3719,6 +3927,7 @@ func (m Model) openQuitDialog() (tea.Model, tea.Cmd) {
 func (m Model) initiateQuit() (tea.Model, tea.Cmd) {
 	m.quitting = true
 	m.quitOpen = false
+	m.cancelAIStream(false)
 	m.closeExportDialog()
 	m.clearNotice()
 	m.batchPending = false
@@ -3770,6 +3979,9 @@ func (m Model) updateWaterfallKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.help.SetSize(m.width, m.height)
 		m.help.ResetScroll()
 		return m, nil
+
+	case key.Matches(msg, m.keys.ToggleAI):
+		return m, m.openAIEntry()
 
 	case key.Matches(msg, m.keys.Confirm):
 		if entry, ok := m.waterfall.SelectedEntry(); ok {

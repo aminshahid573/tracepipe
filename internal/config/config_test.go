@@ -319,3 +319,92 @@ func TestResolveThemesDir(t *testing.T) {
 		}
 	})
 }
+
+func TestAIConfigPersistenceAndValidation(t *testing.T) {
+	t.Run("omits [ai] section when empty", func(t *testing.T) {
+		raw := string(Format(Default()))
+		if strings.Contains(raw, "[ai]") {
+			t.Fatalf("empty AI config should omit [ai] section:\n%s", raw)
+		}
+	})
+
+	t.Run("round-trips valid [ai] config atomically", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config.toml")
+		want := Config{
+			Theme:         "deckard",
+			ContextRadius: 7,
+			TimeZone:      TimeZoneUTC,
+			Transparent:   true,
+			AI: AIConfig{
+				Provider:  "openai",
+				Model:     "gpt-4.1-mini",
+				APIKeyEnv: "$OPENAI_API_KEY",
+				BaseURL:   "https://api.openai.com/v1",
+				RedactSet: true,
+				Redact:    true,
+			},
+		}
+		if err := Save(path, want); err != nil {
+			t.Fatalf("Save err = %v", err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatalf("ReadFile err = %v", err)
+		}
+		if !strings.Contains(string(data), "[ai]") {
+			t.Fatalf("expected [ai] section in formatted TOML:\n%s", data)
+		}
+		got := Load(path)
+		if got != want {
+			t.Fatalf("Load() = %+v, want %+v", got, want)
+		}
+	})
+
+	t.Run("rejects plaintext api keys and ignores unknown sections", func(t *testing.T) {
+		raw := strings.Join([]string{
+			`theme = "nostromo"`,
+			`[unknown]`,
+			`provider = "openai"`,
+			`theme = "ignored"`,
+			`[ai]`,
+			`provider = "gemini"`,
+			`model = "gemini-2.5-flash"`,
+			`api_key_env = "sk-plaintext-secret-1234"`,
+			`base_url = "ftp://bad.example.com"`,
+			`redact = false`,
+			`[other]`,
+			`provider = "anthropic"`,
+			`model = "should-be-ignored"`,
+		}, "\n")
+		got := Parse([]byte(raw))
+		if got.Theme != "nostromo" {
+			t.Fatalf("Theme = %q, want nostromo", got.Theme)
+		}
+		if got.AI.Provider != "google" || got.AI.Model != "gemini-2.5-flash" {
+			t.Fatalf("AI provider/model = %q/%q, want google/gemini-2.5-flash", got.AI.Provider, got.AI.Model)
+		}
+		if got.AI.APIKeyEnv != "" {
+			t.Fatalf("plaintext api_key_env should be rejected, got %q", got.AI.APIKeyEnv)
+		}
+		if got.AI.BaseURL != "" {
+			t.Fatalf("non-http base_url should be rejected, got %q", got.AI.BaseURL)
+		}
+		if !got.AI.RedactSet || got.AI.Redact {
+			t.Fatalf("RedactSet/Redact = %v/%v, want true/false", got.AI.RedactSet, got.AI.Redact)
+		}
+
+		// Formatting must also strip plaintext keys if set programmatically.
+		formatted := string(Format(Config{
+			ContextRadius: DefaultContextRadius,
+			TimeZone:      TimeZoneLocal,
+			AI: AIConfig{
+				Provider:  "openai",
+				APIKeyEnv: "sk-live-never-persist",
+			},
+		}))
+		if strings.Contains(formatted, "sk-live") || strings.Contains(formatted, "api_key_env") {
+			t.Fatalf("Format persisted plaintext api key:\n%s", formatted)
+		}
+	})
+}

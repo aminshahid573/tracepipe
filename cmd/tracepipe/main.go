@@ -330,6 +330,7 @@ func runTUI(cfg cliConfig, deps runtimeDeps, customThemes []theme.Theme, themesD
 		ContextRadius: userCfg.ContextRadius,
 		TimeZone:      userCfg.TimeZone,
 		Transparent:   userCfg.Transparent,
+		AI:            userCfg.AI,
 		ThemesDir:     themesDir,
 		CustomThemes:  customThemes,
 	})

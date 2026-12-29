@@ -6,6 +6,13 @@ import (
 )
 
 func TestRedactAllCategories(t *testing.T) {
+	fakeOpenAI := strings.Join([]string{"sk", "proj", "ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"}, "-")
+	fakeAnthropic := strings.Join([]string{"sk", "ant", "api03", "abcdefghijklmnopqrstuvwxyz1234567890"}, "-")
+	fakeGoogle := strings.Join([]string{"AIza", "SyFakeTestFixtureKey000000000000000"}, "")
+	fakeOpenRouter := strings.Join([]string{"sk", "or", "v1", "1234567890abcdef1234567890abcdef123456"}, "-")
+	fakeGitHub := strings.Join([]string{"ghp", "abcdefghijklmnopqrstuvwxyz0123456789"}, "_")
+	fakeAWS := strings.Join([]string{"AKIA", "IOSFODNN7EXAMPLE"}, "")
+
 	tests := []struct {
 		name     string
 		input    string
@@ -15,37 +22,37 @@ func TestRedactAllCategories(t *testing.T) {
 	}{
 		{
 			name:     "OpenAI API key",
-			input:    "upstream error with key sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456",
+			input:    "upstream error with key " + fakeOpenAI,
 			wantSub:  "[REDACTED:API_KEY]",
-			wantGone: []string{"sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456"},
+			wantGone: []string{fakeOpenAI},
 			wantCat:  CategoryAPIKey,
 		},
 		{
 			name:     "Anthropic API key",
-			input:    "failed auth sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890",
+			input:    "failed auth " + fakeAnthropic,
 			wantSub:  "[REDACTED:API_KEY]",
-			wantGone: []string{"sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890"},
+			wantGone: []string{fakeAnthropic},
 			wantCat:  CategoryAPIKey,
 		},
 		{
 			name:     "Google API key",
-			input:    "key=AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe",
+			input:    "key=" + fakeGoogle,
 			wantSub:  "[REDACTED:API_KEY]",
-			wantGone: []string{"AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe"},
+			wantGone: []string{fakeGoogle},
 			wantCat:  CategoryAPIKey,
 		},
 		{
 			name:     "OpenRouter API key",
-			input:    "token sk-or-v1-1234567890abcdef1234567890abcdef123456",
+			input:    "token " + fakeOpenRouter,
 			wantSub:  "[REDACTED:API_KEY]",
-			wantGone: []string{"sk-or-v1-1234567890abcdef1234567890abcdef123456"},
+			wantGone: []string{fakeOpenRouter},
 			wantCat:  CategoryAPIKey,
 		},
 		{
 			name:     "GitHub and AWS keys",
-			input:    "ghp_abcdefghijklmnopqrstuvwxyz0123456789 and AKIAIOSFODNN7EXAMPLE",
+			input:    fakeGitHub + " and " + fakeAWS,
 			wantSub:  "[REDACTED:API_KEY]",
-			wantGone: []string{"ghp_abcdefghijklmnopqrstuvwxyz0123456789", "AKIAIOSFODNN7EXAMPLE"},
+			wantGone: []string{fakeGitHub, fakeAWS},
 			wantCat:  CategoryAPIKey,
 		},
 		{
