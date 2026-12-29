@@ -557,6 +557,9 @@ func (m *Model) FinishAssistant(finalText, rawErr string) {
 // explicit completion timestamp (used for deterministic response time/clock
 // footer tests).
 func (m *Model) FinishAssistantAt(finalText, rawErr string, completedAt time.Time) {
+	if completedAt.IsZero() {
+		completedAt = time.Now()
+	}
 	it := m.activeAssistantItem()
 	if it == nil {
 		if finalText == "" && strings.TrimSpace(rawErr) == "" {
@@ -564,7 +567,38 @@ func (m *Model) FinishAssistantAt(finalText, rawErr string, completedAt time.Tim
 		}
 		it = m.BeginAssistant()
 	}
-	if it.Content == "" && finalText != "" {
+	// If a mid-turn pill opened a fresh continuation placeholder that never
+	// received any text, thinking, or error, drop the empty placeholder and
+	// restore the completion footer on the preceding commentary segment.
+	if it.isContinuation && strings.TrimSpace(it.Content) == "" && strings.TrimSpace(it.Thinking) == "" && strings.TrimSpace(rawErr) == "" {
+		m.removeItem(it)
+		for i := len(m.items) - 1; i >= 0; i-- {
+			prev := m.items[i]
+			if prev.Kind == KindUser {
+				break
+			}
+			if prev.Kind == KindAssistant && (strings.TrimSpace(prev.Content) != "" || strings.TrimSpace(prev.Thinking) != "") {
+				prev.SuppressFooter = false
+				prev.CompletedAt = completedAt
+				if !prev.StartedAt.IsZero() {
+					if d := completedAt.Sub(prev.StartedAt); d >= 0 {
+						prev.Duration = d
+					}
+				}
+				if prev.ModelName == "" {
+					prev.ModelName = m.header.Model
+				}
+				if prev.ProviderName == "" {
+					prev.ProviderName = providerDisplayName(m.header.Provider)
+				}
+				prev.version++
+				break
+			}
+		}
+		m.SyncRender()
+		return
+	}
+	if !it.isContinuation && it.Content == "" && finalText != "" {
 		it.Content = finalText
 	}
 	if it.ThinkingActive {
@@ -573,10 +607,8 @@ func (m *Model) FinishAssistantAt(finalText, rawErr string, completedAt time.Tim
 			it.ThinkingDuration = completedAt.Sub(it.ThinkingStartedAt)
 		}
 	}
-	if completedAt.IsZero() {
-		completedAt = time.Now()
-	}
 	it.Streaming = false
+	it.SuppressFooter = false
 	it.CompletedAt = completedAt
 	if !it.StartedAt.IsZero() {
 		if d := completedAt.Sub(it.StartedAt); d >= 0 {
@@ -656,18 +688,27 @@ func providerDisplayName(raw string) string {
 	return strings.TrimSpace(raw)
 }
 
-// AppendToolBadge appends a compact tool-call pill placeholder (for M10.3
-// tools and tests).
+// AppendToolBadge appends a compact tool-call pill.
 func (m *Model) AppendToolBadge(name, args string, running bool) *MessageItem {
-	return m.AppendToolBadgeWithMeta(name, args, "", running)
+	return m.AppendToolBadgeWithID("", name, args, "", running)
 }
 
 // AppendToolBadgeWithMeta appends a compact tool-call pill with an optional
 // right-side metadata summary (e.g. "11 logs").
 func (m *Model) AppendToolBadgeWithMeta(name, args, meta string, running bool) *MessageItem {
+	return m.AppendToolBadgeWithID("", name, args, meta, running)
+}
+
+// AppendToolBadgeWithID appends a compact tool-call pill using an explicit
+// tool call ID (falling back to an auto-generated ID when empty), maintaining
+// strict chronological placement relative to streaming assistant commentary.
+func (m *Model) AppendToolBadgeWithID(id, name, args, meta string, running bool) *MessageItem {
 	m.nextID++
+	if strings.TrimSpace(id) == "" {
+		id = fmt.Sprintf("tool-%d", m.nextID)
+	}
 	it := &MessageItem{
-		ID:       fmt.Sprintf("tool-%d", m.nextID),
+		ID:       id,
 		Kind:     KindTool,
 		ToolName: name,
 		ToolArgs: args,
@@ -675,7 +716,7 @@ func (m *Model) AppendToolBadgeWithMeta(name, args, meta string, running bool) *
 		Running:  running,
 		version:  1,
 	}
-	m.items = append(m.items, it)
+	m.insertChronologicalPill(it)
 	m.SyncRender()
 	return it
 }
@@ -689,8 +730,9 @@ func (m *Model) UpdateToolBadge(id string, failed bool, detail string) {
 // UpdateToolBadgeWithMeta updates an existing tool pill's completion state,
 // inline meta label (e.g. "11 logs"), and expandable detail text.
 func (m *Model) UpdateToolBadgeWithMeta(id string, failed bool, meta, detail string) {
-	for _, it := range m.items {
-		if it.ID == id && it.Kind == KindTool {
+	for i := len(m.items) - 1; i >= 0; i-- {
+		it := m.items[i]
+		if it.Kind == KindTool && it.ID == id {
 			it.Running = false
 			it.Failed = failed
 			if meta != "" {
@@ -704,18 +746,125 @@ func (m *Model) UpdateToolBadgeWithMeta(id string, failed bool, meta, detail str
 	}
 }
 
-// AppendActionPill appends a compact UI action pill placeholder (for M10.3).
+// AppendActionPill appends a compact UI action pill (e.g.
+// "opened waterfall #76f3cc…b0").
 func (m *Model) AppendActionPill(text string) *MessageItem {
+	return m.AppendActionPillWithKind("", text)
+}
+
+// AppendActionPillWithKind appends a compact UI action pill tagged with its
+// whitelisted action kind, placed chronologically relative to streaming
+// assistant commentary.
+func (m *Model) AppendActionPillWithKind(kind, text string) *MessageItem {
 	m.nextID++
 	it := &MessageItem{
 		ID:         fmt.Sprintf("action-%d", m.nextID),
 		Kind:       KindAction,
+		ActionKind: kind,
 		ActionText: text,
 		version:    1,
 	}
-	m.items = append(m.items, it)
+	m.insertChronologicalPill(it)
 	m.SyncRender()
 	return it
+}
+
+// MarkActionUndone marks an existing UI action pill as undone after the user
+// steps back with esc.
+func (m *Model) MarkActionUndone(id string) bool {
+	if id == "" {
+		return false
+	}
+	for i := len(m.items) - 1; i >= 0; i-- {
+		it := m.items[i]
+		if it.Kind == KindAction && it.ID == id {
+			if !it.ActionUndone {
+				it.ActionUndone = true
+				it.version++
+				m.SyncRender()
+			}
+			return true
+		}
+	}
+	return false
+}
+
+// insertChronologicalPill inserts a tool or action pill in exact chronological
+// order relative to an active streaming assistant turn:
+//   - If the active streaming assistant item is still empty, insert the pill
+//     directly before that empty placeholder so subsequent text streams below.
+//   - If the active streaming assistant item already has commentary/thinking,
+//     finalize that commentary segment (suppressing its premature footer),
+//     append the pill after it, and begin a new active streaming assistant
+//     placeholder beneath the pill so follow-up text renders below the pill.
+//   - If no assistant stream is active, append the pill at the end.
+func (m *Model) insertChronologicalPill(it *MessageItem) {
+	active := m.activeAssistantItem()
+	if active == nil {
+		m.items = append(m.items, it)
+		return
+	}
+
+	isEmpty := strings.TrimSpace(active.Content) == "" && strings.TrimSpace(active.Thinking) == ""
+	if isEmpty {
+		idx := m.indexOfItem(active)
+		if idx >= 0 {
+			m.items = append(m.items, nil)
+			copy(m.items[idx+1:], m.items[idx:])
+			m.items[idx] = it
+			return
+		}
+		m.items = append(m.items, it)
+		return
+	}
+
+	// Finalize commentary segment before inserting the pill and start a new
+	// streaming assistant continuation below the pill.
+	if active.ThinkingActive {
+		active.ThinkingActive = false
+		if !active.ThinkingStartedAt.IsZero() && active.ThinkingDuration == 0 {
+			active.ThinkingDuration = time.Since(active.ThinkingStartedAt)
+		}
+	}
+	active.Streaming = false
+	active.SuppressFooter = true
+	active.version++
+
+	m.items = append(m.items, it)
+
+	m.nextID++
+	startedAt := active.StartedAt
+	if startedAt.IsZero() {
+		startedAt = time.Now()
+	}
+	cont := &MessageItem{
+		ID:             fmt.Sprintf("assistant-%d", m.nextID),
+		Kind:           KindAssistant,
+		Streaming:      true,
+		ModelName:      active.ModelName,
+		ProviderName:   active.ProviderName,
+		StartedAt:      startedAt,
+		isContinuation: true,
+		version:        1,
+	}
+	m.items = append(m.items, cont)
+}
+
+func (m *Model) indexOfItem(target *MessageItem) int {
+	for i := len(m.items) - 1; i >= 0; i-- {
+		if m.items[i] == target {
+			return i
+		}
+	}
+	return -1
+}
+
+func (m *Model) removeItem(target *MessageItem) {
+	idx := m.indexOfItem(target)
+	if idx < 0 {
+		return
+	}
+	m.items = append(m.items[:idx], m.items[idx+1:]...)
 }
 
 // ClearMessages clears the conversation history.

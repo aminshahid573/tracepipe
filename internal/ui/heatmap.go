@@ -466,6 +466,9 @@ func (m *Model) applyHeatmapResult(snap store.HeatmapSnapshot) {
 	}
 	m.heatmap.pending = false
 	m.heatmap.comp.SetSnapshot(snap)
+	if m.aiSidebarOpen && m.heatmap.selectedBucket >= 0 {
+		m.syncAIContext()
+	}
 }
 
 func (m *Model) jumpToSelectedHeatmapBucket() tea.Cmd {

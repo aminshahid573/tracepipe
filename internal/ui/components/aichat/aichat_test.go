@@ -194,7 +194,10 @@ func TestVirtualizedListScrollingBadgesAndNoViewReRender(t *testing.T) {
 		t.Fatal("expected tool badge to expand")
 	}
 	m.SyncRender()
-	m.AppendActionPill("opened waterfall #76f3cc…b0")
+	pill := m.AppendActionPillWithKind("open_waterfall", "opened waterfall #76f3cc…b0")
+	if !m.MarkActionUndone(pill.ID) {
+		t.Fatal("expected MarkActionUndone to mark action pill undone")
+	}
 
 	if m.TotalLines() <= 18 {
 		t.Fatalf("expected many virtualized lines, got %d", m.TotalLines())
@@ -568,5 +571,73 @@ func TestMultilineTextareaAndCrushFullscreenSidebar(t *testing.T) {
 				t.Fatalf("Transparent mode emitted background SGR in fullscreen Crush view")
 			}
 		})
+	}
+}
+
+func TestChronologicalToolAndActionPillsBetweenCommentaryAndFinalAnswer(t *testing.T) {
+	th := theme.Default(true)
+	m := NewWithTheme(th)
+	m.SetSize(60, 30)
+	m.SetHeader(HeaderMeta{
+		Configured: true,
+		Provider:   "openai",
+		Model:      "gpt-6.2-sol",
+		Locality:   "cloud",
+		Redacted:   true,
+	})
+
+	// Case 1: commentary -> tool pill -> action pill -> final answer.
+	m.AppendUser("Why did checkout fail?")
+	m.BeginAssistantWithMeta("OpenAI", "gpt-6.2-sol", time.Now())
+	m.AppendAssistantDelta("Let me inspect the slow checkout waterfall.")
+	m.AppendToolBadgeWithID("call_1", "waterfall", "76f3cc95", "", true)
+	m.AppendActionPillWithKind("open_waterfall", "opened waterfall #76f3…b0")
+	m.UpdateToolBadgeWithMeta("call_1", false, "3 spans", "")
+	m.AppendAssistantDelta("Payment timed out on `sp-slow-pay` after 669ms.")
+	m.FinishAssistant("Let me inspect the slow checkout waterfall.Payment timed out on `sp-slow-pay` after 669ms.", "")
+
+	items := m.Items()
+	if len(items) != 5 {
+		t.Fatalf("items len = %d, want 5 (user, commentary, tool, action, final)", len(items))
+	}
+	wantKinds := []ItemKind{KindUser, KindAssistant, KindTool, KindAction, KindAssistant}
+	for i, wk := range wantKinds {
+		if items[i].Kind != wk {
+			t.Fatalf("items[%d].Kind = %d, want %d", i, items[i].Kind, wk)
+		}
+	}
+	if !items[1].SuppressFooter || items[4].SuppressFooter {
+		t.Fatalf("expected SuppressFooter on commentary only: commentary=%v final=%v", items[1].SuppressFooter, items[4].SuppressFooter)
+	}
+
+	plain := ingest.StripControl(m.View())
+	idxComment := strings.Index(plain, "Let me inspect the slow checkout waterfall.")
+	idxTool := strings.Index(plain, "✓ waterfall(76f3cc95)")
+	idxAction := strings.Index(plain, "→ opened waterfall #76f3…b0")
+	idxFinal := strings.Index(plain, "Payment timed out on")
+	idxFooter := strings.Index(plain, "◇ gpt-6.2-sol")
+	if !(idxComment >= 0 && idxComment < idxTool && idxTool < idxAction && idxAction < idxFinal && idxFinal < idxFooter) {
+		t.Fatalf("expected strict chronological order (comment=%d < tool=%d < action=%d < final=%d < footer=%d):\n%s",
+			idxComment, idxTool, idxAction, idxFinal, idxFooter, plain)
+	}
+	if strings.Count(plain, "◇ gpt-6.2-sol") != 1 {
+		t.Fatalf("expected exactly one model footer for the turn:\n%s", plain)
+	}
+
+	// Case 2: commentary -> tool pill -> NO follow-up text -> FinishAssistant must not duplicate commentary.
+	m2 := NewWithTheme(th)
+	m2.SetSize(60, 24)
+	m2.AppendUser("Open waterfall")
+	m2.BeginAssistantWithMeta("OpenAI", "gpt-6.2-sol", time.Now())
+	m2.AppendAssistantDelta("Opening waterfall now.")
+	m2.AppendActionPillWithKind("open_waterfall", "opened waterfall #76f3…b0")
+	m2.FinishAssistant("Opening waterfall now.", "")
+
+	plain2 := ingest.StripControl(m2.View())
+	if strings.Count(plain2, "Opening waterfall now.") != 1 {
+		t.Fatalf("commentary was duplicated when no trailing text arrived:\n%s", plain2)
+	}
+	if !strings.Contains(plain2, "◇ gpt-6.2-sol") {
+		t.Fatalf("expected restored footer on commentary when no trailing text arrived:\n%s", plain2)
 	}
 }

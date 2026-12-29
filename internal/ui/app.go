@@ -681,6 +681,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, cmd
 		}
 		if key.Matches(msg, m.keys.Back) {
+			if !m.ai.streaming && m.hasAIUndo() {
+				return m, m.undoLastAIAction()
+			}
 			if m.heatmapCanInteract() && m.heatmap.selectedBucket >= 0 {
 				m.clearHeatmapSelection(true)
 				return m, nil
@@ -1135,6 +1138,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case AIStreamEventsMsg:
 		return m.handleAIStreamEvents(msg)
+
+	case AIActionMsg:
+		return m.handleAIAction(msg)
 
 	case AISpinnerTickMsg:
 		return m.handleAISpinnerTick(msg)
@@ -3992,6 +3998,9 @@ func (m Model) updateWaterfallKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case key.Matches(msg, m.keys.Back):
+		if !m.ai.streaming && m.hasAIUndo() {
+			return m, m.undoLastAIAction()
+		}
 		if m.trace != nil && m.trace.enteredViaWaterfall {
 			cmd := m.exitTraceView()
 			return m, cmd

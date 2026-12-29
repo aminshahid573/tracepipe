@@ -86,13 +86,15 @@ type MessageItem struct {
 	ThinkingExpanded  bool
 
 	// Assistant response metadata (rendered as Crush-style footer rule).
-	ModelName    string
-	ProviderName string
-	StartedAt    time.Time
-	CompletedAt  time.Time
-	Duration     time.Duration
+	ModelName      string
+	ProviderName   string
+	StartedAt      time.Time
+	CompletedAt    time.Time
+	Duration       time.Duration
+	SuppressFooter bool // true for intermediate commentary segments split before a tool/action pill
+	isContinuation bool // true for assistant items created after a mid-turn tool/action pill
 
-	// Tool badge state (compact pill ready for M10.3 tools).
+	// Tool badge state (compact pill for read-only & UI action tools).
 	ToolName string
 	ToolArgs string
 	ToolMeta string
@@ -100,8 +102,10 @@ type MessageItem struct {
 	Failed   bool
 	Expanded bool
 
-	// Action pill state (placeholder ready for M10.3 UI actions).
-	ActionText string
+	// Action pill state rendered when an AI UI action fires.
+	ActionKind   string
+	ActionText   string
+	ActionUndone bool
 
 	// Incremental rendering cache state.
 	version          uint64
@@ -268,7 +272,7 @@ func (it *MessageItem) SyncRender(width int, fullFooter bool, loc *time.Location
 	case KindTool:
 		it.cachedLines = renderToolItem(it, width, th, st, spinFrame)
 	case KindAction:
-		it.cachedLines = renderActionItem(it.ActionText, width, th, st)
+		it.cachedLines = renderActionItem(it, width, th, st)
 	}
 
 	it.cachedWidth = width
@@ -352,7 +356,7 @@ func renderAssistantItem(it *MessageItem, width int, fullFooter bool, loc *time.
 		lines = append(lines, renderErrorCard(it, width, th, st)...)
 	}
 
-	if !it.Streaming && it.ModelName != "" && (strings.TrimSpace(it.Content) != "" || strings.TrimSpace(it.Thinking) != "") {
+	if !it.Streaming && !it.SuppressFooter && it.ModelName != "" && (strings.TrimSpace(it.Content) != "" || strings.TrimSpace(it.Thinking) != "") {
 		lines = append(lines, renderAssistantFooter(it, width, fullFooter, loc, th, st))
 	}
 
@@ -660,12 +664,12 @@ func renderToolItem(it *MessageItem, width int, th theme.Theme, st Styles, spinF
 	return lines
 }
 
-func renderActionItem(actionText string, width int, th theme.Theme, st Styles) []string {
+func renderActionItem(it *MessageItem, width int, th theme.Theme, st Styles) []string {
 	arrow := th.Icons.Arrow
 	if arrow == "" {
 		arrow = "->"
 	}
-	clean := sanitizeOneLine(actionText)
+	clean := sanitizeOneLine(it.ActionText)
 	if th.IsASCII() {
 		clean = sanitizeNonASCII(clean)
 	}
@@ -680,9 +684,27 @@ func renderActionItem(actionText string, width int, th theme.Theme, st Styles) [
 	if budget < 1 {
 		budget = width
 	}
-	text := fmt.Sprintf("%s %s", arrow, clean)
+	dot := " · "
+	if th.IsASCII() {
+		dot = " - "
+	}
+	mainText := fmt.Sprintf("%s %s", arrow, clean)
+	var body string
+	if it.ActionUndone {
+		suffix := dot + "undone"
+		sw := lipgloss.Width(suffix)
+		if lipgloss.Width(mainText)+sw <= budget {
+			body = st.ToolMeta.Render(mainText) + st.ToolMeta.Render(suffix)
+		} else if budget-sw >= 6 {
+			body = st.ToolMeta.Render(th.Icons.Truncate(mainText, budget-sw)) + st.ToolMeta.Render(suffix)
+		} else {
+			body = st.ToolMeta.Render(th.Icons.Truncate(mainText+suffix, budget))
+		}
+	} else {
+		body = st.ActionPill.Render(th.Icons.Truncate(mainText, budget))
+	}
 	pill := st.ToolSurface.Render(pillL) +
-		st.ActionPill.Render(th.Icons.Truncate(text, budget)) +
+		body +
 		st.ToolSurface.Render(pillR)
 	return []string{padLine(pill, width, st.PanelBG)}
 }

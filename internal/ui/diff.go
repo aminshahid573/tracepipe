@@ -152,6 +152,9 @@ func (m *Model) openDiff() tea.Cmd {
 	m.invalidateHeatmap()
 	m.resizeTable()
 	m.syncDiffStore(true)
+	if m.aiSidebarOpen {
+		m.syncAIContext()
+	}
 	return nil
 }
 
@@ -261,6 +264,9 @@ func (m Model) updateDiffKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.openAIEntry()
 
 	case key.Matches(msg, m.keys.Back):
+		if !m.ai.streaming && m.hasAIUndo() {
+			return m, m.undoLastAIAction()
+		}
 		return m, m.exitDiffView()
 
 	case key.Matches(msg, m.keys.Confirm):

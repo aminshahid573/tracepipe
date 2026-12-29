@@ -387,6 +387,9 @@ func (m Model) updateContextKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case key.Matches(msg, m.keys.Back):
+		if !m.ai.streaming && m.hasAIUndo() {
+			return m, m.undoLastAIAction()
+		}
 		cmd := m.exitContextView()
 		return m, cmd
 

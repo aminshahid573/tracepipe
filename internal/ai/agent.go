@@ -12,12 +12,13 @@ import (
 )
 
 // ToolRegistry holds typed fantasy.AgentTool implementations registered for an
-// AI client. M10.1 provides this registration hook; concrete read-only and UI
-// action tools are registered in M10.3.
+// AI client. When strictWhitelist is enabled (via NewStrictToolRegistry),
+// Register rejects any tool not in TracePipe's non-destructive whitelist.
 type ToolRegistry struct {
-	mu    sync.RWMutex
-	tools []fantasy.AgentTool
-	index map[string]int
+	mu              sync.RWMutex
+	strictWhitelist bool
+	tools           []fantasy.AgentTool
+	index           map[string]int
 }
 
 // NewToolRegistry creates an empty ToolRegistry.
@@ -27,8 +28,29 @@ func NewToolRegistry() *ToolRegistry {
 	}
 }
 
+// NewStrictToolRegistry creates an empty ToolRegistry that enforces
+// IsAllowedTool on every Register call, rejecting any mutating or unknown tool.
+func NewStrictToolRegistry() *ToolRegistry {
+	return &ToolRegistry{
+		strictWhitelist: true,
+		index:           make(map[string]int),
+	}
+}
+
+// StrictWhitelist reports whether r enforces TracePipe's non-destructive tool
+// whitelist on Register.
+func (r *ToolRegistry) StrictWhitelist() bool {
+	if r == nil {
+		return false
+	}
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.strictWhitelist
+}
+
 // Register adds a fantasy.AgentTool to the registry. It rejects nil tools,
-// empty tool names, and duplicate names.
+// empty tool names, duplicate names, and (when strict whitelist is enabled)
+// any tool outside IsAllowedTool.
 func (r *ToolRegistry) Register(tool fantasy.AgentTool) error {
 	if tool == nil {
 		return &Error{
@@ -46,6 +68,12 @@ func (r *ToolRegistry) Register(tool fantasy.AgentTool) error {
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.strictWhitelist && !IsAllowedTool(name) {
+		return &Error{
+			Kind:    ErrorKindInvalidConfig,
+			Message: fmt.Sprintf("AI tool %q is not in the non-destructive tool whitelist", name),
+		}
+	}
 	if r.index == nil {
 		r.index = make(map[string]int)
 	}
@@ -118,12 +146,17 @@ func (r *ToolRegistry) Names() []string {
 }
 
 // StreamRequest describes a single streaming turn against a fantasy.Agent.
+//
+// Tools, when non-empty, overrides the client's ToolRegistry for this turn and
+// is always validated against IsAllowedTool (rejecting any mutating or
+// non-whitelisted tool).
 type StreamRequest struct {
 	Prompt       string
 	Messages     []fantasy.Message
 	Context      *ContextInput
 	SystemPrompt string
 	MaxSteps     int
+	Tools        []fantasy.AgentTool
 }
 
 // StreamCallbacks receives streaming events from fantasy.Agent.Stream.
@@ -376,6 +409,14 @@ func (c *Client) Stream(ctx context.Context, req StreamRequest, cb StreamCallbac
 	tools := c.tools.Tools()
 	maxRetries := c.maxRetries
 	c.mu.Unlock()
+
+	if len(req.Tools) > 0 {
+		if err := ValidateToolWhitelist(req.Tools); err != nil {
+			return &StreamResult{Metadata: meta}, ClassifyError(err, meta.Provider, meta.Model)
+		}
+		tools = make([]fantasy.AgentTool, len(req.Tools))
+		copy(tools, req.Tools)
+	}
 
 	systemPrompt := strings.TrimSpace(req.SystemPrompt)
 	if systemPrompt == "" {

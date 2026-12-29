@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -38,6 +39,7 @@ const (
 	aiEventTextDelta
 	aiEventToolCall
 	aiEventToolResult
+	aiEventAction
 	aiEventDone
 )
 
@@ -47,8 +49,10 @@ type aiStreamEvent struct {
 	toolID   string
 	toolName string
 	toolArgs string
+	toolMeta string
 	toolErr  bool
 	toolOut  string
+	action   ai.Action
 	res      *ai.StreamResult
 	err      error
 }
@@ -97,6 +101,8 @@ type aiState struct {
 	spinnerInterval time.Duration
 	spinGen         uint64
 	spinPending     bool
+
+	undoStack []aiUndoEntry
 }
 
 func aiConfigFromPersisted(pc config.AIConfig) (ai.Config, bool) {
@@ -476,10 +482,28 @@ func (m *Model) captureBurstContextPayload() {
 	var b strings.Builder
 	fmt.Fprintf(&b, "Burst window: %s to %s\n", bucket.Start.UTC().Format(time.RFC3339), bucket.End.UTC().Format(time.RFC3339))
 	if len(bucket.CountsByLevel) > 0 {
-		fmt.Fprintf(&b, "Levels: %v\n", bucket.CountsByLevel)
+		keys := make([]string, 0, len(bucket.CountsByLevel))
+		for k := range bucket.CountsByLevel {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, len(keys))
+		for i, k := range keys {
+			parts[i] = fmt.Sprintf("%s=%d", k, bucket.CountsByLevel[k])
+		}
+		fmt.Fprintf(&b, "Levels: %s\n", strings.Join(parts, " "))
 	}
 	if len(bucket.CountsByService) > 0 {
-		fmt.Fprintf(&b, "Services: %v\n", bucket.CountsByService)
+		keys := make([]string, 0, len(bucket.CountsByService))
+		for k := range bucket.CountsByService {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, len(keys))
+		for i, k := range keys {
+			parts[i] = fmt.Sprintf("%s=%d", k, bucket.CountsByService[k])
+		}
+		fmt.Fprintf(&b, "Services: %s\n", strings.Join(parts, " "))
 	}
 	if len(bucket.SampleTraceIDs) > 0 {
 		fmt.Fprintf(&b, "Sample traces: %s\n", strings.Join(bucket.SampleTraceIDs, ", "))
@@ -516,14 +540,25 @@ func (m Model) buildWaterfallContextText() string {
 		return ""
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Waterfall trace_id=%s events=%d errors=%d\n", m.trace.id, len(m.trace.entries), m.trace.errorCnt)
+	fmt.Fprintf(&b, "Waterfall trace_id=%s events=%d errors=%d", m.trace.id, len(m.trace.entries), m.trace.errorCnt)
+	if m.trace.slow {
+		fmt.Fprintf(&b, " [SLOW >p95:%s]", formatTraceSpan(m.trace.slowP95))
+	}
+	b.WriteByte('\n')
 	limit := len(m.trace.entries)
 	if limit > 50 {
 		limit = 50
 	}
 	for i := 0; i < limit; i++ {
 		e := m.trace.entries[i].Entry
-		fmt.Fprintf(&b, "%s svc=%s span=%s dur=%s msg=%s\n", e.Level.String(), e.Service, e.SpanID, e.Duration, e.Message)
+		fmt.Fprintf(&b, "%s service=%s span_id=%s", e.Level.String(), e.Service, e.SpanID)
+		if e.ParentSpanID != "" {
+			fmt.Fprintf(&b, " parent_span_id=%s", e.ParentSpanID)
+		}
+		if e.HasDuration {
+			fmt.Fprintf(&b, " duration=%s", e.Duration)
+		}
+		fmt.Fprintf(&b, " msg=%s\n", e.Message)
 	}
 	return b.String()
 }
@@ -708,6 +743,9 @@ func (m Model) updateAISidebarKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.cancelAIStream(true)
 			return m, nil
 		}
+		if m.hasAIUndo() {
+			return m, m.undoLastAIAction()
+		}
 		if m.ai.fullscreen {
 			// On wide terminals where split mode fits, esc exits fullscreen
 			// back to the 40-col split sidebar. On narrow terminals (< 110),
@@ -787,6 +825,61 @@ func (m Model) updateAISidebarKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m, m.ai.chat.UpdateInput(msg)
 }
 
+// currentAIViewName returns the canonical name of the currently active left
+// pane view: "main", "trace", "waterfall", "diff", or "context".
+func (m Model) currentAIViewName() string {
+	switch {
+	case m.diffActive():
+		return "diff"
+	case m.contextActive():
+		return "context"
+	case m.waterfallActive():
+		return "waterfall"
+	case m.traceActive():
+		return "trace"
+	default:
+		return "main"
+	}
+}
+
+// buildAIViewStateContext builds a compact, deterministic view-state summary
+// describing where the user currently is (view, active filter expression,
+// selected trace ID) so the model knows when to call return_to_main or other
+// view-aware UI actions.
+func (m Model) buildAIViewStateContext() string {
+	viewName := m.currentAIViewName()
+
+	activeFilter := "none"
+	if m.filter.expr.Active() {
+		activeFilter = sanitizeInline(m.filter.expr.Raw())
+	} else if summary := m.activeFilterSummary(); summary != "" {
+		activeFilter = summary
+	}
+
+	selectedTrace := "none"
+	switch {
+	case m.diffActive():
+		selectedTrace = fmt.Sprintf("%s vs %s", sanitizeInline(m.diff.idA), sanitizeInline(m.diff.idB))
+	case m.contextActive() && m.context.scope == ContextScopeTrace && m.context.scopeValue != "":
+		selectedTrace = sanitizeInline(m.context.scopeValue)
+	case m.waterfallActive() || m.traceActive():
+		if m.trace != nil && m.trace.id != "" {
+			selectedTrace = sanitizeInline(m.trace.id)
+		}
+	default:
+		if entry, ok := m.table.SelectedEntry(); ok && entry.Entry.TraceID != "" {
+			selectedTrace = sanitizeInline(entry.Entry.TraceID)
+		}
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "UI state: view=%s active_filter=%s selected_trace_id=%s", viewName, activeFilter, selectedTrace)
+	if m.HeatmapActive() {
+		fmt.Fprintf(&b, " heatmap=%s/%s", m.HeatmapMode(), m.HeatmapResolution())
+	}
+	return b.String()
+}
+
 func (m *Model) startAIStream(prompt string) tea.Cmd {
 	m.cancelAIStream(false)
 
@@ -808,13 +901,22 @@ func (m *Model) startAIStream(prompt string) tea.Cmd {
 	m.ai.chat.AppendUser(prompt)
 	m.ai.chat.BeginAssistantWithMeta(provName, meta.Model, time.Now())
 
-	var ctxIn *ai.ContextInput
-	if strings.TrimSpace(m.ai.ctxText) != "" {
-		ctxIn = &ai.ContextInput{
-			Source: m.ai.ctxSource,
-			Text:   m.ai.ctxText,
-		}
+	viewName := m.currentAIViewName()
+	viewStateLine := m.buildAIViewStateContext()
+	ctxSource := m.ai.ctxSource
+	if ctxSource == "" {
+		ctxSource = "view:" + viewName
 	}
+	ctxBody := viewStateLine
+	if trimmed := strings.TrimSpace(m.ai.ctxText); trimmed != "" {
+		ctxBody = viewStateLine + "\n\n" + trimmed
+	}
+	ctxIn := &ai.ContextInput{
+		Source: ctxSource,
+		Text:   ctxBody,
+	}
+
+	sysPrompt := ai.DefaultSystemPrompt() + fmt.Sprintf("\n\nCurrent UI view: %s.", viewName)
 
 	client := m.ensureAIClient()
 	streamCtx, cancel := context.WithCancel(m.ctx)
@@ -827,10 +929,29 @@ func (m *Model) startAIStream(prompt string) tea.Cmd {
 
 	m.syncAIHeader()
 
+	// Build strict whitelisted per-turn read-only + UI action tools backed by an
+	// immutable snapshot so background tool calls never touch ui.Model directly.
+	runner := m.newAIToolRunner(func(act ai.Action) bool {
+		select {
+		case ch <- aiStreamEvent{kind: aiEventAction, action: act}:
+			return true
+		case <-streamCtx.Done():
+			return false
+		}
+	})
+	toolReg := ai.NewStrictToolRegistry()
+	redactOpt := ai.WithToolRedactFunc(func() bool {
+		return client.Metadata().Redacted
+	})
+	_ = ai.RegisterReadOnlyTools(toolReg, runner, redactOpt)
+	_ = ai.RegisterUIActionTools(toolReg, runner, redactOpt)
+
 	req := ai.StreamRequest{
-		Prompt:   prompt,
-		Messages: history,
-		Context:  ctxIn,
+		Prompt:       prompt,
+		Messages:     history,
+		Context:      ctxIn,
+		SystemPrompt: sysPrompt,
+		Tools:        toolReg.Tools(),
 	}
 
 	launchCmd := launchAIStreamCmd(streamCtx, client, req, ch, gen)
@@ -905,6 +1026,7 @@ func (m Model) handleAIStreamEvents(msg AIStreamEventsMsg) (tea.Model, tea.Cmd) 
 	}
 
 	finished := false
+	var actionCmds []tea.Cmd
 	for _, ev := range msg.Events {
 		switch ev.kind {
 		case aiEventReasoningStart:
@@ -920,10 +1042,18 @@ func (m Model) handleAIStreamEvents(msg AIStreamEventsMsg) (tea.Model, tea.Cmd) 
 			m.ai.chat.AppendAssistantDelta(ev.delta)
 
 		case aiEventToolCall:
-			m.ai.chat.AppendToolBadge(ev.toolName, ev.toolArgs, true)
+			args := formatCompactToolArgs(ev.toolName, ev.toolArgs)
+			m.ai.chat.AppendToolBadgeWithID(ev.toolID, ev.toolName, args, "", true)
 
 		case aiEventToolResult:
-			m.ai.chat.UpdateToolBadge(ev.toolID, ev.toolErr, ev.toolOut)
+			m.ai.chat.UpdateToolBadgeWithMeta(ev.toolID, ev.toolErr, ev.toolMeta, ev.toolOut)
+
+		case aiEventAction:
+			nextModel, actCmd := m.handleAIAction(AIActionMsg{Gen: msg.Gen, Action: ev.action})
+			m = nextModel.(Model)
+			if actCmd != nil {
+				actionCmds = append(actionCmds, actCmd)
+			}
 
 		case aiEventDone:
 			finished = true
@@ -956,10 +1086,22 @@ func (m Model) handleAIStreamEvents(msg AIStreamEventsMsg) (tea.Model, tea.Cmd) 
 	}
 
 	m.syncAIHeader()
-	if finished || m.ai.streamCh == nil {
-		return m, nil
+	var cmds []tea.Cmd
+	cmds = append(cmds, actionCmds...)
+	if !finished && m.ai.streamCh != nil {
+		cmds = append(cmds, waitAIStreamCmd(m.ctx, m.ai.streamCh, m.ai.streamGen))
+		if spin := m.ensureAISpinnerClock(); spin != nil {
+			cmds = append(cmds, spin)
+		}
 	}
-	return m, batchCmds(waitAIStreamCmd(m.ctx, m.ai.streamCh, m.ai.streamGen), m.ensureAISpinnerClock())
+	switch len(cmds) {
+	case 0:
+		return m, nil
+	case 1:
+		return m, cmds[0]
+	default:
+		return m, tea.Batch(cmds...)
+	}
 }
 
 func (m Model) handleAISpinnerTick(msg AISpinnerTickMsg) (tea.Model, tea.Cmd) {
@@ -1029,10 +1171,26 @@ func launchAIStreamCmd(
 					return nil
 				},
 				OnToolResult: func(result fantasy.ToolResultContent) error {
+					var (
+						failed bool
+						detail string
+					)
+					switch out := result.Result.(type) {
+					case fantasy.ToolResultOutputContentError:
+						failed = true
+						if out.Error != nil {
+							detail = out.Error.Error()
+						}
+					case fantasy.ToolResultOutputContentText:
+						detail = out.Text
+					}
 					send(aiStreamEvent{
 						kind:     aiEventToolResult,
 						toolID:   result.ToolCallID,
 						toolName: result.ToolName,
+						toolMeta: result.ClientMetadata,
+						toolErr:  failed,
+						toolOut:  detail,
 					})
 					return nil
 				},

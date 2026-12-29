@@ -177,6 +177,9 @@ func (m *Model) openWaterfall() {
 		m.trace.slowDur, _ = tr.EffectiveDuration()
 		m.waterfall.SetTraceWithAnchor(m.trace.tree, anchorSeq)
 		m.updateWaterfallEmptyText()
+		if m.aiSidebarOpen {
+			m.syncAIContext()
+		}
 		return
 	}
 
