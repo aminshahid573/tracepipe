@@ -95,7 +95,17 @@ var providerSpecs = []ProviderSpec{
 		DefaultLocal:     false,
 		DefaultAPIKeyEnv: "$OPENROUTER_API_KEY",
 		DefaultModel:     "anthropic/claude-sonnet-5.6",
-		SuggestedModels:  []string{"anthropic/claude-sonnet-5.6", "anthropic/claude-opus-5.6", "openai/gpt-6.2-sol", "openai/gpt-6.3-astra", "google/gemini-4-neon", "google/gemini-3.8-flash"},
+		SuggestedModels: []string{
+			"anthropic/claude-sonnet-5.6",
+			"anthropic/claude-opus-5.6",
+			"openai/gpt-6.2-sol",
+			"openai/gpt-6.3-astra",
+			"google/gemini-4-neon",
+			"google/gemini-3.8-flash",
+			"nvidia/nemotron-3.5-super-vl:free",
+			"prime-intellect/intellect-4:free",
+			"langchain/raven-1:free",
+		},
 	},
 	{
 		ID:              ProviderOllama,
