@@ -9,40 +9,43 @@ import (
 )
 
 const (
-	paletteCmdSearch             = "search"
-	paletteCmdFilterExpr         = "filter_expr"
-	paletteCmdToggleDebug        = "toggle_debug"
-	paletteCmdToggleInfo         = "toggle_info"
-	paletteCmdToggleWarn         = "toggle_warn"
-	paletteCmdToggleError        = "toggle_error"
-	paletteCmdErrorsOnly         = "errors_only"
-	paletteCmdServices           = "services"
-	paletteCmdTracePivot         = "trace_pivot"
-	paletteCmdWaterfall          = "waterfall"
-	paletteCmdToggleHeatmap      = "toggle_heatmap"
-	paletteCmdHeatmapMode        = "heatmap_mode"
-	paletteCmdHeatmapResolution  = "heatmap_resolution"
-	paletteCmdToggleAI           = "toggle_ai_sidebar"
-	paletteCmdToggleAIFullscreen = "toggle_ai_fullscreen"
-	paletteCmdAISetup            = "ai_setup"
-	paletteCmdAIModel            = "ai_model"
-	paletteCmdInspect            = "inspect"
-	paletteCmdPause              = "pause"
-	paletteCmdCopyLine           = "copy_line"
-	paletteCmdCopyTrace          = "copy_trace"
-	paletteCmdCopyTraceMarkdown  = "copy_trace_markdown"
-	paletteCmdExport             = "export"
-	paletteCmdPinField           = "pin_field"
-	paletteCmdNextError          = "next_error"
-	paletteCmdPrevError          = "prev_error"
-	paletteCmdContext            = "context"
-	paletteCmdMarkTrace          = "mark_trace"
-	paletteCmdDiffTraces         = "diff_traces"
-	paletteCmdThemes             = "themes"
-	paletteCmdPreferences        = "preferences"
-	paletteCmdToggleBackground   = "toggle_background"
-	paletteCmdHelp               = "help"
-	paletteCmdQuit               = "quit"
+	paletteCmdSearch               = "search"
+	paletteCmdFilterExpr           = "filter_expr"
+	paletteCmdNLFilter             = "nl_filter"
+	paletteCmdToggleDebug          = "toggle_debug"
+	paletteCmdToggleInfo           = "toggle_info"
+	paletteCmdToggleWarn           = "toggle_warn"
+	paletteCmdToggleError          = "toggle_error"
+	paletteCmdErrorsOnly           = "errors_only"
+	paletteCmdServices             = "services"
+	paletteCmdTracePivot           = "trace_pivot"
+	paletteCmdWaterfall            = "waterfall"
+	paletteCmdToggleHeatmap        = "toggle_heatmap"
+	paletteCmdHeatmapMode          = "heatmap_mode"
+	paletteCmdHeatmapResolution    = "heatmap_resolution"
+	paletteCmdToggleAI             = "toggle_ai_sidebar"
+	paletteCmdToggleAIFullscreen   = "toggle_ai_fullscreen"
+	paletteCmdAISetup              = "ai_setup"
+	paletteCmdAIModel              = "ai_model"
+	paletteCmdInspect              = "inspect"
+	paletteCmdPause                = "pause"
+	paletteCmdCopyLine             = "copy_line"
+	paletteCmdCopyTrace            = "copy_trace"
+	paletteCmdCopyTraceMarkdown    = "copy_trace_markdown"
+	paletteCmdCopyIncidentReport   = "copy_incident_report"
+	paletteCmdExportIncidentReport = "export_incident_report"
+	paletteCmdExport               = "export"
+	paletteCmdPinField             = "pin_field"
+	paletteCmdNextError            = "next_error"
+	paletteCmdPrevError            = "prev_error"
+	paletteCmdContext              = "context"
+	paletteCmdMarkTrace            = "mark_trace"
+	paletteCmdDiffTraces           = "diff_traces"
+	paletteCmdThemes               = "themes"
+	paletteCmdPreferences          = "preferences"
+	paletteCmdToggleBackground     = "toggle_background"
+	paletteCmdHelp                 = "help"
+	paletteCmdQuit                 = "quit"
 )
 
 // CommandPaletteOpen reports whether the floating command palette modal is open.
@@ -71,6 +74,7 @@ func (m Model) paletteCommands() []overlays.PaletteCommand {
 	return []overlays.PaletteCommand{
 		{ID: paletteCmdSearch, Name: "Search Logs", Shortcut: "/"},
 		{ID: paletteCmdFilterExpr, Name: "Filter Expression", Shortcut: "f"},
+		{ID: paletteCmdNLFilter, Name: "Filter from Description", Shortcut: "/?"},
 		{ID: paletteCmdToggleDebug, Name: "Toggle DEBUG Level", Shortcut: "1"},
 		{ID: paletteCmdToggleInfo, Name: "Toggle INFO Level", Shortcut: "2"},
 		{ID: paletteCmdToggleWarn, Name: "Toggle WARN Level", Shortcut: "3"},
@@ -91,6 +95,8 @@ func (m Model) paletteCommands() []overlays.PaletteCommand {
 		{ID: paletteCmdCopyLine, Name: "Copy Line", Shortcut: "y"},
 		{ID: paletteCmdCopyTrace, Name: "Copy Trace", Shortcut: "Y"},
 		{ID: paletteCmdCopyTraceMarkdown, Name: "Copy Trace as Markdown"},
+		{ID: paletteCmdCopyIncidentReport, Name: "Copy Incident Report (Markdown)"},
+		{ID: paletteCmdExportIncidentReport, Name: "Export Incident Report (.md)"},
 		{ID: paletteCmdExport, Name: "Export JSONL", Shortcut: "x"},
 		{ID: paletteCmdPinField, Name: "Pin Field Column", Shortcut: "p"},
 		{ID: paletteCmdNextError, Name: "Next Error", Shortcut: "n"},
@@ -187,6 +193,9 @@ func (m Model) executePaletteCommand(id string) (tea.Model, tea.Cmd) {
 			m.editCancel = nil
 		}
 		return m, m.openExpr()
+
+	case paletteCmdNLFilter:
+		return m, m.openNLFilter("")
 
 	case paletteCmdToggleDebug:
 		if !m.canUseStreamFilters() {
@@ -325,6 +334,14 @@ func (m Model) executePaletteCommand(id string) (tea.Model, tea.Cmd) {
 
 	case paletteCmdCopyTraceMarkdown:
 		return m, m.copySelectedTraceMarkdown()
+
+	case paletteCmdCopyIncidentReport:
+		return m, m.copyIncidentReportMarkdown()
+
+	case paletteCmdExportIncidentReport:
+		m.inspectorOpen = false
+		m.dismissInlineInputs()
+		return m, m.openIncidentExportDialog()
 
 	case paletteCmdExport:
 		if m.diffActive() {

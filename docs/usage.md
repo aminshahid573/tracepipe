@@ -95,6 +95,8 @@ Compare two traces side by side (for example, a fast request against a slow or f
 - `y`: copy the selected line to the clipboard via OSC 52 (sanitized JSON, or raw text when raw view is active in the inspector).
 - `Y`: copy the active or selected trace as chronological JSONL via OSC 52 (sanitized, capped at `1 MiB` on whole-entry boundaries).
 - `ctrl+p` -> **Copy Trace as Markdown**: immediately copy the active or selected trace as a sanitized GitHub-flavored Markdown table via OSC 52 (capped at `1 MiB` on whole-row boundaries).
+- `ctrl+p` -> **Copy Incident Report (Markdown)**: manual user action that copies the latest AI root-cause summary combined with the active or selected trace waterfall as sanitized GitHub-flavored Markdown via OSC 52 (capped at `1 MiB` on whole-row boundaries).
+- `ctrl+p` -> **Export Incident Report (.md)**: manual user action that opens the overwrite-safe export dialog (`tracepipe-incident-*.md` default) to write the combined AI root-cause summary and trace waterfall as sanitized Markdown without silently overwriting existing files.
 - `x`: open the JSONL export dialog for the current view (filtered stream, paused snapshot, trace, waterfall, or context). Defaults to a timestamped `tracepipe-export-*.jsonl` filename. Existing files are never overwritten silently; TracePipe prompts for explicit confirmation before replacing a file.
 
 ## Transparent background
@@ -116,6 +118,23 @@ Press `h` in the main table (or `ctrl+p` → **Toggle Heatmap**) to show a compa
 - Automatically hidden in WATERFALL and DIFF and restored on return. On small terminals it auto-hides when width < 80 or when fewer than 12 log rows would remain.
 
 ![Heatmap service mode](screenshots/14-heatmap-service.png)
+
+## AI assistant, natural-language filters, and `tracepipe ask`
+
+Press `a` (or `ctrl+p` → **Toggle AI Sidebar**) to open the Crush-style AI diagnosis sidebar (40-column split on wide terminals, full-screen overlay under 110 columns). Zero-config startup never loads AI or makes network calls; setup appears only when you open AI or run `tracepipe ask`.
+
+- **Providers & redaction**: supports OpenAI, Google Gemini, Anthropic, and OpenRouter using `$ENV_VAR` key templates (never plaintext keys in `config.toml`), plus local Ollama and LM Studio endpoints. Cloud calls redact API keys, JWTs, auth headers, passwords, emails, and IP addresses by default and wrap untrusted log data in `<untrusted_log_data>` framing within a 32 KB budget. Switch models at runtime with `M` (or `ctrl+o` in the sidebar).
+- **Natural language → native filter (`/?`)**: press `/` then `?` followed by a description and `enter` (or `ctrl+p` → **Filter from Description**) to translate plain English such as `postgres errors over 500ms` into TracePipe's native filter expression (`svc:postgres lvl:error duration>500ms`). Every generated expression is validated with TracePipe's filter parser and shown in a confirmation modal where you can review or edit it before pressing `enter` to apply (`esc` cancels without changing filters).
+- **One-key incident export**: run `ctrl+p` → **Copy Incident Report (Markdown)** or **Export Incident Report (.md)** to package the latest AI root-cause summary and selected trace waterfall together as sanitized GitHub-flavored Markdown. Export and clipboard actions are strictly manual user actions and are never exposed as AI tools.
+- **Headless `tracepipe ask`**: diagnose logs non-interactively over stdin, files, or globs:
+
+```sh
+cat app.log | tracepipe ask "why did checkout fail?" --md
+tracepipe ask "explain slow checkout" --trace 76f3cc95 app.log --json | jq .
+tracepipe ask "preview redaction" --redact "/var/log/app/*.log"
+```
+
+See [docs/headless-cli.md](headless-cli.md) for the `tracepipe ask` flags, `--json` schema, and exit codes.
 
 ## Headless filtering (`filter` and `--no-tui`)
 

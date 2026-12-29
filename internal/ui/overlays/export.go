@@ -45,6 +45,7 @@ type Export struct {
 	theme            theme.Theme
 	input            textinput.Model
 	stage            ExportStage
+	title            string
 	titleInfo        string
 	summary          string
 	errText          string
@@ -120,7 +121,23 @@ func (e *Export) SetSize(termW, termH int) {
 // Open initializes the export dialog in path-input mode prefilled with
 // defaultPath, clears prior errors/confirmation state, and focuses the input.
 func (e *Export) Open(defaultPath, titleInfo, summary string) tea.Cmd {
+	return e.OpenWithTitle(exportDialogTitle, exportInputSuggest, defaultPath, titleInfo, summary)
+}
+
+// OpenWithTitle initializes the export dialog with a custom title and input
+// placeholder (for example, Markdown incident report export) while preserving
+// identical overwrite-confirmation and validation behavior.
+func (e *Export) OpenWithTitle(title, placeholder, defaultPath, titleInfo, summary string) tea.Cmd {
 	e.stage = ExportStageInput
+	e.title = sanitizeLine(title)
+	if e.title == "" {
+		e.title = exportDialogTitle
+	}
+	if ph := sanitizeLine(placeholder); ph != "" {
+		e.input.Placeholder = ph
+	} else {
+		e.input.Placeholder = exportInputSuggest
+	}
 	e.titleInfo = sanitizeLine(titleInfo)
 	e.summary = sanitizeLine(summary)
 	e.errText = ""
@@ -130,6 +147,13 @@ func (e *Export) Open(defaultPath, titleInfo, summary string) tea.Cmd {
 	e.input.SetValue(sanitizeLine(defaultPath))
 	e.input.CursorEnd()
 	return e.input.Focus()
+}
+
+func (e Export) dialogTitle() string {
+	if e.title != "" {
+		return e.title
+	}
+	return exportDialogTitle
 }
 
 // Close blurs the text input and clears transient in-flight state.
@@ -250,7 +274,7 @@ func (e *Export) SelectCancel() {
 // PlainText renders an unstyled summary for zero-size fallback views.
 func (e Export) PlainText() string {
 	var b strings.Builder
-	b.WriteString(exportDialogTitle)
+	b.WriteString(e.dialogTitle())
 	if e.titleInfo != "" {
 		fmt.Fprintf(&b, " (%s)", e.titleInfo)
 	}
@@ -361,7 +385,7 @@ func (e Export) renderPathInput() (string, int, int, *tea.Cursor) {
 	}
 
 	return RenderDialog(e.theme, lay, DialogSpec{
-		Title:       exportDialogTitle,
+		Title:       e.dialogTitle(),
 		TitleInfo:   e.titleInfo,
 		InputLine:   inputLine,
 		InputCursor: inCur,
@@ -422,7 +446,7 @@ func (e Export) renderOverwriteConfirm() (string, int, int, *tea.Cursor) {
 	}
 
 	return RenderDialog(e.theme, lay, DialogSpec{
-		Title:     exportDialogTitle,
+		Title:     e.dialogTitle(),
 		TitleInfo: e.titleInfo,
 		BodyLines: body,
 		Hints:     hints,

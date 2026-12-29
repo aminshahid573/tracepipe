@@ -348,6 +348,10 @@ type Model struct {
 	exportSource            exportSource
 	exportGen               uint64
 	exportCancel            context.CancelFunc
+	nlFilterOpen            bool
+	nlFilter                overlays.NLFilter
+	nlFilterGen             uint64
+	nlFilterCancel          context.CancelFunc
 	commandPaletteOpen      bool
 	commandPalette          overlays.CommandPalette
 	helpOpen                bool
@@ -488,6 +492,7 @@ func NewModel(cfg Config) Model {
 		themeEditor:       overlays.NewThemeEditorWithTheme(th),
 		preferences:       overlays.NewPreferencesWithTheme(th),
 		export:            overlays.NewExportWithTheme(th),
+		nlFilter:          overlays.NewNLFilterWithTheme(th),
 		commandPalette:    overlays.NewCommandPaletteWithTheme(th),
 		help:              overlays.NewHelpWithTheme(th, keys.HelpSectionsForIcons(th.Icons)),
 		quit:              overlays.NewQuitWithTheme(th),
@@ -545,6 +550,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if m.ai.modelOpen {
 			return m.updateAIModelPickerKey(msg)
+		}
+		if m.nlFilterOpen {
+			return m.updateNLFilterKey(msg)
 		}
 		if m.themeEditorOpen {
 			return m.updateThemeEditorKey(msg)
@@ -757,6 +765,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.ai.modelOpen {
 			return m, m.ai.modelPicker.UpdateInput(msg)
 		}
+		if m.nlFilterOpen {
+			return m, m.nlFilter.UpdateInput(msg)
+		}
 		if m.aiSidebarOpen && m.ai.focused {
 			return m, m.ai.chat.UpdateInput(msg)
 		}
@@ -843,6 +854,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case tea.MouseWheelDown:
 				m.ai.modelPicker.MoveDown()
 			}
+			return m, nil
+		}
+		if m.nlFilterOpen {
 			return m, nil
 		}
 		if m.themeEditorOpen {
@@ -944,7 +958,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 
 	case tea.MouseClickMsg:
-		if m.quitting || m.quitOpen || m.helpOpen || m.commandPaletteOpen || m.preferencesOpen || m.ai.setupOpen || m.ai.modelOpen || m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themeEditorOpen || m.themePickerOpen || m.exportOpen || msg.Button != tea.MouseLeft {
+		if m.quitting || m.quitOpen || m.helpOpen || m.commandPaletteOpen || m.preferencesOpen || m.ai.setupOpen || m.ai.modelOpen || m.nlFilterOpen || m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themeEditorOpen || m.themePickerOpen || m.exportOpen || msg.Button != tea.MouseLeft {
 			return m, nil
 		}
 		lay := m.currentLayout()
@@ -1005,6 +1019,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.preferences.SetSize(m.width, m.height)
 		m.ai.setup.SetSize(m.width, m.height)
 		m.ai.modelPicker.SetSize(m.width, m.height)
+		m.nlFilter.SetSize(m.width, m.height)
 		m.export.SetSize(m.width, m.height)
 		m.commandPalette, _ = m.commandPalette.Update(msg)
 		m.help.SetSize(m.width, m.height)
@@ -1127,6 +1142,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ExportResultMsg:
 		return m.handleExportResult(msg)
 
+	case NLFilterResultMsg:
+		return m.handleNLFilterResult(msg)
+
 	case ConfigSavedMsg:
 		return m.handleConfigSaved(msg)
 
@@ -1218,6 +1236,10 @@ func (m Model) View() tea.View {
 		}
 		if m.ai.modelOpen {
 			v.SetContent(m.ai.modelPicker.PlainText())
+			return v
+		}
+		if m.nlFilterOpen {
+			v.SetContent(m.nlFilter.PlainText())
 			return v
 		}
 		if m.aiSidebarOpen {
@@ -1410,7 +1432,7 @@ func (m Model) View() tea.View {
 			workRows = append(workRows, m.renderTraceBar(mainW))
 		}
 	}
-	modalBlocksInput := m.helpOpen || m.commandPaletteOpen || m.preferencesOpen || m.ai.setupOpen || m.ai.modelOpen || m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themeEditorOpen || m.themePickerOpen || m.exportOpen || m.quitOpen
+	modalBlocksInput := m.helpOpen || m.commandPaletteOpen || m.preferencesOpen || m.ai.setupOpen || m.ai.modelOpen || m.nlFilterOpen || m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themeEditorOpen || m.themePickerOpen || m.exportOpen || m.quitOpen
 	if lay.showSearch {
 		bar, cursor := m.renderSearchBar(mainW, lay.marginX, lay.searchY)
 		workRows = append(workRows, bar)
@@ -1490,7 +1512,7 @@ func (m Model) View() tea.View {
 	}
 
 	baseContent := strings.Join(sections, "\n")
-	if lay.aiOverlay || m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themeEditorOpen || m.themePickerOpen || m.preferencesOpen || m.ai.setupOpen || m.ai.modelOpen || m.exportOpen || m.commandPaletteOpen || m.helpOpen || m.quitOpen {
+	if lay.aiOverlay || m.inspectorOpen || m.servicePickerOpen || m.fieldPickerOpen || m.themeEditorOpen || m.themePickerOpen || m.preferencesOpen || m.ai.setupOpen || m.ai.modelOpen || m.nlFilterOpen || m.exportOpen || m.commandPaletteOpen || m.helpOpen || m.quitOpen {
 		v.Cursor = nil
 		layers := []*lipgloss.Layer{
 			lipgloss.NewLayer(baseContent).X(0).Y(0).Z(0),
@@ -1509,7 +1531,7 @@ func (m Model) View() tea.View {
 		if m.servicePickerOpen {
 			if pickerBox, px, py, pCur := m.servicePicker.Render(); pickerBox != "" {
 				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(1))
-				if !m.fieldPickerOpen && !m.themeEditorOpen && !m.themePickerOpen && !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.exportOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
+				if !m.fieldPickerOpen && !m.themeEditorOpen && !m.themePickerOpen && !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.nlFilterOpen && !m.exportOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
 					v.Cursor = pCur
 				}
 			}
@@ -1517,7 +1539,7 @@ func (m Model) View() tea.View {
 		if m.fieldPickerOpen {
 			if pickerBox, px, py, pCur := m.fieldPicker.Render(); pickerBox != "" {
 				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(2))
-				if !m.themeEditorOpen && !m.themePickerOpen && !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.exportOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
+				if !m.themeEditorOpen && !m.themePickerOpen && !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.nlFilterOpen && !m.exportOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
 					v.Cursor = pCur
 				}
 			}
@@ -1525,7 +1547,7 @@ func (m Model) View() tea.View {
 		if m.exportOpen {
 			if exportBox, ex, ey, eCur := m.export.Render(); exportBox != "" {
 				layers = append(layers, lipgloss.NewLayer(exportBox).X(ex).Y(ey).Z(2))
-				if !m.themeEditorOpen && !m.themePickerOpen && !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && eCur != nil {
+				if !m.themeEditorOpen && !m.themePickerOpen && !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.nlFilterOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && eCur != nil {
 					v.Cursor = eCur
 				}
 			}
@@ -1533,7 +1555,7 @@ func (m Model) View() tea.View {
 		if m.themePickerOpen {
 			if pickerBox, px, py, pCur := m.themePicker.Render(); pickerBox != "" {
 				layers = append(layers, lipgloss.NewLayer(pickerBox).X(px).Y(py).Z(2))
-				if !m.themeEditorOpen && !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
+				if !m.themeEditorOpen && !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.nlFilterOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && pCur != nil {
 					v.Cursor = pCur
 				}
 			}
@@ -1541,7 +1563,7 @@ func (m Model) View() tea.View {
 		if m.themeEditorOpen {
 			if edBox, ex, ey, eCur := m.themeEditor.Render(); edBox != "" {
 				layers = append(layers, lipgloss.NewLayer(edBox).X(ex).Y(ey).Z(3))
-				if !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && eCur != nil {
+				if !m.preferencesOpen && !m.ai.setupOpen && !m.ai.modelOpen && !m.nlFilterOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && eCur != nil {
 					v.Cursor = eCur
 				}
 			}
@@ -1554,7 +1576,7 @@ func (m Model) View() tea.View {
 		if m.ai.setupOpen {
 			if setupBox, sx, sy, sCur := m.ai.setup.Render(); setupBox != "" {
 				layers = append(layers, lipgloss.NewLayer(setupBox).X(sx).Y(sy).Z(3))
-				if !m.ai.modelOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && sCur != nil {
+				if !m.ai.modelOpen && !m.nlFilterOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && sCur != nil {
 					v.Cursor = sCur
 				}
 			}
@@ -1562,8 +1584,16 @@ func (m Model) View() tea.View {
 		if m.ai.modelOpen {
 			if modBox, mx, my, mCur := m.ai.modelPicker.Render(); modBox != "" {
 				layers = append(layers, lipgloss.NewLayer(modBox).X(mx).Y(my).Z(3))
-				if !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && mCur != nil {
+				if !m.nlFilterOpen && !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && mCur != nil {
 					v.Cursor = mCur
+				}
+			}
+		}
+		if m.nlFilterOpen {
+			if nlBox, nx, ny, nCur := m.nlFilter.Render(); nlBox != "" {
+				layers = append(layers, lipgloss.NewLayer(nlBox).X(nx).Y(ny).Z(3))
+				if !m.commandPaletteOpen && !m.helpOpen && !m.quitOpen && nCur != nil {
+					v.Cursor = nCur
 				}
 			}
 		}
@@ -1685,6 +1715,28 @@ func (m Model) footerHints() []footerHint {
 			{key: "enter", desc: "switch"},
 			{key: "esc", desc: "cancel"},
 			{key: "ctrl+c", desc: "quit"},
+		}
+	}
+	if m.nlFilterOpen {
+		switch m.nlFilter.Stage() {
+		case overlays.NLFilterStageTranslating:
+			return []footerHint{
+				{key: "esc", desc: "cancel"},
+				{key: "ctrl+c", desc: "quit"},
+			}
+		case overlays.NLFilterStageConfirm:
+			return []footerHint{
+				{key: "enter", desc: "apply"},
+				{key: "tab", desc: "edit prompt"},
+				{key: "esc", desc: "cancel"},
+				{key: "ctrl+c", desc: "quit"},
+			}
+		default:
+			return []footerHint{
+				{key: "enter", desc: "translate"},
+				{key: "esc", desc: "cancel"},
+				{key: "ctrl+c", desc: "quit"},
+			}
 		}
 	}
 	if m.themeEditorOpen {
@@ -2632,6 +2684,7 @@ func (m *Model) setTheme(t theme.Theme) {
 	m.ai.chat.SetTheme(t)
 	m.ai.setup.SetTheme(t)
 	m.ai.modelPicker.SetTheme(t)
+	m.nlFilter.SetTheme(t)
 	m.export.SetTheme(t)
 	m.commandPalette.SetTheme(t)
 	m.help.SetTheme(t)
@@ -2698,6 +2751,10 @@ func (m Model) renderSearchBar(width, marginX, searchY int) (string, *tea.Cursor
 	if isRegex {
 		modeText = "[REGEX]"
 		shortModeText = "[RE]"
+	} else if editing && strings.HasPrefix(m.searchInput.Value(), "?") {
+		modeText = "[AI FILTER]"
+		shortModeText = "[AI]"
+		modeStyle = ss.ModeExpr
 	}
 
 	var rightStr string
@@ -2853,6 +2910,12 @@ func (m Model) updateSearchKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 
 	case key.Matches(msg, m.keys.Confirm):
+		if !m.searchRegex && strings.HasPrefix(m.searchInput.Value(), "?") {
+			desc := strings.TrimSpace(strings.TrimPrefix(m.searchInput.Value(), "?"))
+			cancelCmd := m.cancelSearchEdit()
+			openCmd := m.openNLFilter(desc)
+			return m, batchCmds(cancelCmd, openCmd)
+		}
 		if m.searchErr != "" {
 			// Keep search bar open on invalid regex so the user can fix it or press esc.
 			return m, nil
@@ -2887,7 +2950,14 @@ func (m Model) updateSearchInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	var searchCmd tea.Cmd
 	if newVal != prevVal {
-		searchCmd = m.applySearchQuery(newVal, m.searchRegex, true)
+		if !m.searchRegex && strings.HasPrefix(newVal, "?") {
+			// Leading '?' in plain search selects natural-language filter mode
+			// (`/?`); keep SearchQuery() intact and wait for Enter before
+			// launching AI translation so we never run a bogus substring scan.
+			m.searchErr = ""
+		} else {
+			searchCmd = m.applySearchQuery(newVal, m.searchRegex, true)
+		}
 		m.applySearchInputStyles()
 	}
 
@@ -3934,6 +4004,7 @@ func (m Model) initiateQuit() (tea.Model, tea.Cmd) {
 	m.quitting = true
 	m.quitOpen = false
 	m.cancelAIStream(false)
+	m.closeNLFilter()
 	m.closeExportDialog()
 	m.clearNotice()
 	m.batchPending = false

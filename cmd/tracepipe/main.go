@@ -12,6 +12,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/aminshahid573/tracepipe/internal/ai"
 	"github.com/aminshahid573/tracepipe/internal/config"
 	"github.com/aminshahid573/tracepipe/internal/demo"
 	"github.com/aminshahid573/tracepipe/internal/ingest"
@@ -64,6 +65,8 @@ type runtimeDeps struct {
 	runProgram       func(model tea.Model, in io.Reader, out io.Writer) error
 	configPath       func() (string, error)
 	themesDir        func() (string, error)
+	aiGetenv         func(string) string
+	aiClientFactory  func(cfg ai.Config, getenv func(string) string) *ai.Client
 }
 
 func defaultDeps() runtimeDeps {

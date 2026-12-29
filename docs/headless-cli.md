@@ -12,7 +12,7 @@ TracePipe runs non-interactively for scripts, CI, and piping. These commands sha
   - `--json`: strict JSON (streaming JSONL for `filter`).
   - `--md`: GitHub-flavored Markdown.
   - `--json` and `--md` are mutually exclusive.
-- **Exit codes**: `0` success (including zero matches), `1` runtime/I/O error or `--fail-on-error` with `total_errors > 0`, `2` requested trace ID not found or CLI usage error (unknown command/flag, invalid value, conflicting format flags, terminal stdin with no files).
+- **Exit codes**: `0` success (including zero matches), `1` runtime/I/O error, AI provider/network/auth error (for `ask`), or `--fail-on-error` with `total_errors > 0`, `2` requested trace ID not found or CLI usage error (unknown command/flag, invalid value, conflicting format flags, terminal stdin with no files).
 - Shared flags: `--file`, `--buffer`, `--max-bytes`, `--theme`, `--ascii`, `--no-color`, `--json`, `--md`, `--help`.
 
 ## `tracepipe trace <id> [file...]`
@@ -191,6 +191,41 @@ tracepipe --no-tui --md app.log
 ```
 
 Default output is `TIME SVC LVL TRACE DELTA MESSAGE`, styled on a TTY and plain zero-ANSI when piped or with `--no-color` / `NO_COLOR=1`. `--json` streams one sanitized JSON object per line (`time`, `level`, `service`, `trace_id`, `span_id`, `parent_span_id`, `duration_ms`, `delta_ms`, `message`, `stack`, `source`, `line_num`, `truncated`, `fields`, `raw`) without buffering the stream; `--md` emits a compact `| Time | Service | Level | Trace | Delta | Message |` table.
+
+## `tracepipe ask "<question>" [file...]`
+
+Diagnose piped stdin, files, or glob-matched logs using the configured `[ai]` provider in `config.toml`, default cloud redaction, `<untrusted_log_data>` prompt-injection framing, a 32 KB context budget, and the strict read-only analysis tool whitelist (`waterfall`, `trace`, `grep`, `errors`, `stats`, `diff`). Zero-config startup never loads AI or makes network requests until `ask` executes without `--redact`.
+
+| Flag | Meaning |
+|---|---|
+| `--trace <id>` | Anchor diagnosis context to a trace ID (exact or unambiguous prefix; exits `2` if missing or ambiguous) |
+| `--redact` | Dry-run: print redaction counts and the redacted/framed context without initializing a provider or making any network call (exits `0`) |
+
+```sh
+cat app.log | tracepipe ask "why did checkout fail?"
+tracepipe ask "summarize postgres latency" "/var/log/app/*.log"
+tracepipe ask "explain this failure" --trace 76f3cc95 app.log --md
+tracepipe ask "why did checkout fail?" app.log --json | jq .
+tracepipe ask "check redaction" --redact app.log
+```
+
+- `--md`: emits plain sanitized GitHub-flavored Markdown directly to `stdout` with zero ANSI codes.
+- `--no-color`, `NO_COLOR=1`, or piped `stdout`: emits plain sanitized text with zero ANSI codes.
+- `--redact`: prints redaction statistics and the `<untrusted_log_data>` block without calling any provider; cannot be combined with `--json` or `--md`.
+- Exit codes: `0` success (including `--redact`), `1` provider, network, auth, or unconfigured AI error (sanitized and redacted on `stderr`), `2` usage error (missing/empty question, conflicting format flags, unmatched glob, terminal stdin with no files, or missing/ambiguous `--trace`).
+
+`--json` schema:
+
+```json
+{
+  "question": "why did checkout fail?",
+  "provider": "ollama",
+  "model": "devstral-small-2",
+  "tools_used": ["waterfall(76f3cc95)", "grep(timeout)"],
+  "cited_traces": ["76f3cc95746c1855ec16566f5ebff4b0"],
+  "answer_markdown": "## Root Cause\n..."
+}
+```
 
 ## `tracepipe completion bash|zsh|fish`
 

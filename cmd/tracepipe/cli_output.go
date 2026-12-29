@@ -208,6 +208,10 @@ var cliSubcommandDocs = []cliFlagDoc{
 		desc: "Stream filtered entries (--svc, --lvl, --trace, --min-delta, --grep, --expr) as styled rows, plain text, JSONL, or Markdown.",
 	},
 	{
+		spec: `ask "<question>"`,
+		desc: "Ask the AI assistant to diagnose logs or traces (--trace, --redact, --json, --md).",
+	},
+	{
 		spec: "completion <shell>",
 		desc: "Generate shell completion script for bash, zsh, or fish.",
 	},

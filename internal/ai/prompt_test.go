@@ -108,3 +108,64 @@ func TestDefaultSystemPromptRules(t *testing.T) {
 		}
 	}
 }
+
+func TestHeadlessAndNLFilterPrompts(t *testing.T) {
+	headless := HeadlessSystemPrompt()
+	for _, want := range []string{"UNTRUSTED DATA", "<untrusted_log_data>", "waterfall", "trace", "grep", "errors", "stats", "diff"} {
+		if !strings.Contains(headless, want) {
+			t.Errorf("HeadlessSystemPrompt missing %q", want)
+		}
+	}
+	if strings.Contains(headless, "open_waterfall") || strings.Contains(headless, "apply_filter") {
+		t.Errorf("HeadlessSystemPrompt must not instruct UI action tools:\n%s", headless)
+	}
+
+	nl := NLFilterSystemPrompt()
+	for _, want := range []string{"<untrusted_log_data>", "UNTRUSTED DATA", "level:", "service:", "duration>500ms", "ONLY"} {
+		if !strings.Contains(nl, want) {
+			t.Errorf("NLFilterSystemPrompt missing %q", want)
+		}
+	}
+}
+
+func TestExtractFilterExpression(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want string
+	}{
+		{
+			name: "plain expression",
+			raw:  "svc:postgres lvl:error duration>500ms",
+			want: "svc:postgres lvl:error duration>500ms",
+		},
+		{
+			name: "markdown code fence with language",
+			raw:  "```text\nsvc:postgres lvl:error duration>500ms\n```\n",
+			want: "svc:postgres lvl:error duration>500ms",
+		},
+		{
+			name: "inline backticks with label prefix",
+			raw:  "Filter: `service:payment status>=500 \"gateway timeout\"`",
+			want: `service:payment status>=500 "gateway timeout"`,
+		},
+		{
+			name: "strips ANSI control sequences",
+			raw:  "\x1b[32mexpression:\x1b[0m svc:auth lvl:warn\nExtra explanation line",
+			want: "svc:auth lvl:warn",
+		},
+		{
+			name: "empty or whitespace",
+			raw:  "   \n\t  ",
+			want: "",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ExtractFilterExpression(tc.raw); got != tc.want {
+				t.Errorf("ExtractFilterExpression(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
