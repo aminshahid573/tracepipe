@@ -16,6 +16,7 @@ type stubToolContext struct {
 	errorsFn    func(ctx context.Context, service string, since string, group bool, limit int) (ToolOutput, error)
 	statsFn     func(ctx context.Context, topSlowest int) (ToolOutput, error)
 	diffFn      func(ctx context.Context, baseID, targetID string) (ToolOutput, error)
+	burstFn     func(ctx context.Context, start, end string, limit int) (ToolOutput, error)
 }
 
 func (s *stubToolContext) Waterfall(ctx context.Context, traceID string) (ToolOutput, error) {
@@ -60,6 +61,13 @@ func (s *stubToolContext) Diff(ctx context.Context, baseID, targetID string) (To
 	return ToolOutput{Text: "base_trace_id=" + baseID + " target_trace_id=" + targetID, Meta: "diff"}, nil
 }
 
+func (s *stubToolContext) Burst(ctx context.Context, start, end string, limit int) (ToolOutput, error) {
+	if s.burstFn != nil {
+		return s.burstFn(ctx, start, end, limit)
+	}
+	return ToolOutput{Text: "burst_window=" + start + ".." + end + " total_entries=3", Meta: "3 entries"}, nil
+}
+
 type stubActionHandler struct {
 	received []Action
 	err      error
@@ -77,7 +85,7 @@ func (h *stubActionHandler) HandleAction(_ context.Context, action Action) (Acti
 }
 
 func TestStrictToolWhitelistEnforcement(t *testing.T) {
-	wantReadOnly := []string{"waterfall", "trace", "grep", "errors", "stats", "diff"}
+	wantReadOnly := []string{"waterfall", "trace", "grep", "errors", "stats", "diff", "burst"}
 	wantUI := []string{"open_waterfall", "open_trace", "diff_traces", "apply_filter", "clear_filters", "jump_to_span", "jump_to_time", "open_heatmap", "return_to_main"}
 
 	if got := AllowedReadOnlyTools(); strings.Join(got, ",") != strings.Join(wantReadOnly, ",") {
@@ -187,6 +195,13 @@ func TestReadOnlyToolsValidationRedactionFramingAndBudget(t *testing.T) {
 				Meta: "40 matches",
 			}, nil
 		},
+		burstFn: func(_ context.Context, start, end string, _ int) (ToolOutput, error) {
+			return ToolOutput{
+				Text: "burst_window=" + start + ".." + end + " service=postgres span_id=sp-b1 duration=612ms Authorization: Bearer burst_secret_token_98765\n" +
+					strings.Repeat("service=payment trace_id=t2 span_id=sp-b2 msg=retry\n", 30),
+				Meta: "31 entries · 3 err",
+			}, nil
+		},
 	}
 
 	reg := NewStrictToolRegistry()
@@ -260,6 +275,29 @@ func TestReadOnlyToolsValidationRedactionFramingAndBudget(t *testing.T) {
 		t.Fatalf("expected truncation notice in capped grep output:\n%s", grepResp.Content)
 	}
 
+	// Budget capping + redaction + framing on burst read-only tool.
+	redacting = true
+	burstResp, err := toolByName[ToolBurst].Run(t.Context(), fantasy.ToolCall{
+		ID:    "c4",
+		Name:  ToolBurst,
+		Input: `{"start":"2026-12-29T10:00:00Z","end":"2026-12-29T10:00:01Z"}`,
+	})
+	if err != nil || burstResp.IsError {
+		t.Fatalf("burst Run failed: resp=%+v err=%v", burstResp, err)
+	}
+	if len(burstResp.Content) > 512 {
+		t.Fatalf("burst tool output exceeded budget: %d > 512", len(burstResp.Content))
+	}
+	if strings.Contains(burstResp.Content, "burst_secret_token_98765") {
+		t.Fatalf("cloud burst tool output leaked Bearer secret:\n%s", burstResp.Content)
+	}
+	if !strings.Contains(burstResp.Content, "[REDACTED:AUTH]") || !strings.Contains(burstResp.Content, "<untrusted_log_data") {
+		t.Fatalf("burst tool output missing redaction/framing:\n%s", burstResp.Content)
+	}
+	if burstResp.Metadata != "31 entries · 3 err" {
+		t.Fatalf("burst Metadata = %q, want %q", burstResp.Metadata, "31 entries · 3 err")
+	}
+
 	// Invalid arguments fail cleanly as text error responses (never panic).
 	badCalls := []struct {
 		name  string
@@ -271,6 +309,8 @@ func TestReadOnlyToolsValidationRedactionFramingAndBudget(t *testing.T) {
 		{ToolErrors, `{"since":"not-a-duration"}`},
 		{ToolErrors, `{"since":"-5m"}`},
 		{ToolDiff, `{"base_id":"a","target_id":""}`},
+		{ToolBurst, `{"start":"2026-12-29T10:00:00Z"}`},
+		{ToolBurst, `{"end":"2026-12-29T10:00:01Z"}`},
 	}
 	for _, bc := range badCalls {
 		r, err := toolByName[bc.name].Run(t.Context(), fantasy.ToolCall{ID: "bad", Name: bc.name, Input: bc.input})

@@ -34,6 +34,9 @@ func (m *Model) rebuild() {
 	m.gridStartY = 0
 	m.gridEndY = 0
 	m.showSummary = false
+	m.summaryStartX = 0
+	m.summaryEndX = 0
+	m.explainHintY = -1
 
 	if m.width <= 0 {
 		m.rendered = ""
@@ -137,6 +140,11 @@ func (m *Model) rebuild() {
 	m.gridW = gridW
 	m.gridStartY = borderLeft
 	m.gridEndY = borderLeft + lay.BodyH - 1
+	if showSummary {
+		m.summaryStartX = borderLeft + lay.FramePadX + leftW + dividerWidth
+		m.summaryEndX = m.summaryStartX + summaryW
+		m.explainHintY = borderLeft + 3
+	}
 
 	activeCol := -1
 	if m.selectedBucket >= 0 && m.selectedBucket < store.HeatmapBuckets && bucketCols > 0 {
@@ -592,8 +600,12 @@ func (m Model) renderBurstSummaryLines(width int, ic theme.Icons, st *Styles) [5
 	}
 	out[2] = padOrFitSurface(line2, width, st.Surface)
 
-	// Line 3: subtle text-only "explain burst" hint (M10 wires the action).
-	line3 := st.SummaryHint.Render(ic.Truncate("explain burst", width))
+	// Line 3: interactive "explain burst" hint (click or press 'a' with a bucket selected).
+	hintText := "a · explain burst"
+	if m.theme.IsASCII() {
+		hintText = "a: explain burst"
+	}
+	line3 := st.SummaryHint.Render(ic.Truncate(hintText, width))
 	out[3] = padOrFitSurface(line3, width, st.Surface)
 
 	// Line 4: mode + resolution tag (and PAUSED indicator when paused).

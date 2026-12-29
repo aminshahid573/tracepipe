@@ -40,6 +40,9 @@ type Model struct {
 	gridStartY     int
 	gridEndY       int
 	showSummary    bool
+	summaryStartX  int
+	summaryEndX    int
+	explainHintY   int
 }
 
 // New creates a heatmap Model using the default light or dark theme.
@@ -183,6 +186,15 @@ func (m Model) BucketAt(localX, localY int) (int, bool) {
 		idx = store.HeatmapBuckets - 1
 	}
 	return idx, true
+}
+
+// ExplainBurstAt reports whether card-local coordinates (localX, localY) hit
+// the "explain burst" action hint in the right-side Burst Summary pane.
+func (m Model) ExplainBurstAt(localX, localY int) bool {
+	if !m.cacheValid || !m.showSummary || m.summaryEndX <= m.summaryStartX {
+		return false
+	}
+	return localY == m.explainHintY && localX >= m.summaryStartX && localX < m.summaryEndX
 }
 
 func (m Model) bucketOffset(col int) int {

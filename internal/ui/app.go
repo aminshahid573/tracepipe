@@ -982,7 +982,12 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if lay.showHeatmap && m.heatmapCanInteract() && !m.searchOpen && !m.exprOpen &&
 			msg.X >= lay.marginX && msg.X < lay.marginX+lay.mainW &&
 			msg.Y >= lay.heatmapY && msg.Y < lay.heatmapY+lay.heatmapHeight {
-			if idx, ok := m.heatmap.comp.BucketAt(msg.X-lay.marginX, msg.Y-lay.heatmapY); ok {
+			localX := msg.X - lay.marginX
+			localY := msg.Y - lay.heatmapY
+			if m.heatmap.comp.ExplainBurstAt(localX, localY) {
+				return m, m.openAIForBurst(true)
+			}
+			if idx, ok := m.heatmap.comp.BucketAt(localX, localY); ok {
 				m.selectHeatmapBucket(idx)
 			}
 			return m, nil
@@ -1888,6 +1893,7 @@ func (m Model) footerHints() []footerHint {
 		return []footerHint{
 			{key: ic.ArrowLeft + "/" + ic.ArrowRight, desc: "scrub"},
 			{key: m.keys.Confirm.Help().Key, desc: enterDesc},
+			{key: m.keys.ToggleAI.Help().Key, desc: "explain burst"},
 			{key: m.keys.Back.Help().Key, desc: "clear bucket"},
 			{key: m.keys.ToggleHeatmap.Help().Key, desc: "heatmap"},
 			{key: "j/k", desc: "move"},
@@ -1903,6 +1909,7 @@ func (m Model) footerHints() []footerHint {
 			{key: "j/k", desc: "move"},
 			{key: "n/N", desc: "error"},
 			{key: m.keys.Confirm.Help().Key, desc: "inspect"},
+			{key: m.keys.ToggleAI.Help().Key, desc: "explain diff"},
 			{key: "tab", desc: "side A/B"},
 			{key: m.keys.CopyLine.Help().Key, desc: "copy"},
 			{key: m.keys.Pause.Help().Key, desc: pauseDesc},

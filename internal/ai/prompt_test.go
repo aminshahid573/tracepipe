@@ -102,16 +102,30 @@ func TestPrepareContextExactUTF8CutoffSingleLongLine(t *testing.T) {
 
 func TestDefaultSystemPromptRules(t *testing.T) {
 	sys := DefaultSystemPrompt()
-	for _, want := range []string{"UNTRUSTED DATA", "<untrusted_log_data>", "span_id", "trace_id", "service", "duration"} {
+	for _, want := range []string{"UNTRUSTED DATA", "<untrusted_log_data>", "span_id", "trace_id", "service", "duration", "burst"} {
 		if !strings.Contains(sys, want) {
 			t.Errorf("DefaultSystemPrompt missing %q", want)
+		}
+	}
+
+	diffInst := DiffExplainSystemInstruction()
+	for _, want := range []string{"Trace B", "Trace A", "diff", "service", "span_id", "duration", "trace_id"} {
+		if !strings.Contains(diffInst, want) {
+			t.Errorf("DiffExplainSystemInstruction missing %q", want)
+		}
+	}
+
+	burstInst := BurstExplainSystemInstruction()
+	for _, want := range []string{"concurrent failures", "root triggers", "burst", "service", "span_id", "duration", "trace_id"} {
+		if !strings.Contains(burstInst, want) {
+			t.Errorf("BurstExplainSystemInstruction missing %q", want)
 		}
 	}
 }
 
 func TestHeadlessAndNLFilterPrompts(t *testing.T) {
 	headless := HeadlessSystemPrompt()
-	for _, want := range []string{"UNTRUSTED DATA", "<untrusted_log_data>", "waterfall", "trace", "grep", "errors", "stats", "diff"} {
+	for _, want := range []string{"UNTRUSTED DATA", "<untrusted_log_data>", "waterfall", "trace", "grep", "errors", "stats", "diff", "burst"} {
 		if !strings.Contains(headless, want) {
 			t.Errorf("HeadlessSystemPrompt missing %q", want)
 		}

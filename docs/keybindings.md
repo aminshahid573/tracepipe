@@ -32,7 +32,7 @@ Press `?` anywhere in the UI to view active keybindings. Headless commands (`tra
 | `/?` | Natural-language → native filter (type `?description` in `/` and press `enter` to review before applying) |
 | `ctrl+r` | Toggle regex mode (inside `/` search) |
 | `f` | Filter expression |
-| `a` | Open / focus AI assistant (or setup picker if unconfigured) |
+| `a` | Open / focus AI assistant (or setup picker if unconfigured); pins active diff in DIFF view or selected heatmap bucket |
 | `1` | Toggle `DEBUG` |
 | `2` | Toggle `INFO` |
 | `3` | Toggle `WARN` |
@@ -58,6 +58,9 @@ Press `?` anywhere in the UI to view active keybindings. Headless commands (`tra
 | Inspector (raw) | `h` / `left`, `l` / `right` | Scroll horizontally |
 | Inspector (raw) | `0`, `$` | Jump to line start / line end |
 | Diff view | `tab` | Switch inspect/copy side between Trace A and Trace B |
+| Diff view | `a` | Explain Trace Diff (opens AI sidebar with active Trace A/B diff pinned) |
+| Heatmap (scrub) | `a` | Explain Heatmap Burst (opens AI sidebar with selected bucket counts and traces pinned) |
+| Heatmap (summary) | Mouse click on `a · explain burst` | Explain Heatmap Burst (uses selected bucket or auto-selects peak burst bucket) |
 
 ## General
 

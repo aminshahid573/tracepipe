@@ -261,7 +261,7 @@ func (m Model) updateDiffKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case key.Matches(msg, m.keys.ToggleAI):
-		return m, m.openAIEntry()
+		return m, m.openAIForDiff()
 
 	case key.Matches(msg, m.keys.Back):
 		if !m.ai.streaming && m.hasAIUndo() {

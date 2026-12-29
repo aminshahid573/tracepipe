@@ -32,6 +32,7 @@ type aiToolRunner struct {
 	heatmapMode       string
 	heatmapResolution string
 	selectedBucket    *HeatmapBucket
+	burstResolution   store.HeatmapResolution
 	emitAction        func(ai.Action) bool
 }
 
@@ -44,6 +45,14 @@ func (m Model) newAIToolRunner(emit func(ai.Action) bool) *aiToolRunner {
 	if m.trace != nil {
 		activeTraceID = m.trace.id
 	}
+	bucket := m.SelectedBucket()
+	burstRes := m.heatmapResolution()
+	if bucket == nil && m.ai.pinned && m.ai.pinnedBurst != nil {
+		bucket = cloneHeatmapBucket(m.ai.pinnedBurst)
+		if m.ai.pinnedBurstRes != "" {
+			burstRes = m.ai.pinnedBurstRes
+		}
+	}
 	return &aiToolRunner{
 		store:             m.store,
 		paused:            m.paused,
@@ -52,12 +61,36 @@ func (m Model) newAIToolRunner(emit func(ai.Action) bool) *aiToolRunner {
 		activeTraceID:     activeTraceID,
 		heatmapMode:       m.HeatmapMode(),
 		heatmapResolution: m.HeatmapResolution(),
-		selectedBucket:    m.SelectedBucket(),
+		selectedBucket:    bucket,
+		burstResolution:   burstRes,
 		emitAction:        emit,
 	}
 }
 
-// --- ai.ToolContext implementation (6 read-only domain analysis tools) ---
+func cloneHeatmapBucket(b *HeatmapBucket) *HeatmapBucket {
+	if b == nil {
+		return nil
+	}
+	cp := &HeatmapBucket{
+		Start:           b.Start,
+		End:             b.End,
+		CountsByLevel:   make(map[string]int, len(b.CountsByLevel)),
+		CountsByService: make(map[string]int, len(b.CountsByService)),
+	}
+	for k, v := range b.CountsByLevel {
+		cp.CountsByLevel[k] = v
+	}
+	for k, v := range b.CountsByService {
+		cp.CountsByService[k] = v
+	}
+	if len(b.SampleTraceIDs) > 0 {
+		cp.SampleTraceIDs = make([]string, len(b.SampleTraceIDs))
+		copy(cp.SampleTraceIDs, b.SampleTraceIDs)
+	}
+	return cp
+}
+
+// --- ai.ToolContext implementation (7 read-only domain analysis tools) ---
 
 func (r *aiToolRunner) Waterfall(ctx context.Context, traceID string) (ai.ToolOutput, error) {
 	if err := ctx.Err(); err != nil {
@@ -469,6 +502,209 @@ func (r *aiToolRunner) Diff(ctx context.Context, baseID, targetID string) (ai.To
 	return ai.ToolOutput{Text: b.String(), Meta: meta}, nil
 }
 
+func (r *aiToolRunner) Burst(ctx context.Context, startStr, endStr string, limit int) (ai.ToolOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return ai.ToolOutput{}, err
+	}
+	if r.store == nil {
+		return ai.ToolOutput{}, fmt.Errorf("no log store available")
+	}
+	if limit <= 0 {
+		limit = ai.DefaultBurstLimit
+	}
+	if limit > ai.MaxBurstLimit {
+		limit = ai.MaxBurstLimit
+	}
+
+	var (
+		winStart time.Time
+		winEnd   time.Time
+		useRes   store.HeatmapResolution
+		explicit bool
+	)
+	if startStr != "" || endStr != "" {
+		if startStr == "" || endStr == "" {
+			return ai.ToolOutput{}, fmt.Errorf("burst requires both start and end timestamps")
+		}
+		var err error
+		winStart, err = parseJumpTimestamp(startStr, r.store, r.loc)
+		if err != nil {
+			return ai.ToolOutput{}, fmt.Errorf("start: %w", err)
+		}
+		winEnd, err = parseJumpTimestamp(endStr, r.store, r.loc)
+		if err != nil {
+			return ai.ToolOutput{}, fmt.Errorf("end: %w", err)
+		}
+		explicit = true
+	} else if r.selectedBucket != nil {
+		winStart = r.selectedBucket.Start
+		winEnd = r.selectedBucket.End
+		useRes = r.burstResolution.Normalize()
+	} else {
+		return ai.ToolOutput{}, fmt.Errorf("no heatmap burst bucket selected; provide start and end timestamps or select a heatmap bucket")
+	}
+
+	if !winEnd.After(winStart) {
+		return ai.ToolOutput{}, fmt.Errorf("burst end timestamp must be after start timestamp")
+	}
+
+	matchEntry := func(se store.StoredEntry) bool {
+		if !explicit {
+			return store.EntryInHeatmapBucket(se, useRes, winStart, winEnd)
+		}
+		ts := se.ReceivedAt
+		if se.Entry.HasTime {
+			ts = se.Entry.Time
+		}
+		if ts.IsZero() {
+			return false
+		}
+		return !ts.Before(winStart) && ts.Before(winEnd)
+	}
+
+	st := r.store.Stats()
+	scanEnd := st.NewestSeq
+	if r.paused {
+		if r.pausedAtSeq == 0 {
+			scanEnd = 0
+		} else if r.pausedAtSeq < scanEnd {
+			scanEnd = r.pausedAtSeq
+		}
+	}
+
+	countsByLevel := make(map[string]int)
+	countsByService := make(map[string]int)
+	seenTraces := make(map[string]struct{})
+	var (
+		sampleTraces []string
+		errEntries   []store.StoredEntry
+		warnEntries  []store.StoredEntry
+		otherEntries []store.StoredEntry
+		totalEntries int
+	)
+
+	if scanEnd > 0 && st.LiveEntries > 0 && st.OldestSeq <= scanEnd {
+		var afterSeq uint64
+		for afterSeq < scanEnd {
+			if err := ctx.Err(); err != nil {
+				return ai.ToolOutput{}, err
+			}
+			chunk, _ := r.store.Since(afterSeq, filterScanChunkSize)
+			if len(chunk) == 0 {
+				break
+			}
+			stop := false
+			for i := range chunk {
+				se := chunk[i]
+				if se.Seq > scanEnd {
+					stop = true
+					break
+				}
+				if matchEntry(se) {
+					totalEntries++
+					if lvl := se.Entry.Level.String(); lvl != "" {
+						countsByLevel[lvl]++
+					}
+					if se.Entry.Service != "" {
+						countsByService[se.Entry.Service]++
+					}
+					if se.Entry.TraceID != "" && len(sampleTraces) < MaxHeatmapSampleTraceIDs {
+						if _, ok := seenTraces[se.Entry.TraceID]; !ok {
+							seenTraces[se.Entry.TraceID] = struct{}{}
+							sampleTraces = append(sampleTraces, se.Entry.TraceID)
+						}
+					}
+					switch se.Entry.Level {
+					case parser.LevelError:
+						if len(errEntries) < limit {
+							errEntries = append(errEntries, se)
+						}
+					case parser.LevelWarn:
+						if len(warnEntries) < limit {
+							warnEntries = append(warnEntries, se)
+						}
+					default:
+						if len(otherEntries) < limit {
+							otherEntries = append(otherEntries, se)
+						}
+					}
+				}
+				afterSeq = se.Seq
+			}
+			if stop {
+				break
+			}
+		}
+	}
+
+	// Prioritize ERROR and WARN entries so concurrent failures are always shown.
+	shown := make([]store.StoredEntry, 0, min(limit, totalEntries))
+	for _, se := range errEntries {
+		if len(shown) >= limit {
+			break
+		}
+		shown = append(shown, se)
+	}
+	for _, se := range warnEntries {
+		if len(shown) >= limit {
+			break
+		}
+		shown = append(shown, se)
+	}
+	for _, se := range otherEntries {
+		if len(shown) >= limit {
+			break
+		}
+		shown = append(shown, se)
+	}
+	sort.SliceStable(shown, func(i, j int) bool {
+		return shown[i].Seq < shown[j].Seq
+	})
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "burst_window=%s..%s total_entries=%d shown=%d\n",
+		winStart.UTC().Format(time.RFC3339), winEnd.UTC().Format(time.RFC3339), totalEntries, len(shown))
+	if len(countsByLevel) > 0 {
+		keys := make([]string, 0, len(countsByLevel))
+		for k := range countsByLevel {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, len(keys))
+		for i, k := range keys {
+			parts[i] = fmt.Sprintf("%s=%d", k, countsByLevel[k])
+		}
+		fmt.Fprintf(&b, "levels: %s\n", strings.Join(parts, " "))
+	}
+	if len(countsByService) > 0 {
+		keys := make([]string, 0, len(countsByService))
+		for k := range countsByService {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, len(keys))
+		for i, k := range keys {
+			parts[i] = fmt.Sprintf("%s=%d", sanitizeInline(k), countsByService[k])
+		}
+		fmt.Fprintf(&b, "services: %s\n", strings.Join(parts, " "))
+	}
+	if len(sampleTraces) > 0 {
+		fmt.Fprintf(&b, "sample_traces: %s\n", strings.Join(sampleTraces, ", "))
+	}
+	for _, se := range shown {
+		writeCompactLogLine(&b, se, r.loc, "", true)
+	}
+	if totalEntries > len(shown) {
+		fmt.Fprintf(&b, "... %d additional burst entries omitted (limit=%d)\n", totalEntries-len(shown), limit)
+	}
+
+	meta := pluralCount(totalEntries, "entry", "entries")
+	if errCnt := countsByLevel[parser.LevelError.String()]; errCnt > 0 {
+		meta = fmt.Sprintf("%s · %d err", meta, errCnt)
+	}
+	return ai.ToolOutput{Text: b.String(), Meta: meta}, nil
+}
+
 // --- ai.ActionHandler implementation (8 whitelisted UI action tools) ---
 
 func (r *aiToolRunner) HandleAction(ctx context.Context, action ai.Action) (ai.ActionResult, error) {
@@ -857,6 +1093,12 @@ func formatCompactToolArgs(toolName, rawJSON string) string {
 		if a != "" && b != "" {
 			return a + " vs " + b
 		}
+	case ai.ToolBurst:
+		s, e := strVal("start"), strVal("end")
+		if s != "" && e != "" {
+			return s + ".." + e
+		}
+		return "selected"
 	case ai.ToolGrep:
 		if p := strVal("pattern"); p != "" {
 			return p

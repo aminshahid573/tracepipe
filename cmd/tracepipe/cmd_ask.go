@@ -712,6 +712,213 @@ func (r *askToolRunner) Diff(ctx context.Context, baseID, targetID string) (ai.T
 	}, nil
 }
 
+func (r *askToolRunner) Burst(ctx context.Context, startStr, endStr string, limit int) (ai.ToolOutput, error) {
+	if err := ctx.Err(); err != nil {
+		return ai.ToolOutput{}, err
+	}
+	if r.store == nil {
+		return ai.ToolOutput{}, errors.New("no log store available")
+	}
+	if startStr == "" || endStr == "" {
+		return ai.ToolOutput{}, errors.New("burst requires both start and end timestamps in headless mode")
+	}
+	if limit <= 0 {
+		limit = ai.DefaultBurstLimit
+	}
+	if limit > ai.MaxBurstLimit {
+		limit = ai.MaxBurstLimit
+	}
+
+	winStart, err := parseAskTimestamp(startStr, r.store, r.loc)
+	if err != nil {
+		return ai.ToolOutput{}, fmt.Errorf("start: %w", err)
+	}
+	winEnd, err := parseAskTimestamp(endStr, r.store, r.loc)
+	if err != nil {
+		return ai.ToolOutput{}, fmt.Errorf("end: %w", err)
+	}
+	if !winEnd.After(winStart) {
+		return ai.ToolOutput{}, errors.New("burst end timestamp must be after start timestamp")
+	}
+
+	st := r.store.Stats()
+	countsByLevel := make(map[string]int)
+	countsByService := make(map[string]int)
+	seenTraces := make(map[string]struct{})
+	var (
+		sampleTraces []string
+		errEntries   []store.StoredEntry
+		warnEntries  []store.StoredEntry
+		otherEntries []store.StoredEntry
+		totalEntries int
+	)
+
+	if st.LiveEntries > 0 {
+		var afterSeq uint64
+		for afterSeq < st.NewestSeq {
+			if err := ctx.Err(); err != nil {
+				return ai.ToolOutput{}, err
+			}
+			chunk, _ := r.store.Since(afterSeq, askScanChunkSize)
+			if len(chunk) == 0 {
+				break
+			}
+			for i := range chunk {
+				se := chunk[i]
+				afterSeq = se.Seq
+				ts := se.ReceivedAt
+				if se.Entry.HasTime {
+					ts = se.Entry.Time
+				}
+				if ts.IsZero() || ts.Before(winStart) || !ts.Before(winEnd) {
+					continue
+				}
+				totalEntries++
+				if lvl := se.Entry.Level.String(); lvl != "" {
+					countsByLevel[lvl]++
+				}
+				if se.Entry.Service != "" {
+					countsByService[se.Entry.Service]++
+				}
+				if se.Entry.TraceID != "" && len(sampleTraces) < 10 {
+					if _, ok := seenTraces[se.Entry.TraceID]; !ok {
+						seenTraces[se.Entry.TraceID] = struct{}{}
+						sampleTraces = append(sampleTraces, se.Entry.TraceID)
+						r.recordCited(se.Entry.TraceID)
+					}
+				}
+				switch se.Entry.Level {
+				case parser.LevelError:
+					if len(errEntries) < limit {
+						errEntries = append(errEntries, se)
+					}
+				case parser.LevelWarn:
+					if len(warnEntries) < limit {
+						warnEntries = append(warnEntries, se)
+					}
+				default:
+					if len(otherEntries) < limit {
+						otherEntries = append(otherEntries, se)
+					}
+				}
+			}
+		}
+	}
+
+	shown := make([]store.StoredEntry, 0, min(limit, totalEntries))
+	for _, se := range errEntries {
+		if len(shown) >= limit {
+			break
+		}
+		shown = append(shown, se)
+	}
+	for _, se := range warnEntries {
+		if len(shown) >= limit {
+			break
+		}
+		shown = append(shown, se)
+	}
+	for _, se := range otherEntries {
+		if len(shown) >= limit {
+			break
+		}
+		shown = append(shown, se)
+	}
+	sort.SliceStable(shown, func(i, j int) bool {
+		return shown[i].Seq < shown[j].Seq
+	})
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "burst_window=%s..%s total_entries=%d shown=%d\n",
+		winStart.UTC().Format(time.RFC3339), winEnd.UTC().Format(time.RFC3339), totalEntries, len(shown))
+	if len(countsByLevel) > 0 {
+		keys := make([]string, 0, len(countsByLevel))
+		for k := range countsByLevel {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, len(keys))
+		for i, k := range keys {
+			parts[i] = fmt.Sprintf("%s=%d", k, countsByLevel[k])
+		}
+		fmt.Fprintf(&b, "levels: %s\n", strings.Join(parts, " "))
+	}
+	if len(countsByService) > 0 {
+		keys := make([]string, 0, len(countsByService))
+		for k := range countsByService {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		parts := make([]string, len(keys))
+		for i, k := range keys {
+			parts[i] = fmt.Sprintf("%s=%d", render.SanitizeInline(k), countsByService[k])
+		}
+		fmt.Fprintf(&b, "services: %s\n", strings.Join(parts, " "))
+	}
+	if len(sampleTraces) > 0 {
+		fmt.Fprintf(&b, "sample_traces: %s\n", strings.Join(sampleTraces, ", "))
+	}
+	for _, se := range shown {
+		writeAskLogLine(&b, se, r.loc, "", true)
+	}
+	if totalEntries > len(shown) {
+		fmt.Fprintf(&b, "... %d additional burst entries omitted (limit=%d)\n", totalEntries-len(shown), limit)
+	}
+
+	return ai.ToolOutput{
+		Text: b.String(),
+		Meta: fmt.Sprintf("%d entries", totalEntries),
+	}, nil
+}
+
+func parseAskTimestamp(raw string, st *store.Store, loc *time.Location) (time.Time, error) {
+	if loc == nil {
+		loc = time.Local
+	}
+	q := strings.TrimSpace(ingest.StripControl(raw))
+	if q == "" {
+		return time.Time{}, errors.New("timestamp must not be empty")
+	}
+	for _, layout := range []string{
+		time.RFC3339Nano,
+		time.RFC3339,
+		"2006-01-02 15:04:05.999999999Z07:00",
+		"2006-01-02 15:04:05Z07:00",
+	} {
+		if t, err := time.Parse(layout, q); err == nil {
+			return t, nil
+		}
+	}
+	for _, layout := range []string{
+		"2006-01-02 15:04:05.999999999",
+		"2006-01-02 15:04:05",
+		"2006-01-02 15:04",
+	} {
+		if t, err := time.ParseInLocation(layout, q, loc); err == nil {
+			return t, nil
+		}
+	}
+	for _, layout := range []string{"15:04:05.999999999", "15:04:05", "15:04"} {
+		if tod, err := time.ParseInLocation(layout, q, loc); err == nil {
+			anchor := time.Now().In(loc)
+			if st != nil {
+				for i := st.Len() - 1; i >= 0; i-- {
+					if se, ok := st.At(i); ok && se.Entry.HasTime {
+						anchor = se.Entry.Time.In(loc)
+						break
+					}
+				}
+			}
+			return time.Date(
+				anchor.Year(), anchor.Month(), anchor.Day(),
+				tod.Hour(), tod.Minute(), tod.Second(), tod.Nanosecond(),
+				loc,
+			), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("invalid timestamp %q: expected RFC3339, YYYY-MM-DD HH:MM:SS, or HH:MM:SS", q)
+}
+
 func writeTraceWaterfallSummary(b *strings.Builder, tr *trace.Trace) {
 	fmt.Fprintf(b, "trace_id=%s spans=%d errors=%d services=%d", tr.ID, tr.SpanCount(), tr.ErrorCount, tr.ServiceCount)
 	if dur, ok := tr.EffectiveDuration(); ok {
@@ -848,6 +1055,11 @@ func formatAskToolUsed(toolName, rawJSON string) string {
 		a, b := strVal("base_id"), strVal("target_id")
 		if a != "" && b != "" {
 			arg = a + ", " + b
+		}
+	case ai.ToolBurst:
+		s, e := strVal("start"), strVal("end")
+		if s != "" && e != "" {
+			arg = s + ".." + e
 		}
 	case ai.ToolErrors:
 		var parts []string

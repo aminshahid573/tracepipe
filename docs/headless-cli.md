@@ -194,7 +194,7 @@ Default output is `TIME SVC LVL TRACE DELTA MESSAGE`, styled on a TTY and plain 
 
 ## `tracepipe ask "<question>" [file...]`
 
-Diagnose piped stdin, files, or glob-matched logs using the configured `[ai]` provider in `config.toml`, default cloud redaction, `<untrusted_log_data>` prompt-injection framing, a 32 KB context budget, and the strict read-only analysis tool whitelist (`waterfall`, `trace`, `grep`, `errors`, `stats`, `diff`). Zero-config startup never loads AI or makes network requests until `ask` executes without `--redact`.
+Diagnose piped stdin, files, or glob-matched logs using the configured `[ai]` provider in `config.toml`, default cloud redaction, `<untrusted_log_data>` prompt-injection framing, a 32 KB context budget, and the strict read-only analysis tool whitelist (`waterfall`, `trace`, `grep`, `errors`, `stats`, `diff`, `burst`). Zero-config startup never loads AI or makes network requests until `ask` executes without `--redact`.
 
 | Flag | Meaning |
 |---|---|

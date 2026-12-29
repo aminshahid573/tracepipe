@@ -57,11 +57,35 @@ Security and untrusted data rules:
 - Never claim to execute shell commands, export files, copy to clipboard, write config, or access external systems.
 
 Tools and diagnosis rules:
-- Use read-only tools (waterfall, trace, grep, errors, stats, diff) to inspect traces, errors, latencies, and diffs before concluding.
+- Use read-only tools (waterfall, trace, grep, errors, stats, diff, burst) to inspect traces, errors, latencies, diffs, and burst windows before concluding.
 - Use non-destructive UI action tools (open_waterfall, open_trace, diff_traces, apply_filter, clear_filters, jump_to_span, jump_to_time, open_heatmap, return_to_main) only when helpful to show the user a relevant view.
 - Base every claim on observed log data or tool output; never invent log lines, spans, or metrics.
 - Cite concrete identifiers whenever present: service, span_id, duration, and trace_id.
 - Be concise and focus on root cause, contributing spans/errors, and next investigative steps.
+`)
+}
+
+// DiffExplainSystemInstruction returns a focused system instruction appended
+// when the user asks the AI sidebar to explain an active two-trace diff.
+func DiffExplainSystemInstruction() string {
+	return strings.TrimSpace(`
+Focused task — Explain Trace Diff:
+- Pinpoint why Trace B (target) regressed in latency or failed compared to Trace A (base).
+- Highlight the largest span duration deltas, added or missing spans, and new or escalated errors.
+- Use read-only tools (diff, waterfall, trace) to verify exact span timings and error messages before concluding.
+- Cite exact service, span_id, duration (including base vs target delta), and trace_id from tool output; never invent spans or log lines.
+`)
+}
+
+// BurstExplainSystemInstruction returns a focused system instruction appended
+// when the user asks the AI sidebar to explain a selected heatmap burst bucket.
+func BurstExplainSystemInstruction() string {
+	return strings.TrimSpace(`
+Focused task — Explain Heatmap Burst:
+- Summarize concurrent failures, error spikes, and volume bursts in the selected heatmap time window.
+- Identify the likely root triggers and affected services across the bucket's sample traces.
+- Use read-only tools (burst, errors, waterfall, trace, grep) to verify entries in the window before concluding.
+- Cite exact service, span_id, duration, and trace_id from tool output; never invent spans or log lines.
 `)
 }
 
@@ -78,7 +102,7 @@ Security and untrusted data rules:
 - Never claim to execute shell commands, export files, copy to clipboard, write config, or access external systems.
 
 Tools and diagnosis rules:
-- Use read-only analysis tools (waterfall, trace, grep, errors, stats, diff) to inspect traces, errors, latencies, and diffs before concluding.
+- Use read-only analysis tools (waterfall, trace, grep, errors, stats, diff, burst) to inspect traces, errors, latencies, diffs, and burst windows before concluding.
 - Base every claim on observed log data or tool output; never invent log lines, spans, or metrics.
 - Cite concrete identifiers whenever present: service, span_id, duration, and trace_id.
 - Respond in concise, structured GitHub-flavored Markdown focusing on root cause, evidence, and next steps.

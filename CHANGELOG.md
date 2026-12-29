@@ -6,10 +6,13 @@ All notable changes to TracePipe are documented in this file.
 
 ### Added
 
+- Explain Trace Diff (`a` inside DIFF view): pins active base/target trace IDs and the aligned diff summary into the AI sidebar with a focused instruction to pinpoint Trace B latency regressions and error changes citing exact `service`, `span_id`, and `duration`.
+- Explain Heatmap Burst (`a` on a selected heatmap bucket or clicking `a · explain burst`): attaches `SelectedBucket` counts by level/service, sample trace IDs, and window bounds as pinned burst context with a focused root-trigger instruction and a new whitelisted read-only `burst` tool (redacted, `<untrusted_log_data>` framed, and 8 KB-capped).
 - Headless `tracepipe ask "<question>" [file...]` subcommand supporting piped stdin, files, and glob patterns with optional `--trace <id>` context anchoring, `--json` (strict `question`, `provider`, `model`, `tools_used`, `cited_traces`, `answer_markdown` schema), `--md` (plain zero-ANSI Markdown), and `--redact` dry-run inspection without constructing a provider or making network calls.
 - TUI natural-language → native filter (`/?` in search or `ctrl+p` → **Filter from Description**): translates plain-language queries into validated TracePipe filter expressions (`filter.ParseExpression`) shown for explicit user review and editing before applying.
 - Manual one-key Incident Export in the `ctrl+p` command palette (**Copy Incident Report (Markdown)** and **Export Incident Report (.md)**) combining the latest AI root-cause summary with the selected trace waterfall as sanitized GitHub-flavored Markdown, with overwrite confirmation on existing files.
 - Crush-style view-aware AI diagnosis sidebar (`a` / `ctrl+p` → **Toggle AI Sidebar**) with `$ENV_VAR` provider config (OpenAI, Gemini, Anthropic, OpenRouter, Ollama, LM Studio), cloud redaction on by default, `<untrusted_log_data>` framing, 32 KB context budget, streaming Markdown, and a strict non-destructive read-only + UI-action tool whitelist with `esc` undo.
+- Public AI documentation (local Ollama/LM Studio setup, BYOK `$ENV_VAR`, redaction, tool whitelist, FAQ) and AI screenshots (`15-ai-sidebar.png`, `16-ai-diff-explain.png`, `17-ai-nl-filter.png`).
 
 ## [1.3.0] - 2026-12-29
 

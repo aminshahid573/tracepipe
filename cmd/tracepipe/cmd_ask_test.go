@@ -774,6 +774,114 @@ type writerFunc func(p []byte) (int, error)
 
 func (f writerFunc) Write(p []byte) (int, error) { return f(p) }
 
+func TestAskSubcommandBurstToolAndUnchangedJSONSchema(t *testing.T) {
+	burstLogs := strings.Join([]string{
+		`{"time":"2026-12-29T10:00:00.100Z","level":"info","service":"api-gateway","trace_id":"76f3cc95746c1855ec16566f5ebff4b0","span_id":"a111111111111111","duration_ms":803,"msg":"POST /v1/checkout"}`,
+		`{"time":"2026-12-29T10:00:00.500Z","level":"error","service":"payment","trace_id":"76f3cc95746c1855ec16566f5ebff4b0","span_id":"8fc8311e838bafd1","parent_span_id":"a111111111111111","duration_ms":669,"msg":"charge gateway timeout Authorization: Bearer sk_live_super_secret_token_12345"}`,
+		`{"time":"2026-12-29T10:00:01.200Z","level":"warn","service":"postgres","trace_id":"76f3cc95746c1855ec16566f5ebff4b0","span_id":"c333333333333333","duration_ms":613,"msg":"slow seq scan on order_items"}`,
+	}, "\n") + "\n"
+
+	var (
+		mu       sync.Mutex
+		burstOut string
+	)
+	stub := &stubAskModel{
+		provider: "openai",
+		model:    "gpt-6.2-sol",
+		streamFn: func(_ context.Context, call fantasy.Call, step int) (fantasy.StreamResponse, error) {
+			mu.Lock()
+			for _, msg := range call.Prompt {
+				for _, p := range msg.Content {
+					if tr, ok := fantasy.AsMessagePart[fantasy.ToolResultPart](p); ok {
+						if txt, ok := fantasy.AsToolResultOutputType[fantasy.ToolResultOutputContentText](tr.Output); ok {
+							burstOut = txt.Text
+						}
+					}
+				}
+			}
+			mu.Unlock()
+			if step == 0 {
+				return func(yield func(fantasy.StreamPart) bool) {
+					yield(fantasy.StreamPart{
+						Type:          fantasy.StreamPartTypeToolCall,
+						ID:            "ask-burst-1",
+						ToolCallName:  ai.ToolBurst,
+						ToolCallInput: `{"start":"2026-12-29T10:00:00Z","end":"2026-12-29T10:00:02Z"}`,
+					})
+					yield(fantasy.StreamPart{Type: fantasy.StreamPartTypeFinish, FinishReason: fantasy.FinishReasonToolCalls})
+				}, nil
+			}
+			return streamTextResponse("Burst caused by `payment` (`span_id=8fc8311e838bafd1`, `669ms`) in `76f3cc95746c1855ec16566f5ebff4b0`."), nil
+		},
+	}
+
+	var outBuf, errBuf bytes.Buffer
+	deps := runtimeDeps{
+		stdin:            strings.NewReader(burstLogs),
+		stdout:           &outBuf,
+		stderr:           &errBuf,
+		stdinIsTerminal:  func() bool { return false },
+		stdoutIsTerminal: func() bool { return false },
+		stderrIsTerminal: func() bool { return false },
+		aiClientFactory: func(_ ai.Config, getenv func(string) string) *ai.Client {
+			return ai.NewClient(
+				ai.Config{Provider: ai.ProviderOpenAI, Model: "gpt-6.2-sol", APIKeyEnv: "$OPENAI_API_KEY"},
+				ai.WithGetenv(func(k string) string {
+					if k == "OPENAI_API_KEY" {
+						return "sk-test"
+					}
+					return getenv(k)
+				}),
+				ai.WithModel(stub),
+				ai.WithMaxRetries(0),
+			)
+		},
+	}
+
+	code := run([]string{"ask", "summarize the 10:00:00 burst", "--json"}, deps)
+	if code != exitOK {
+		t.Fatalf("code=%d stderr=%q stdout=%q", code, errBuf.String(), outBuf.String())
+	}
+
+	var raw map[string]any
+	if err := json.Unmarshal(outBuf.Bytes(), &raw); err != nil {
+		t.Fatalf("invalid --json output: %v\n%s", err, outBuf.String())
+	}
+	keys := make([]string, 0, len(raw))
+	for k := range raw {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	wantKeys := []string{"answer_markdown", "cited_traces", "model", "provider", "question", "tools_used"}
+	if !slices.Equal(keys, wantKeys) {
+		t.Fatalf("--json schema changed: got %v, want %v", keys, wantKeys)
+	}
+
+	var decoded struct {
+		ToolsUsed   []string `json:"tools_used"`
+		CitedTraces []string `json:"cited_traces"`
+	}
+	if err := json.Unmarshal(outBuf.Bytes(), &decoded); err != nil {
+		t.Fatalf("decode json: %v", err)
+	}
+	if len(decoded.ToolsUsed) != 1 || !strings.HasPrefix(decoded.ToolsUsed[0], "burst(") {
+		t.Fatalf("expected tools_used to include burst(...), got %v", decoded.ToolsUsed)
+	}
+	if !slices.Contains(decoded.CitedTraces, "76f3cc95746c1855ec16566f5ebff4b0") {
+		t.Fatalf("expected burst trace cited, got %v", decoded.CitedTraces)
+	}
+
+	mu.Lock()
+	gotBurstOut := burstOut
+	mu.Unlock()
+	if !strings.Contains(gotBurstOut, "<untrusted_log_data") || !strings.Contains(gotBurstOut, "burst_window=") || !strings.Contains(gotBurstOut, "[REDACTED:AUTH]") {
+		t.Fatalf("headless burst tool output missing framing/redaction:\n%s", gotBurstOut)
+	}
+	if strings.Contains(gotBurstOut, "sk_live_super_secret_token_12345") {
+		t.Fatalf("headless burst tool output leaked secret:\n%s", gotBurstOut)
+	}
+}
+
 func TestRenderPackageDoesNotImportAIOrFantasy(t *testing.T) {
 	renderDir := filepath.Join("..", "..", "internal", "render")
 	entries, err := os.ReadDir(renderDir)

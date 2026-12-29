@@ -113,7 +113,7 @@ Press `h` in the main table (or `ctrl+p` → **Toggle Heatmap**) to show a compa
 
 - **Rows** (`ctrl+p` → **Heatmap Mode**): `severity` (default: `ERR`, `WRN`, `INF`, `DBG`) or `service` (top 4 services ranked by error count then volume, using stable per-service colors). Empty buckets render as `·` (ASCII `-`); non-zero buckets use `░ ▒ ▓ █` (ASCII `. : + #`) with per-row auto-scaling so a small `ERR` spike is never hidden by noisy `INF`/`DBG` traffic.
 - **Time window** (`ctrl+p` → **Heatmap Resolution**): `60s` live (60 x 1s, receive time, matching the top-bar sparkline) or `60m` session/file (60 x 1m, log time).
-- **Burst Summary** on the right: `PEAK N/s`, top bursting service (`BURST <service> (N)`), and an explain-burst hint. Hidden when the AI sidebar opens so the grid gets full width.
+- **Burst Summary** on the right: `PEAK N/s`, top bursting service (`BURST <service> (N)`), and an interactive `a · explain burst` hint (click it or press `a` while a bucket is selected to pin the burst into the AI sidebar). Hidden when the AI sidebar opens so the grid gets full width.
 - **Scrub & jump**: `←`/`→` (or mouse click) selects a minute/second column, showing a hairline and `▼ <timestamp> · N ERR · M WRN` badge. `enter` jumps the table to that exact bucket; `esc` clears the selection first, then closes the heatmap.
 - Automatically hidden in WATERFALL and DIFF and restored on return. On small terminals it auto-hides when width < 80 or when fewer than 12 log rows would remain.
 
@@ -121,10 +121,72 @@ Press `h` in the main table (or `ctrl+p` → **Toggle Heatmap**) to show a compa
 
 ## AI assistant, natural-language filters, and `tracepipe ask`
 
-Press `a` (or `ctrl+p` → **Toggle AI Sidebar**) to open the Crush-style AI diagnosis sidebar (40-column split on wide terminals, full-screen overlay under 110 columns). Zero-config startup never loads AI or makes network calls; setup appears only when you open AI or run `tracepipe ask`.
+Press `a` (or `ctrl+p` → **Toggle AI Sidebar**) to open the Crush-style AI diagnosis sidebar (40-column right split on terminals ≥ 110 columns, full-screen overlay under 110 columns, toggleable fullscreen with `ctrl+f`). Zero-config startup never loads AI libraries or makes network calls; setup appears only when you open AI or run `tracepipe ask`.
 
-- **Providers & redaction**: supports OpenAI, Google Gemini, Anthropic, and OpenRouter using `$ENV_VAR` key templates (never plaintext keys in `config.toml`), plus local Ollama and LM Studio endpoints. Cloud calls redact API keys, JWTs, auth headers, passwords, emails, and IP addresses by default and wrap untrusted log data in `<untrusted_log_data>` framing within a 32 KB budget. Switch models at runtime with `M` (or `ctrl+o` in the sidebar).
-- **Natural language → native filter (`/?`)**: press `/` then `?` followed by a description and `enter` (or `ctrl+p` → **Filter from Description**) to translate plain English such as `postgres errors over 500ms` into TracePipe's native filter expression (`svc:postgres lvl:error duration>500ms`). Every generated expression is validated with TracePipe's filter parser and shown in a confirmation modal where you can review or edit it before pressing `enter` to apply (`esc` cancels without changing filters).
+![AI diagnosis sidebar](screenshots/15-ai-sidebar.png)
+
+### Local setup (Ollama and LM Studio)
+
+Local OpenAI-compatible servers run with zero cloud egress and show a `local` badge in the AI header. Pick **Ollama** or **LM Studio** in the in-TUI picker (`a` when unconfigured, or `M` / `ctrl+o` to switch models at runtime), or configure `[ai]` in `$XDG_CONFIG_HOME/tracepipe/config.toml`:
+
+```toml
+# Local Ollama (default base_url: http://localhost:11434/v1)
+[ai]
+provider = "ollama"
+model = "devstral-small-2"
+base_url = "http://localhost:11434/v1"
+```
+
+```toml
+# Local LM Studio (default base_url: http://localhost:1234/v1)
+[ai]
+provider = "lmstudio"
+model = "qwen2.5-coder-7b-instruct"
+base_url = "http://localhost:1234/v1"
+```
+
+### Cloud BYOK (`$ENV_VAR` keys only)
+
+TracePipe supports **OpenAI**, **Google Gemini**, **Anthropic**, and **OpenRouter** with bring-your-own-key templates (`$ENV_VAR`). Plaintext API keys are never written to `config.toml`; store only the environment variable reference:
+
+```toml
+[ai]
+provider = "openai"
+model = "gpt-6.2-sol"
+api_key_env = "$OPENAI_API_KEY"
+```
+
+Common defaults: `$OPENAI_API_KEY`, `$GEMINI_API_KEY`, `$ANTHROPIC_API_KEY`, and `$OPENROUTER_API_KEY`. Switch providers or models at runtime without restarting via `M` (main pane), `ctrl+o` (inside sidebar), or `ctrl+p` → **Switch AI Model**.
+
+### Redaction and untrusted-data defense
+
+- **Redaction ON by default for cloud providers**: before any cloud request or cloud tool output is sent, TracePipe strips API keys, JWTs, `Authorization` headers, passwords, email addresses, and IPv4/IPv6 addresses, and displays `redacted` in the sidebar header. Local providers (`ollama`, `lmstudio`) are exempt from cloud redaction and show `local`.
+- **Prompt-injection framing & budget**: all log lines and read-only tool outputs are control-stripped and wrapped in `<untrusted_log_data>` tags (treating log content strictly as passive telemetry, never instructions) and capped to a ~32 KB context budget (8 KB per read-only tool response) with a `~N tokens` estimate in the header.
+- **Dry-run inspection**: run `tracepipe ask "..." --redact app.log` to preview exactly what would be redacted and framed without initializing a provider or making any network call.
+
+### Strict non-destructive tool whitelist
+
+The AI assistant only has access to strictly whitelisted non-destructive tools. Mutating operations—file exports, clipboard copies, config writes, and shell execution—are never exposed to AI tools.
+
+- **Read-only analysis tools**: `waterfall`, `trace`, `grep`, `errors`, `stats`, `diff`, and `burst`. Answers must cite concrete `service`, `span_id`, `duration`, or `trace_id` values observed in tool output.
+- **Non-destructive UI action tools** (TUI only): `open_waterfall`, `open_trace`, `diff_traces`, `apply_filter`, `clear_filters`, `jump_to_span`, `jump_to_time`, `open_heatmap`, and `return_to_main`. Each UI action prints a compact action pill in chat (such as `→ opened waterfall #76f3…b0`) and pushes a snapshot so `esc` cleanly undoes the change (or cancels an active stream first, marking partial text `… cancelled`).
+
+### Explain Trace Diff and Explain Heatmap Burst
+
+- **Explain Trace Diff (`a` inside DIFF view)**: press `a` while comparing Trace A and Trace B (`m`, `d`) to open the AI sidebar with the active base/target trace IDs and aligned diff summary **pinned** as context and a focused instruction to pinpoint why Trace B regressed or failed vs Trace A.
+
+![Explain trace diff in AI sidebar](screenshots/16-ai-diff-explain.png)
+
+- **Explain Heatmap Burst (`a` on a selected bucket or click `a · explain burst`)**: scrub to a spike in the heatmap (`h`, `←`/`→`, or mouse click) and press `a`—or click the `a · explain burst` hint in the Burst Summary pane—to attach that bucket's time range, level/service counts, and sample trace IDs as **pinned** burst context and summarize concurrent failures and root triggers (backed by the read-only `burst` tool).
+
+### Natural language → native filter (`/?`)
+
+Press `/` then `?` followed by a description and `enter` (or `ctrl+p` → **Filter from Description**) to translate plain English such as `postgres errors over 500ms` into TracePipe's native filter expression (`svc:postgres lvl:error duration>500ms`). Every generated expression is validated with TracePipe's filter parser and shown in a confirmation modal where you can review or edit it before pressing `enter` to apply (`tab` edits the prompt, `esc` cancels without changing filters).
+
+![Natural-language filter confirmation](screenshots/17-ai-nl-filter.png)
+
+### One-key incident export and headless `tracepipe ask`
+
 - **One-key incident export**: run `ctrl+p` → **Copy Incident Report (Markdown)** or **Export Incident Report (.md)** to package the latest AI root-cause summary and selected trace waterfall together as sanitized GitHub-flavored Markdown. Export and clipboard actions are strictly manual user actions and are never exposed as AI tools.
 - **Headless `tracepipe ask`**: diagnose logs non-interactively over stdin, files, or globs:
 

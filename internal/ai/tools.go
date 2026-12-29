@@ -29,6 +29,12 @@ const (
 	DefaultStatsTopSlowest = 5
 	// MaxStatsTopSlowest is the hard upper bound on slowest traces returned by stats.
 	MaxStatsTopSlowest = 20
+
+	// DefaultBurstLimit is the default maximum number of representative entries
+	// returned by the read-only burst tool.
+	DefaultBurstLimit = 25
+	// MaxBurstLimit is the hard upper bound on entries returned by burst.
+	MaxBurstLimit = 100
 )
 
 // Whitelisted read-only analysis tool names.
@@ -39,6 +45,7 @@ const (
 	ToolErrors    = "errors"
 	ToolStats     = "stats"
 	ToolDiff      = "diff"
+	ToolBurst     = "burst"
 )
 
 // Whitelisted non-destructive UI action tool names.
@@ -61,6 +68,7 @@ var allowedReadOnlyToolOrder = []string{
 	ToolErrors,
 	ToolStats,
 	ToolDiff,
+	ToolBurst,
 }
 
 var allowedUIActionToolOrder = []string{
@@ -82,6 +90,7 @@ var allowedReadOnlyToolSet = map[string]struct{}{
 	ToolErrors:    {},
 	ToolStats:     {},
 	ToolDiff:      {},
+	ToolBurst:     {},
 }
 
 var allowedUIActionToolSet = map[string]struct{}{
@@ -195,6 +204,7 @@ type ToolContext interface {
 	Errors(ctx context.Context, service string, since string, group bool, limit int) (ToolOutput, error)
 	Stats(ctx context.Context, topSlowest int) (ToolOutput, error)
 	Diff(ctx context.Context, baseID, targetID string) (ToolOutput, error)
+	Burst(ctx context.Context, start, end string, limit int) (ToolOutput, error)
 }
 
 // ActionKind identifies a whitelisted, non-destructive UI navigation or filter
@@ -356,6 +366,12 @@ type (
 		BaseID   string `json:"base_id" description:"Baseline trace ID (Trace A, exact or unambiguous prefix)"`
 		TargetID string `json:"target_id" description:"Target trace ID (Trace B, exact or unambiguous prefix)"`
 	}
+
+	BurstInput struct {
+		Start string `json:"start,omitempty" description:"Optional inclusive window start timestamp (RFC3339, YYYY-MM-DD HH:MM:SS, or HH:MM:SS); omit with end to inspect the active heatmap burst bucket"`
+		End   string `json:"end,omitempty" description:"Optional exclusive window end timestamp (RFC3339, YYYY-MM-DD HH:MM:SS, or HH:MM:SS); omit with start to inspect the active heatmap burst bucket"`
+		Limit int    `json:"limit,omitempty" description:"Maximum number of representative entries to return (default 25, max 100)"`
+	}
 )
 
 // Typed input structs for non-destructive UI action tools.
@@ -394,8 +410,8 @@ type (
 	ReturnToMainInput struct{}
 )
 
-// RegisterReadOnlyTools registers TracePipe's 6 whitelisted read-only analysis
-// tools (waterfall, trace, grep, errors, stats, diff) onto reg using tc.
+// RegisterReadOnlyTools registers TracePipe's 7 whitelisted read-only analysis
+// tools (waterfall, trace, grep, errors, stats, diff, burst) onto reg using tc.
 func RegisterReadOnlyTools(reg *ToolRegistry, tc ToolContext, opts ...ToolOption) error {
 	if reg == nil {
 		return &Error{Kind: ErrorKindInvalidConfig, Message: "tool registry cannot be nil"}
@@ -518,6 +534,24 @@ func RegisterReadOnlyTools(reg *ToolRegistry, tc ToolContext, opts ...ToolOption
 			}
 			out, err := tc.Diff(ctx, baseID, targetID)
 			return formatReadOnly(ToolDiff, out, err)
+		},
+	); err != nil {
+		return err
+	}
+
+	if err := RegisterTypedTool(
+		reg,
+		ToolBurst,
+		"Inspect concurrent failures, level/service counts, sample traces, and representative entries in a heatmap burst bucket or explicit [start, end) time window.",
+		func(ctx context.Context, in BurstInput, _ fantasy.ToolCall) (fantasy.ToolResponse, error) {
+			start := sanitizeToolArg(in.Start)
+			end := sanitizeToolArg(in.End)
+			if (start == "") != (end == "") {
+				return fantasy.NewTextErrorResponse("burst requires both start and end timestamps, or omit both to inspect the selected heatmap bucket"), nil
+			}
+			limit := clampToolInt(in.Limit, DefaultBurstLimit, MaxBurstLimit)
+			out, err := tc.Burst(ctx, start, end, limit)
+			return formatReadOnly(ToolBurst, out, err)
 		},
 	); err != nil {
 		return err

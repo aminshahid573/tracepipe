@@ -17,7 +17,10 @@ import (
 	"github.com/aminshahid573/tracepipe/internal/ingest"
 	"github.com/aminshahid573/tracepipe/internal/store"
 	"github.com/aminshahid573/tracepipe/internal/theme"
+	"github.com/aminshahid573/tracepipe/internal/trace"
 	"github.com/aminshahid573/tracepipe/internal/ui/components/aichat"
+	"github.com/aminshahid573/tracepipe/internal/ui/components/diff"
+	"github.com/aminshahid573/tracepipe/internal/ui/components/waterfall"
 	"github.com/aminshahid573/tracepipe/internal/ui/overlays"
 )
 
@@ -87,11 +90,14 @@ type aiState struct {
 	modelOpen       bool
 	modelPicker     overlays.AIModelPicker
 
-	pinned       bool
-	ctxChip      aichat.ContextChip
-	ctxSource    string
-	ctxText      string
-	ctxEstTokens int
+	pinned             bool
+	ctxChip            aichat.ContextChip
+	ctxSource          string
+	ctxText            string
+	ctxEstTokens       int
+	pinnedBurst        *HeatmapBucket
+	pinnedBurstRes     store.HeatmapResolution
+	pendingExplainKind string
 
 	streaming    bool
 	streamGen    uint64
@@ -323,10 +329,18 @@ func (m *Model) ToggleAISidebar() tea.Cmd {
 	return batchCmds(cmd, focusCmd)
 }
 
-// openAIEntry handles pressing 'a': when configured, opens/focuses the AI
-// sidebar; when unconfigured, opens Crush's unified provider & model picker.
+// openAIEntry handles pressing 'a': when in DIFF view, pins the active diff
+// context; when a heatmap bucket is selected, pins that burst bucket; in all
+// other views, opens/focuses the AI sidebar (or model picker when unconfigured).
 func (m *Model) openAIEntry() tea.Cmd {
+	if m.diffActive() {
+		return m.openAIForDiff()
+	}
+	if m.heatmapVisible() && m.heatmap.selectedBucket >= 0 {
+		return m.openAIForBurst(false)
+	}
 	if !m.aiConfigured() {
+		m.ai.pendingExplainKind = ""
 		return m.openAIModelPicker()
 	}
 	if !m.aiSidebarOpen {
@@ -339,6 +353,183 @@ func (m *Model) openAIEntry() tea.Cmd {
 	m.syncAIContext()
 	m.syncAIHeader()
 	return m.setAIFocused(true)
+}
+
+// openAIForDiff opens/focuses the AI sidebar (or model picker if unconfigured)
+// and pins the active base/target trace IDs and diff summary so Explain Trace
+// Diff runs with a focused regression-diagnosis instruction.
+func (m *Model) openAIForDiff() tea.Cmd {
+	if !m.aiConfigured() {
+		m.ai.pendingExplainKind = "diff"
+		return m.openAIModelPicker()
+	}
+	m.ai.pendingExplainKind = ""
+	var openCmd tea.Cmd
+	if !m.aiSidebarOpen {
+		openCmd = m.SetAISidebarOpen(true)
+	}
+	m.pinDiffContext()
+	focusCmd := m.setAIFocused(true)
+	return batchCmds(openCmd, focusCmd)
+}
+
+// openAIForBurst attaches the currently selected heatmap bucket (or auto-selects
+// the peak burst bucket when autoSelectPeak is true) as pinned AI context and
+// opens/focuses the AI sidebar (or model picker if unconfigured).
+func (m *Model) openAIForBurst(autoSelectPeak bool) tea.Cmd {
+	if m.heatmapVisible() && m.heatmap.selectedBucket < 0 && autoSelectPeak {
+		if peakIdx, ok := m.peakHeatmapBucketIndex(); ok {
+			m.selectHeatmapBucket(peakIdx)
+		}
+	}
+
+	// Capture SelectedBucket() BEFORE SetAISidebarOpen(true) because small
+	// terminals auto-hide the heatmap (and clear selection) when AI opens.
+	chip, source, text, bucket, res, hasBurst := m.snapshotSelectedBurstContext()
+
+	if !m.aiConfigured() {
+		if hasBurst {
+			m.applyPinnedBurstSnapshot(chip, source, text, bucket, res)
+			m.ai.pendingExplainKind = "burst"
+		} else {
+			m.ai.pendingExplainKind = ""
+		}
+		return m.openAIModelPicker()
+	}
+
+	m.ai.pendingExplainKind = ""
+	if hasBurst {
+		m.applyPinnedBurstSnapshot(chip, source, text, bucket, res)
+	}
+	var openCmd tea.Cmd
+	if !m.aiSidebarOpen {
+		openCmd = m.SetAISidebarOpen(true)
+	}
+	if hasBurst {
+		m.applyPinnedBurstSnapshot(chip, source, text, bucket, res)
+	} else {
+		m.syncAIContext()
+		m.syncAIHeader()
+	}
+	focusCmd := m.setAIFocused(true)
+	return batchCmds(openCmd, focusCmd)
+}
+
+func (m *Model) pinDiffContext() {
+	idA, idB := m.activeDiffIDs()
+	chip := aichat.ContextChip{
+		Kind:   "diff",
+		Target: fmt.Sprintf("%s vs %s", m.shortTraceLabel(idA), m.shortTraceLabel(idB)),
+		Pinned: true,
+	}
+	m.ai.pinned = true
+	m.ai.pinnedBurst = nil
+	m.ai.ctxChip = chip
+	m.ai.ctxSource = fmt.Sprintf("diff:%s:%s", idA, idB)
+	m.ai.ctxText = m.buildDiffContextText()
+	m.ai.ctxEstTokens = ai.EstimateTokens(m.ai.ctxText)
+	m.ai.chat.SetContextChip(chip)
+	m.syncAIHeader()
+}
+
+func (m Model) activeDiffIDs() (string, string) {
+	var idA, idB string
+	if m.diff != nil {
+		idA = m.diff.idA
+		idB = m.diff.idB
+	}
+	if idA == "" {
+		idA = m.markA
+	}
+	if idB == "" {
+		idB = m.markB
+	}
+	return idA, idB
+}
+
+func (m Model) peakHeatmapBucketIndex() (int, bool) {
+	snap := m.heatmap.comp.Snapshot()
+	if !snap.HasActivity() {
+		return -1, false
+	}
+	bestErrIdx := -1
+	var bestErrCnt uint64
+	var bestErrTotal uint64
+	bestAnyIdx := -1
+	var bestAnyTotal uint64
+	for i := 0; i < store.HeatmapBuckets; i++ {
+		errCnt := snap.Rows[store.HeatmapRowError].Counts[i]
+		tot := snap.ColTotals[i]
+		if errCnt > bestErrCnt || (errCnt > 0 && errCnt == bestErrCnt && tot >= bestErrTotal) {
+			bestErrCnt = errCnt
+			bestErrTotal = tot
+			bestErrIdx = i
+		}
+		if tot > bestAnyTotal || (tot > 0 && tot == bestAnyTotal) {
+			bestAnyTotal = tot
+			bestAnyIdx = i
+		}
+	}
+	if bestErrIdx >= 0 {
+		return bestErrIdx, true
+	}
+	if bestAnyIdx >= 0 {
+		return bestAnyIdx, true
+	}
+	return -1, false
+}
+
+func (m Model) snapshotSelectedBurstContext() (aichat.ContextChip, string, string, *HeatmapBucket, store.HeatmapResolution, bool) {
+	if !m.heatmapVisible() || m.heatmap.selectedBucket < 0 {
+		return aichat.ContextChip{}, "", "", nil, "", false
+	}
+	idx := m.heatmap.selectedBucket
+	snap := m.heatmap.comp.Snapshot()
+	res := snap.EffectiveResolution()
+
+	chip := aichat.ContextChip{
+		Kind:   "burst",
+		Pinned: true,
+	}
+	var source string
+	if start, _, ok := snap.BucketRange(idx); ok {
+		tsFmt := "15:04:05"
+		if res == store.HeatmapResolution60m {
+			tsFmt = "15:04"
+		}
+		chip.Target = start.In(m.TimeZone().Location()).Format(tsFmt)
+		source = "burst:" + chip.Target
+	} else {
+		chip.Target = fmt.Sprintf("bucket#%d", idx)
+		source = "burst"
+	}
+	if idx >= 0 && idx < store.HeatmapBuckets {
+		chip.ErrCount = snap.Rows[store.HeatmapRowError].Counts[idx]
+		chip.WarnCount = snap.Rows[store.HeatmapRowWarn].Counts[idx]
+		chip.HasCounts = true
+	}
+
+	bucket := m.SelectedBucket()
+	var text string
+	if bucket != nil {
+		text = buildBurstContextText(bucket, m.HeatmapMode(), string(res))
+	} else {
+		text = fmt.Sprintf("Selected heatmap burst bucket %s (ERR=%d WRN=%d mode=%s resolution=%s)", chip.Target, chip.ErrCount, chip.WarnCount, m.HeatmapMode(), m.HeatmapResolution())
+	}
+	return chip, source, text, bucket, res, true
+}
+
+func (m *Model) applyPinnedBurstSnapshot(chip aichat.ContextChip, source, text string, bucket *HeatmapBucket, res store.HeatmapResolution) {
+	chip.Pinned = true
+	m.ai.pinned = true
+	m.ai.pinnedBurst = bucket
+	m.ai.pinnedBurstRes = res
+	m.ai.ctxChip = chip
+	m.ai.ctxSource = source
+	m.ai.ctxText = text
+	m.ai.ctxEstTokens = ai.EstimateTokens(text)
+	m.ai.chat.SetContextChip(chip)
+	m.syncAIHeader()
 }
 
 func (m *Model) setAIFocused(focused bool) tea.Cmd {
@@ -364,6 +555,8 @@ func (m *Model) ToggleAIContextPin() {
 		m.syncAIHeader()
 		return
 	}
+	m.ai.pinnedBurst = nil
+	m.ai.pinnedBurstRes = ""
 	m.syncAIContext()
 }
 
@@ -479,8 +672,24 @@ func (m *Model) captureBurstContextPayload() {
 	if bucket == nil {
 		return
 	}
+	snap := m.heatmap.comp.Snapshot()
+	res := snap.EffectiveResolution()
+	m.ai.pinnedBurst = bucket
+	m.ai.pinnedBurstRes = res
+	m.ai.ctxText = buildBurstContextText(bucket, m.HeatmapMode(), string(res))
+	m.ai.ctxEstTokens = ai.EstimateTokens(m.ai.ctxText)
+}
+
+func buildBurstContextText(bucket *HeatmapBucket, mode, res string) string {
+	if bucket == nil {
+		return ""
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Burst window: %s to %s\n", bucket.Start.UTC().Format(time.RFC3339), bucket.End.UTC().Format(time.RFC3339))
+	fmt.Fprintf(&b, "Burst window: %s to %s", bucket.Start.UTC().Format(time.RFC3339), bucket.End.UTC().Format(time.RFC3339))
+	if mode != "" || res != "" {
+		fmt.Fprintf(&b, " (mode=%s resolution=%s)", mode, res)
+	}
+	b.WriteByte('\n')
 	if len(bucket.CountsByLevel) > 0 {
 		keys := make([]string, 0, len(bucket.CountsByLevel))
 		for k := range bucket.CountsByLevel {
@@ -508,29 +717,75 @@ func (m *Model) captureBurstContextPayload() {
 	if len(bucket.SampleTraceIDs) > 0 {
 		fmt.Fprintf(&b, "Sample traces: %s\n", strings.Join(bucket.SampleTraceIDs, ", "))
 	}
-	m.ai.ctxText = b.String()
-	m.ai.ctxEstTokens = ai.EstimateTokens(m.ai.ctxText)
+	return b.String()
 }
 
 func (m Model) buildDiffContextText() string {
+	idA, idB := m.activeDiffIDs()
 	if m.diff == nil || m.diff.result == nil {
-		return ""
+		if idA == "" && idB == "" {
+			return ""
+		}
+		return fmt.Sprintf("base_trace_id=%s target_trace_id=%s\n", sanitizeInline(idA), sanitizeInline(idB))
 	}
 	d := m.diff.result
+	if d.IDA != "" {
+		idA = d.IDA
+	}
+	if d.IDB != "" {
+		idB = d.IDB
+	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "Trace diff: A=%s vs B=%s\n", d.IDA, d.IDB)
-	fmt.Fprintf(&b, "Duration A=%s B=%s Delta=%s Errors A=%d B=%d\n", d.TotalDurationA, d.TotalDurationB, d.TotalDelta, d.ErrorCountA, d.ErrorCountB)
+	fmt.Fprintf(&b, "base_trace_id=%s target_trace_id=%s spans=%d->%d errors=%d->%d",
+		sanitizeInline(idA), sanitizeInline(idB), d.SpanCountA, d.SpanCountB, d.ErrorCountA, d.ErrorCountB)
+	if d.HasTotalDurationA {
+		fmt.Fprintf(&b, " base_duration=%s", waterfall.FormatDuration(d.TotalDurationA))
+	}
+	if d.HasTotalDurationB {
+		fmt.Fprintf(&b, " target_duration=%s", waterfall.FormatDuration(d.TotalDurationB))
+	}
+	if d.HasTotalDelta {
+		fmt.Fprintf(&b, " delta=%s", diff.FormatSignedDuration(d.TotalDelta))
+	}
+	if d.HasTotalDurationA && d.HasTotalDurationB && d.TotalDurationA > 0 {
+		fmt.Fprintf(&b, " ratio=%.1fx", float64(d.TotalDurationB)/float64(d.TotalDurationA))
+	}
+	b.WriteByte('\n')
 	limit := len(d.Rows)
 	if limit > 40 {
 		limit = 40
 	}
 	for i := 0; i < limit; i++ {
 		r := d.Rows[i]
+		fmt.Fprintf(&b, "- [%s] service=%s", r.Kind.String(), fallbackDash(sanitizeInline(r.Service)))
+		if r.SpanB != nil && r.SpanB.SpanID != "" {
+			fmt.Fprintf(&b, " span_id=%s", sanitizeInline(r.SpanB.SpanID))
+		} else if r.SpanA != nil && r.SpanA.SpanID != "" {
+			fmt.Fprintf(&b, " span_id=%s", sanitizeInline(r.SpanA.SpanID))
+		}
+		if r.SpanA != nil && r.SpanB != nil && r.SpanA.SpanID != "" && r.SpanB.SpanID != "" && r.SpanA.SpanID != r.SpanB.SpanID {
+			fmt.Fprintf(&b, " base_span_id=%s", sanitizeInline(r.SpanA.SpanID))
+		}
+		if r.HasDurationA {
+			fmt.Fprintf(&b, " base_dur=%s", waterfall.FormatDuration(r.DurationA))
+		}
+		if r.HasDurationB {
+			fmt.Fprintf(&b, " target_dur=%s", waterfall.FormatDuration(r.DurationB))
+		}
+		if r.HasDelta {
+			fmt.Fprintf(&b, " delta=%s", diff.FormatSignedDuration(r.Delta))
+		}
+		if r.ErrorChange != trace.ErrorNone {
+			fmt.Fprintf(&b, " err=%s", r.ErrorChange.String())
+		}
 		lbl := r.LabelB
 		if lbl == "" {
 			lbl = r.LabelA
 		}
-		fmt.Fprintf(&b, "- [%s] %s %s (A=%s B=%s delta=%s err=%s)\n", r.Kind, r.Service, lbl, r.DurationA, r.DurationB, r.Delta, r.ErrorChange)
+		if lbl != "" {
+			fmt.Fprintf(&b, " msg=%q", sanitizeInline(lbl))
+		}
+		b.WriteByte('\n')
 	}
 	return b.String()
 }
@@ -653,8 +908,28 @@ func (m Model) applyAISetupConfig(cfg ai.Config, persist bool) (tea.Model, tea.C
 
 	openCmd := m.SetAISidebarOpen(true)
 	focusCmd := m.setAIFocused(true)
-	m.syncAIContext()
-	m.syncAIHeader()
+	pendingKind := m.ai.pendingExplainKind
+	m.ai.pendingExplainKind = ""
+	switch pendingKind {
+	case "diff":
+		if m.diffActive() {
+			m.pinDiffContext()
+		} else {
+			m.syncAIContext()
+			m.syncAIHeader()
+		}
+	case "burst":
+		if m.ai.pinned && m.ai.ctxChip.Kind == "burst" {
+			m.ai.chat.SetContextChip(m.ai.ctxChip)
+			m.syncAIHeader()
+		} else {
+			m.syncAIContext()
+			m.syncAIHeader()
+		}
+	default:
+		m.syncAIContext()
+		m.syncAIHeader()
+	}
 
 	meta := m.aiMetadata()
 	noticeCmd := m.setTimedNotice(fmt.Sprintf("AI configured: %s/%s (%s)", meta.Provider, meta.Model, meta.Locality))
@@ -917,6 +1192,12 @@ func (m *Model) startAIStream(prompt string) tea.Cmd {
 	}
 
 	sysPrompt := ai.DefaultSystemPrompt() + fmt.Sprintf("\n\nCurrent UI view: %s.", viewName)
+	switch m.ai.ctxChip.Kind {
+	case "diff":
+		sysPrompt += "\n\n" + ai.DiffExplainSystemInstruction()
+	case "burst":
+		sysPrompt += "\n\n" + ai.BurstExplainSystemInstruction()
+	}
 
 	client := m.ensureAIClient()
 	streamCtx, cancel := context.WithCancel(m.ctx)

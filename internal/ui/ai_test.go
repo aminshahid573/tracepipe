@@ -802,6 +802,7 @@ func TestDomainPackagesImportBoundariesUnaffected(t *testing.T) {
 		"github.com/charmbracelet/lipgloss",
 		"github.com/charmbracelet/glamour",
 		"github.com/spf13/cobra",
+		"github.com/aminshahid573/tracepipe/internal/ai",
 	}
 
 	fset := token.NewFileSet()
