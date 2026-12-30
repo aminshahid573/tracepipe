@@ -55,7 +55,7 @@ brew tap aminshahid573/tracepipe && brew install tracepipe
 ### Install script (Linux / macOS)
 
 ```sh
-curl -fsSL -o install.sh https://github.com/aminshahid573/tracepipe/releases/download/v1.4.0/install.sh
+curl -fsSL -o install.sh https://github.com/aminshahid573/tracepipe/releases/download/v1.4.1/install.sh
 sh install.sh
 ```
 
@@ -67,7 +67,7 @@ Download archives (`linux`, `darwin`, `windows`; `amd64` and `arm64`) and `check
 
 ### `go install`
 
-Requires Go 1.27+. Installs to `$(go env GOPATH)/bin` and reports the installed tag via `--version`. `@latest` resolves to the newest tag; use `@v1.4.0` to pin a release.
+Requires Go 1.27+. Installs to `$(go env GOPATH)/bin` and reports the installed tag via `--version`. `@latest` resolves to the newest tag; use `@v1.4.1` to pin a release.
 
 ```sh
 go install github.com/aminshahid573/tracepipe/cmd/tracepipe@latest

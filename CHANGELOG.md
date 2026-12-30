@@ -2,6 +2,12 @@
 
 All notable changes to TracePipe are documented in this file.
 
+## [1.4.1] - 2026-12-30
+
+### Fixed
+
+- Interactive `f>` filter expression bar: typing an incomplete `field:` predicate (such as `level:` on `journalctl -f -o json`) no longer applies the intermediate bare word as a free-text filter and empties the table with `No entries match expr:level`. Pending draft scans are cancelled on syntax errors, and level fields show an inline `value: debug, info, warn, error` hint.
+
 ## [1.4.0] - 2026-12-29
 
 ### Added
