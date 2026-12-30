@@ -1076,6 +1076,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.filter.hasCachedSeqs = true
 		m.filter.seqs = seqs
 		m.filter.upToSeq = upTo
+		if m.exprOpen && m.exprCancel != nil {
+			m.exprCancel.settled = m.filter.expr
+		}
 		m.syncFromStore()
 		m.updateEmptyText()
 		return m, m.startHeatmapScan()
