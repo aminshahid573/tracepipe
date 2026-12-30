@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -713,4 +714,309 @@ func TestModelExprExplicitBackgroundsASCIIAndNoColor(t *testing.T) {
 	if strings.Contains(mSafe.View().Content, "\x1b") {
 		t.Fatal("untrusted ESC sequence leaked into expr view")
 	}
+}
+
+func appendJournaldExprFixtureEntries(st *store.Store) {
+	lines := []string{
+		`{"__REALTIME_TIMESTAMP":"1798618064959003","PRIORITY":"6","SYSLOG_IDENTIFIER":"sshd","_COMM":"sshd","MESSAGE":"Accepted publickey for root"}`,
+		`{"__REALTIME_TIMESTAMP":"1798618065959003","PRIORITY":"4","SYSLOG_IDENTIFIER":"sudo","_COMM":"sudo","MESSAGE":"pam_unix: auth warning"}`,
+		`{"__REALTIME_TIMESTAMP":"1798618066959003","PRIORITY":"3","SYSLOG_IDENTIFIER":"nginx","_COMM":"nginx","MESSAGE":"upstream timeout on backend","status":504}`,
+		`{"__REALTIME_TIMESTAMP":"1798618067959003","PRIORITY":"2","SYSLOG_IDENTIFIER":"sshd","_COMM":"sshd","MESSAGE":"Failed password for invalid user admin","status":401}`,
+		`{"__REALTIME_TIMESTAMP":"1798618068959003","PRIORITY":"7","SYSLOG_IDENTIFIER":"kernel","_COMM":"kernel","MESSAGE":"eth0: link up 1000Mbps"}`,
+	}
+	entries := make([]parser.Entry, len(lines))
+	for i, raw := range lines {
+		entries[i] = parser.ParseLine(ingest.Line{
+			Text:    ingest.StripLineControl(raw),
+			Raw:     raw,
+			LineNum: int64(i + 1),
+		})
+	}
+	st.AppendBatch(entries)
+}
+
+func TestModelExprIncompleteDraftsJournaldAndFastTyping(t *testing.T) {
+	t.Run("level: level:e level:er drafts keep pre-edit filter and show valid level hint", func(t *testing.T) {
+		st := store.New(store.Config{MaxEntries: 100})
+		appendJournaldExprFixtureEntries(st)
+
+		m := NewModel(Config{Store: st, Mode: ModeStdin, FilterDebounce: time.Millisecond})
+		next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 16})
+		m = next.(Model)
+
+		// Open f> with no prior filter and type "level:" character by character.
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+		m = next.(Model)
+
+		for _, r := range "level" {
+			next, cmd := m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+			m = next.(Model)
+			if m.ActiveExpr().Active() {
+				t.Fatalf("after typing %q: bare-word prefix must not apply live filter, got %q", string(r), m.ActiveExpr().Raw())
+			}
+			if m.FilterDebouncePending() || m.FilterPending() {
+				t.Fatalf("after typing %q: expected no pending filter scan, got debounce=%v pending=%v",
+					string(r), m.FilterDebouncePending(), m.FilterPending())
+			}
+			if cmd != nil {
+				m = runFilterCmd(t, m, cmd)
+			}
+		}
+
+		// Typing ':' produces an inline hint with valid levels and never empties the table.
+		next, colonCmd := m.Update(tea.KeyPressMsg{Code: ':', Text: ":"})
+		m = next.(Model)
+		if colonCmd != nil {
+			m = runFilterCmd(t, m, colonCmd)
+		}
+		if m.ActiveExpr().Active() || m.Table().TotalRows() != 5 {
+			t.Fatalf("at 'level:': expected pre-edit unfiltered 5 rows, got active=%q rows=%d",
+				m.ActiveExpr().Raw(), m.Table().TotalRows())
+		}
+		if m.FilterDebouncePending() || m.FilterPending() {
+			t.Fatalf("at 'level:': expected debounce=false pending=false, got %v/%v",
+				m.FilterDebouncePending(), m.FilterPending())
+		}
+		if !strings.Contains(m.ExprErr(), "debug, info, warn, error") {
+			t.Fatalf("at 'level:': expected valid level values in ExprErr, got %q", m.ExprErr())
+		}
+		viewPlain := ingest.StripControl(m.View().Content)
+		if strings.Contains(viewPlain, "No entries match") {
+			t.Fatalf("at 'level:': must not render stale no-match empty state:\n%s", viewPlain)
+		}
+		if !strings.Contains(viewPlain, "debug, info, warn, error") {
+			t.Fatalf("at 'level:': expected inline hint in view:\n%s", viewPlain)
+		}
+
+		// Enter must stay open while exprErr is set.
+		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = next.(Model)
+		if !m.ExprOpen() || m.ExprErr() == "" || m.Table().TotalRows() != 5 {
+			t.Fatalf("Enter on 'level:': open=%v err=%q rows=%d", m.ExprOpen(), m.ExprErr(), m.Table().TotalRows())
+		}
+
+		// Continuing with 'e' then 'r' ("level:e", "level:er") still keeps pre-edit filter and shows valid levels.
+		for _, ch := range []rune{'e', 'r'} {
+			next, cmd := m.Update(tea.KeyPressMsg{Code: ch, Text: string(ch)})
+			m = next.(Model)
+			if cmd != nil {
+				m = runFilterCmd(t, m, cmd)
+			}
+			if m.ActiveExpr().Active() || m.Table().TotalRows() != 5 || m.FilterDebouncePending() {
+				t.Fatalf("at %q: expected pre-edit 5 rows and no debounce, got active=%q rows=%d debounce=%v",
+					m.ExprQuery(), m.ActiveExpr().Raw(), m.Table().TotalRows(), m.FilterDebouncePending())
+			}
+			if !strings.Contains(m.ExprErr(), "debug, info, warn, error") {
+				t.Fatalf("at %q: expected valid level values in ExprErr, got %q", m.ExprQuery(), m.ExprErr())
+			}
+			if strings.Contains(ingest.StripControl(m.View().Content), "No entries match") {
+				t.Fatalf("at %q: must not show stale no-match empty text", m.ExprQuery())
+			}
+		}
+
+		// Completing "level:error" clears the error and matches journald PRIORITY "2" and "3" entries (Seq 3 and 4).
+		m, _ = typeString(t, m, "ror", true)
+		if m.ExprErr() != "" || m.ActiveExpr().Raw() != "level:error" || m.Table().TotalRows() != 2 {
+			t.Fatalf("after completing 'level:error': err=%q active=%q rows=%d, want empty/'level:error'/2",
+				m.ExprErr(), m.ActiveExpr().Raw(), m.Table().TotalRows())
+		}
+		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = next.(Model)
+		if m.ExprOpen() || m.Table().TotalRows() != 2 {
+			t.Fatalf("after Enter on 'level:error': open=%v rows=%d", m.ExprOpen(), m.Table().TotalRows())
+		}
+
+		// Clear and verify "lvl:err" also matches journald PRIORITY "0"-"3" entries cleanly.
+		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		m = next.(Model)
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+		m = next.(Model)
+		m, _ = typeString(t, m, "lvl:", true)
+		if m.ActiveExpr().Active() || m.Table().TotalRows() != 5 || !strings.Contains(m.ExprErr(), "debug, info, warn, error") {
+			t.Fatalf("at 'lvl:': active=%q rows=%d err=%q", m.ActiveExpr().Raw(), m.Table().TotalRows(), m.ExprErr())
+		}
+		m, _ = typeString(t, m, "err", true)
+		if m.ExprErr() != "" || m.ActiveExpr().Raw() != "lvl:err" || m.Table().TotalRows() != 2 {
+			t.Fatalf("after completing 'lvl:err': err=%q active=%q rows=%d", m.ExprErr(), m.ActiveExpr().Raw(), m.Table().TotalRows())
+		}
+	})
+
+	t.Run("service: and status >= drafts with pre-edit filter, 15ms fast typing, and stale gen cancellation", func(t *testing.T) {
+		st := store.New(store.Config{MaxEntries: 100})
+		appendJournaldExprFixtureEntries(st)
+
+		// Use the real DefaultFilterDebounce (60ms) to exercise 15ms fast typing (< 60ms).
+		m := NewModel(Config{Store: st, Mode: ModeStdin, FilterDebounce: DefaultFilterDebounce})
+		next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 16})
+		m = next.(Model)
+
+		// Scroll up so pre-edit scroll position is non-follow, then commit "service:sshd" (2 rows: Seq 1 and 4).
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
+		m = next.(Model)
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+		m = next.(Model)
+		m, _ = typeString(t, m, "service:sshd", true)
+		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = next.(Model)
+		if m.ActiveExpr().Raw() != "service:sshd" || m.Table().TotalRows() != 2 {
+			t.Fatalf("committed pre-edit filter: active=%q rows=%d", m.ActiveExpr().Raw(), m.Table().TotalRows())
+		}
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'k', Text: "k"})
+		m = next.(Model)
+		preEditSeq := m.Table().SelectedSeq()
+		preEditFollow := m.Table().Follow()
+
+		// Re-open f>, clear input, and type "service:" at 15ms per key (faster than 60ms debounce).
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+		m = next.(Model)
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+		m = next.(Model)
+		for _, r := range "service:" {
+			next, _ = m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+			m = next.(Model)
+			time.Sleep(15 * time.Millisecond)
+		}
+		if m.ActiveExpr().Active() || m.Table().TotalRows() != 5 || m.FilterDebouncePending() || m.ExprErr() == "" {
+			t.Fatalf("fast 'service:': active=%q rows=%d debounce=%v err=%q",
+				m.ActiveExpr().Raw(), m.Table().TotalRows(), m.FilterDebouncePending(), m.ExprErr())
+		}
+		if strings.Contains(ingest.StripControl(m.View().Content), "No entries match expr:service") {
+			t.Fatalf("fast 'service:': unexpected no-match empty text:\n%s", ingest.StripControl(m.View().Content))
+		}
+
+		// Press esc to verify pre-edit "service:sshd" filter and scroll position restore cleanly.
+		next, cancelCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		m = runFilterCmd(t, next.(Model), cancelCmd)
+		if m.ExprOpen() || m.ActiveExpr().Raw() != "service:sshd" || m.Table().TotalRows() != 2 ||
+			m.Table().SelectedSeq() != preEditSeq || m.Table().Follow() != preEditFollow {
+			t.Fatalf("esc restore failed: open=%v active=%q rows=%d seq=%d(want %d) follow=%v(want %v)",
+				m.ExprOpen(), m.ActiveExpr().Raw(), m.Table().TotalRows(),
+				m.Table().SelectedSeq(), preEditSeq, m.Table().Follow(), preEditFollow)
+		}
+
+		// Re-open f> (keeping "service:sshd" pre-edit), append " status >=" at 15ms/key -> active expr stays "service:sshd".
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+		m = next.(Model)
+		for _, r := range " status >=" {
+			var kp tea.KeyPressMsg
+			if r == ' ' {
+				kp = tea.KeyPressMsg{Code: tea.KeySpace, Text: " "}
+			} else {
+				kp = tea.KeyPressMsg{Code: r, Text: string(r)}
+			}
+			next, _ = m.Update(kp)
+			m = next.(Model)
+			time.Sleep(15 * time.Millisecond)
+		}
+		if m.ActiveExpr().Raw() != "service:sshd" || m.Table().TotalRows() != 2 || m.FilterDebouncePending() || m.ExprErr() == "" {
+			t.Fatalf("fast 'service:sshd status >=': active=%q rows=%d debounce=%v err=%q",
+				m.ActiveExpr().Raw(), m.Table().TotalRows(), m.FilterDebouncePending(), m.ExprErr())
+		}
+		if strings.Contains(ingest.StripControl(m.View().Content), "No entries match") {
+			t.Fatalf("fast 'status >=': must not show stale no-match empty text:\n%s", ingest.StripControl(m.View().Content))
+		}
+
+		// Completing " 400" matches the sshd entry with status 401 (Seq 4).
+		m, _ = typeString(t, m, " 400", true)
+		if m.ExprErr() != "" || m.ActiveExpr().Raw() != "service:sshd status >= 400" || m.Table().TotalRows() != 1 || m.Table().SelectedSeq() != 4 {
+			t.Fatalf("completed 'service:sshd status >= 400': err=%q active=%q rows=%d seq=%d",
+				m.ExprErr(), m.ActiveExpr().Raw(), m.Table().TotalRows(), m.Table().SelectedSeq())
+		}
+
+		// Fast typing that passes through a valid structured prefix ("level:err") then immediately hits invalid
+		// ("level:erro") before debounce fires must cancel pending debounce and invalidate stale FilterDebounceMsg/FilterResultMsg.
+		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+		m = runFilterCmd(t, next.(Model), nil)
+		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape}) // clear active filter
+		m = next.(Model)
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+		m = next.(Model)
+
+		var staleGen uint64
+		for _, r := range "level:err" {
+			next, _ = m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+			m = next.(Model)
+			time.Sleep(15 * time.Millisecond)
+		}
+		if !m.FilterDebouncePending() {
+			t.Fatal("expected pending debounce immediately after fast 'level:err'")
+		}
+		staleGen = m.FilterGen()
+
+		// Typing 'o' ("level:erro") before the 60ms timer fires cancels debounce and reverts to pre-edit empty filter.
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'o', Text: "o"})
+		m = next.(Model)
+		if m.FilterDebouncePending() || m.FilterPending() || m.ActiveExpr().Active() || m.Table().TotalRows() != 5 {
+			t.Fatalf("after fast 'level:erro': debounce=%v pending=%v active=%q rows=%d",
+				m.FilterDebouncePending(), m.FilterPending(), m.ActiveExpr().Raw(), m.Table().TotalRows())
+		}
+		// Delivering stale FilterDebounceMsg and FilterResultMsg from the cancelled draft must be ignored.
+		next, lateScan := m.Update(FilterDebounceMsg{Gen: staleGen})
+		m = next.(Model)
+		if lateScan != nil {
+			t.Fatal("stale FilterDebounceMsg from cancelled draft must be ignored")
+		}
+		next, _ = m.Update(FilterResultMsg{Gen: staleGen, Seqs: nil, UpToSeq: 5})
+		m = next.(Model)
+		if m.ActiveExpr().Active() || m.Table().TotalRows() != 5 {
+			t.Fatalf("stale FilterResultMsg from cancelled draft disrupted table: active=%q rows=%d",
+				m.ActiveExpr().Raw(), m.Table().TotalRows())
+		}
+	})
+
+	t.Run("invalid complete value, intentional bare word on Enter, and ASCII/NO_COLOR safety", func(t *testing.T) {
+		st := store.New(store.Config{MaxEntries: 100})
+		appendJournaldExprFixtureEntries(st)
+
+		nc := theme.NoColor()
+		m := NewModel(Config{Store: st, Mode: ModeStdin, Theme: &nc, ASCII: true, FilterDebounce: time.Millisecond})
+		next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 16})
+		m = next.(Model)
+
+		// Invalid complete value ("level:bananas") shows error, blocks Enter, emits pure ASCII / zero ANSI.
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'f', Text: "f"})
+		m = next.(Model)
+		m, _ = typeString(t, m, "level:bananas", true)
+		if m.ExprErr() == "" || !strings.Contains(m.ExprErr(), "debug, info, warn, error") || m.ActiveExpr().Active() || m.Table().TotalRows() != 5 {
+			t.Fatalf("at 'level:bananas': err=%q active=%q rows=%d", m.ExprErr(), m.ActiveExpr().Raw(), m.Table().TotalRows())
+		}
+		next, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = next.(Model)
+		if !m.ExprOpen() || m.ExprErr() == "" {
+			t.Fatal("Enter must refuse to close on 'level:bananas'")
+		}
+		view := m.View().Content
+		if strings.Contains(view, "\x1b") {
+			t.Fatal("NO_COLOR+ASCII expr hint view emitted ANSI escape sequences")
+		}
+		for _, r := range view {
+			if r != '\n' && (r < 0x20 || r > 0x7e) {
+				t.Fatalf("ASCII expr hint view emitted non-ASCII rune %U (%q)", r, r)
+			}
+		}
+
+		// Clearing and typing "level:" at 80 cols renders the full valid-level hint cleanly in pure ASCII.
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+		m = next.(Model)
+		m, _ = typeString(t, m, "level:", true)
+		levelHintView := m.View().Content
+		if strings.Contains(levelHintView, "\x1b") || !strings.Contains(levelHintView, "debug, info, warn, error") {
+			t.Fatalf("80-col NO_COLOR+ASCII 'level:' view missing hint or leaked ANSI:\n%s", levelHintView)
+		}
+
+		// Intentional bare word ("timeout") is deferred while typing and applied on Enter.
+		next, _ = m.Update(tea.KeyPressMsg{Code: 'u', Mod: tea.ModCtrl})
+		m = next.(Model)
+		m, _ = typeString(t, m, "timeout", true)
+		if m.ExprErr() != "" || m.ActiveExpr().Active() || m.Table().TotalRows() != 5 {
+			t.Fatalf("bare word while editing must not apply early: err=%q active=%q rows=%d",
+				m.ExprErr(), m.ActiveExpr().Raw(), m.Table().TotalRows())
+		}
+		next, commitCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+		m = runFilterCmd(t, next.(Model), commitCmd)
+		if m.ExprOpen() || m.ActiveExpr().Raw() != "timeout" || m.Table().TotalRows() != 1 || m.Table().SelectedSeq() != 3 {
+			t.Fatalf("Enter on bare word 'timeout': open=%v active=%q rows=%d seq=%d, want false/'timeout'/1/3",
+				m.ExprOpen(), m.ActiveExpr().Raw(), m.Table().TotalRows(), m.Table().SelectedSeq())
+		}
+	})
 }

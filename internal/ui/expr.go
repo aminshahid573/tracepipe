@@ -3,6 +3,8 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/key"
 	"charm.land/bubbles/v2/textinput"
@@ -22,8 +24,9 @@ const (
 )
 
 type exprEditSnapshot struct {
-	expr   filter.Expression
-	scroll scrollSnapshot
+	expr    filter.Expression
+	settled filter.Expression
+	scroll  scrollSnapshot
 }
 
 func newExprInput() textinput.Model {
@@ -81,8 +84,9 @@ func (m *Model) openExpr() tea.Cmd {
 		m.preFilterScroll = &saved
 	}
 	m.exprCancel = &exprEditSnapshot{
-		expr:   m.filter.expr,
-		scroll: snap,
+		expr:    m.filter.expr,
+		settled: m.filter.expr,
+		scroll:  snap,
 	}
 	m.exprOpen = true
 	m.exprErr = ""
@@ -109,6 +113,11 @@ func (m Model) updateExprKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			// Keep expression bar open on invalid syntax so the user can fix it or press esc.
 			return m, nil
 		}
+		commitCmd := m.applyExpr(m.exprInput.Value(), false, false)
+		if m.exprErr != "" {
+			m.applyExprInputStyles()
+			return m, nil
+		}
 		m.exprOpen = false
 		m.exprInput.Blur()
 		m.exprCancel = nil
@@ -116,10 +125,10 @@ func (m Model) updateExprKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.preFilterScroll = nil
 		}
 		m.resizeTable()
-		cmd := m.flushPendingFilterDebounce()
+		flushCmd := m.flushPendingFilterDebounce()
 		m.syncFromStore()
 		m.updateEmptyText()
-		return m, cmd
+		return m, batchCmds(commitCmd, flushCmd)
 	}
 
 	return m.updateExprInput(msg)
@@ -133,7 +142,7 @@ func (m Model) updateExprInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	var exprCmd tea.Cmd
 	if newVal != prevVal {
-		exprCmd = m.applyExprQuery(newVal, true)
+		exprCmd = m.applyExpr(newVal, true, true)
 		m.applyExprInputStyles()
 	}
 
@@ -147,33 +156,291 @@ func (m Model) updateExprInput(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) applyExprQuery(raw string, debounce bool) tea.Cmd {
+	return m.applyExpr(raw, debounce, false)
+}
+
+func (m *Model) applyExpr(raw string, debounce, liveDraft bool) tea.Cmd {
 	compiled, err := filter.ParseExpression(raw)
 	if err != nil {
-		// Invalid input shows an error and keeps the last valid filter active.
-		m.exprErr = ingest.StripControl(err.Error())
+		// Invalid input shows an inline hint/error and keeps the last settled
+		// filter active without letting an unfinished draft scan land.
+		m.exprErr = formatExprErr(raw, err)
+		if liveDraft {
+			return m.cancelPendingExprDraft()
+		}
 		return nil
 	}
 	m.exprErr = ""
+	if liveDraft && endsWithBareWord(raw) {
+		// Defer live application when the draft ends in an unquoted bare word
+		// (e.g. "level", "service", "status ") so typing a field:value or
+		// comparison predicate never overwrites the active filter with an
+		// accidental free-text scan. Pressing Enter still commits bare words.
+		return m.cancelPendingExprDraft()
+	}
 	if compiled.Equal(m.filter.expr) {
 		return nil
 	}
 	m.filter.expr = compiled
 	if m.traceActive() {
+		if m.exprOpen && m.exprCancel != nil {
+			m.exprCancel.settled = compiled
+		}
 		m.resetFilterCache()
 		m.syncFromStore()
 		m.updateEmptyText()
 		return m.startHeatmapScan()
 	}
 	if !m.filterActive() {
+		if m.exprOpen && m.exprCancel != nil {
+			m.exprCancel.settled = compiled
+		}
 		m.resetFilterCache()
 		m.syncFromStore()
 		m.updateEmptyText()
 		return m.startHeatmapScan()
 	}
+	var cmd tea.Cmd
 	if debounce {
-		return m.scheduleFilterScan()
+		cmd = m.scheduleFilterScan()
+	} else {
+		cmd = m.startFilterScan()
+	}
+	if !m.filter.pending && m.exprOpen && m.exprCancel != nil {
+		m.exprCancel.settled = compiled
+	}
+	return cmd
+}
+
+func (m *Model) cancelPendingExprDraft() tea.Cmd {
+	if !m.filter.debouncePending && !m.filter.pending {
+		return nil
+	}
+	var target filter.Expression
+	if m.exprCancel != nil {
+		target = m.exprCancel.settled
+	}
+	if m.filter.expr.Equal(target) {
+		return nil
+	}
+	m.filter.expr = target
+	if m.traceActive() || !m.filterActive() {
+		m.resetFilterCache()
+		m.syncFromStore()
+		m.updateEmptyText()
+		return m.startHeatmapScan()
+	}
+	if m.filter.hasCachedSeqs {
+		// Cached seqs for the settled filter were preserved untouched while the
+		// aborted draft was debouncing/scanning; invalidate stale generations.
+		m.filter.gen++
+		m.filter.debouncePending = false
+		m.filter.pending = false
+		m.syncFromStore()
+		m.updateEmptyText()
+		return nil
 	}
 	return m.startFilterScan()
+}
+
+func formatExprErr(raw string, err error) string {
+	msg := ingest.StripControl(err.Error())
+	if strings.HasPrefix(msg, "missing value after ") {
+		if field, ok := trailingMissingValueField(raw); ok && isCanonicalLevelField(field) {
+			return "value: debug, info, warn, error"
+		}
+	}
+	return msg
+}
+
+func isCanonicalLevelField(field string) bool {
+	switch strings.ToLower(field) {
+	case "level", "lvl", "severity":
+		return true
+	default:
+		return false
+	}
+}
+
+func trailingMissingValueField(raw string) (string, bool) {
+	s := strings.TrimRightFunc(raw, unicode.IsSpace)
+	if s == "" {
+		return "", false
+	}
+	isColon := false
+	switch {
+	case strings.HasSuffix(s, ">="), strings.HasSuffix(s, "<="), strings.HasSuffix(s, "!="):
+		s = s[:len(s)-2]
+	case strings.HasSuffix(s, ":"):
+		s = s[:len(s)-1]
+		isColon = true
+	case strings.HasSuffix(s, ">"), strings.HasSuffix(s, "<"), strings.HasSuffix(s, "="):
+		s = s[:len(s)-1]
+	default:
+		return "", false
+	}
+	if !isColon {
+		s = strings.TrimRightFunc(s, unicode.IsSpace)
+	}
+	if s == "" {
+		return "", false
+	}
+	end := len(s)
+	start := end
+	for start > 0 {
+		r, sz := utf8.DecodeLastRuneInString(s[:start])
+		if unicode.IsSpace(r) {
+			break
+		}
+		start -= sz
+	}
+	tok := strings.TrimPrefix(s[start:end], "!")
+	if tok == "" {
+		return "", false
+	}
+	return tok, true
+}
+
+// endsWithBareWord reports whether a valid expression string's final term is an
+// unquoted bare word (for example "level", "status ", "!service", or
+// "level:error status").
+func endsWithBareWord(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return false
+	}
+	i := 0
+	lastBare := false
+	for i < len(s) {
+		i = skipExprSpace(s, i)
+		if i >= len(s) {
+			break
+		}
+		if s[i] == '!' {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		if s[i] == '"' || s[i] == '\'' {
+			i = skipExprQuoted(s, i)
+			lastBare = false
+			continue
+		}
+		start := i
+		for i < len(s) && !isExprSpaceAt(s, i) && s[i] != '"' && s[i] != '\'' {
+			if _, ok := matchExprOpAt(s, i, true); ok {
+				break
+			}
+			_, sz := utf8.DecodeRuneInString(s[i:])
+			i += sz
+		}
+		if n, ok := matchExprOpAt(s, i, true); ok {
+			isColon := n == 1 && s[i] == ':'
+			i += n
+			if !isColon {
+				i = skipExprSpace(s, i)
+			}
+			i = skipExprValue(s, i)
+			lastBare = false
+			continue
+		}
+		if i == start {
+			_, sz := utf8.DecodeRuneInString(s[i:])
+			i += sz
+			lastBare = false
+			continue
+		}
+		saved := i
+		j := skipExprSpace(s, i)
+		if n, ok := matchExprOpAt(s, j, false); ok {
+			i = skipExprSpace(s, j+n)
+			i = skipExprValue(s, i)
+			lastBare = false
+			continue
+		}
+		i = saved
+		lastBare = true
+	}
+	return lastBare
+}
+
+func isExprSpaceAt(s string, idx int) bool {
+	if idx >= len(s) {
+		return false
+	}
+	r, _ := utf8.DecodeRuneInString(s[idx:])
+	return unicode.IsSpace(r)
+}
+
+func skipExprSpace(s string, i int) int {
+	for i < len(s) {
+		r, sz := utf8.DecodeRuneInString(s[i:])
+		if !unicode.IsSpace(r) {
+			break
+		}
+		i += sz
+	}
+	return i
+}
+
+func matchExprOpAt(s string, idx int, allowColon bool) (int, bool) {
+	if idx >= len(s) {
+		return 0, false
+	}
+	rem := s[idx:]
+	if len(rem) >= 2 {
+		switch rem[:2] {
+		case ">=", "<=", "!=":
+			return 2, true
+		}
+	}
+	switch rem[0] {
+	case '>', '<', '=':
+		return 1, true
+	case ':':
+		if allowColon {
+			return 1, true
+		}
+	}
+	return 0, false
+}
+
+func skipExprQuoted(s string, i int) int {
+	if i >= len(s) || (s[i] != '"' && s[i] != '\'') {
+		return i
+	}
+	quote := s[i]
+	i++
+	for i < len(s) {
+		if s[i] == '\\' {
+			i++
+			if i < len(s) {
+				i++
+			}
+			continue
+		}
+		if s[i] == quote {
+			return i + 1
+		}
+		_, sz := utf8.DecodeRuneInString(s[i:])
+		i += sz
+	}
+	return i
+}
+
+func skipExprValue(s string, i int) int {
+	if i >= len(s) {
+		return i
+	}
+	if s[i] == '"' || s[i] == '\'' {
+		return skipExprQuoted(s, i)
+	}
+	for i < len(s) && !isExprSpaceAt(s, i) {
+		_, sz := utf8.DecodeRuneInString(s[i:])
+		i += sz
+	}
+	return i
 }
 
 func (m *Model) cancelExprEdit() tea.Cmd {
