@@ -10,7 +10,7 @@
 
 A terminal explorer for piped JSON logs. TracePipe is a single-binary TUI that turns mixed-format JSON logs from stdin or files into a cross-service request debugger with a span waterfall. Given one error line, reconstruct the full cross-service request, its span waterfall, and the slow or failing span. Pipe `docker compose logs`, `kubectl logs`, or pass log files directly—no ports, collectors, required config files, or browser.
 
-![Tracepipe Demo](docs/assets/7ce2f89a-91fe-4ed8-81df-bb455556a46e.gif)
+![Tracepipe Demo](docs/assets/7ce2f89a-91fe-4ed8-81df-bb455556a46e-ezgif.com-optimize.gif)
 
 
 ## Quick start
